@@ -1151,6 +1151,29 @@
       "blockers": [],
       "commit": "9cb9fafaf7",
       "completion_note": "Frozen at spec 0.24.0 (D202): in a lab run Entropy.Bytes draws from the seed's data stream (ceil(k/8) little-endian PCG-DXSM outputs, in call order), so programs that use entropy run and replay in the lab; UnsupportedLabEffect is removed (SGO-LAB-004 v2, SGO-LAB-006 v2); production Entropy is unchanged. lab-entropy pins seed 1's bytes, computed independently with Go's math/rand/v2 PCG. lab-tls-replay runs a full TLS 1.3 handshake in the lab against an exchange recorded from Go's crypto/tls server and checks the client's bytes against it; a second run and sgo lab replay reproduce it (SGO-STD-031 v2), and sgo/scripts/gen-lab-tls.py --check re-records it identically in CI. This closes the W28 lab-replay deliverable."
+    },
+    {
+      "id": "W30",
+      "title": "HTTP/1.1 as std/net/http over any byte stream, with std/bufio; HTTPS through std/crypto/tls",
+      "depends_on": [
+        "W29"
+      ],
+      "risk": "medium",
+      "status": "in_progress",
+      "plan_section": "sgo/docs/w30-http-plan.md (D203)",
+      "deliverables": [
+        "std/bufio: a buffered reader over std/io.Reader",
+        "std/net/http: Header, Request, Response, reading and writing with Go's parsing rules (smuggling defences, explicit limits), Content-Length and chunked bodies",
+        "ClientConn (keep-alive on a caller-opened stream) and ServeConn with a Handler",
+        "test-std-http.py: identical to Go's net/http on generated and hostile messages; client vs Go server, server vs Go client, HTTPS vs Go's HTTPS server",
+        "sgo/examples/httpserver on std/net/http; sgo/examples/https (the W28 HTTPS example)",
+        "a spec minor version (0.25.0)"
+      ],
+      "acceptance_case_ids": [],
+      "evidence": [],
+      "blockers": [],
+      "commit": "",
+      "completion_note": ""
     }
   ],
   "language_policy": "One specification-defined S-Go language; no Go compatibility path. Bare go rejected; explicit nursery capabilities; missing contracts rejected transitively. Host/reference tools are external build dependencies.",
