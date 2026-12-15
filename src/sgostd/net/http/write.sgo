@@ -114,7 +114,7 @@ func writeFields(h Header, isRequest bool) (string, error) {
 			}
 		}
 		if !isToken(k) {
-			return "", sgo.NewError("net/http: invalid header field name " + quote(k))
+			continue // Go's writeSubset skips a name it cannot write
 		}
 		for _, v := range h[k] {
 			v = strings.ReplaceAll(strings.ReplaceAll(v, "\n", " "), "\r", " ")

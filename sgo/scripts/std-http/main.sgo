@@ -51,6 +51,12 @@ func one(root *sgo.Context, d *sgo.Dir, name string) (string, error) {
 		} else {
 			line = "ok 0 " + x(req.Method) + " " + x(req.Target) + " " + x(req.Host) + " " + x(req.Proto) +
 				" " + flag(req.Close) + " " + x(req.Body) + " " + x(fields(req.Header))
+			w := &sink{data: ""}
+			if werr := req.Write(w); werr != nil {
+				line = line + "\twerr " + x(werr.Error())
+			} else {
+				line = line + "\twire " + x(w.data)
+			}
 		}
 	} else {
 		resp, err := http.ReadResponse(r, parts[2], http.DefaultLimits())
@@ -59,6 +65,12 @@ func one(root *sgo.Context, d *sgo.Dir, name string) (string, error) {
 		} else {
 			line = "ok " + strconv.Itoa(resp.StatusCode) + " " + x("") + " " + x("") + " " + x("") + " " +
 				x(resp.Proto) + " " + flag(resp.Close) + " " + x(resp.Body) + " " + x(fields(resp.Header))
+			w := &sink{data: ""}
+			if werr := resp.Write(w); werr != nil {
+				line = line + "\twerr " + x(werr.Error())
+			} else {
+				line = line + "\twire " + x(w.data)
+			}
 		}
 	}
 	check f.Close()
@@ -87,4 +99,14 @@ func errText(err error) string {
 		return "EOF"
 	}
 	return err.Error()
+}
+
+// sink is a std/io Writer that keeps what is written.
+type sink struct {
+	data string
+}
+
+func (s *sink) Write(p string) (int, error) {
+	s.data = s.data + p
+	return len(p), nil
 }

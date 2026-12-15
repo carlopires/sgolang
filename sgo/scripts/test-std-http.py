@@ -50,13 +50,12 @@ def run(argv, cwd):
     return r.stdout.splitlines()
 
 
-def main():
-    verbose = "-v" in sys.argv[1:]
-    cases = load_cases()
+def run_both(cases):
+    """Runs the S-Go and Go programs over cases; returns (sgo lines, go lines)."""
     with tempfile.TemporaryDirectory() as d:
         data = os.path.join(d, "cases")
         os.mkdir(data)
-        for i, (kind, method, msg) in enumerate(cases):
+        for i, (kind, method, msg, *_) in enumerate(cases):
             name = "%04d.%s.%s" % (i, kind, method or "-")
             open(os.path.join(data, name), "wb").write(msg.encode("latin-1"))
         sd = os.path.join(d, "s")
@@ -68,22 +67,51 @@ def main():
         os.mkdir(gd)
         open(os.path.join(gd, "main.go"), "w").write(open(os.path.join(HERE, "main.go.txt")).read())
         open(os.path.join(gd, "go.mod"), "w").write("module stdhttp\n\ngo 1.26\n")
-        got = run([SGO, "run", "."], sd)
-        want = run([GO, "run", ".", data], gd)
+        return run([SGO, "run", "."], sd), run([GO, "run", ".", data], gd)
+
+
+def compare(label, cases, verbose):
+    """Compares S-Go with Go over cases; returns (differences, S-Go's written messages)."""
+    got, want = run_both(cases)
     bad = 0
-    for i, (kind, method, msg) in enumerate(cases):
+    wires = []
+    for i, (kind, method, msg, *_) in enumerate(cases):
         g = got[i] if i < len(got) else "<missing>"
         w = want[i] if i < len(want) else "<missing>"
+        g, _, extra = g.partition("\t")
+        if extra.startswith("wire "):
+            wires.append((kind, method or "GET", bytes.fromhex(extra[5:]).decode("latin-1"), g))
+        elif extra:
+            bad += 1
+            print("%s case %d: S-Go could not write what it read: %s" % (label, i, bytes.fromhex(extra[5:]).decode("latin-1")))
         if g != w:
             bad += 1
-            print("case %d (%s %s) %r\n  sgo: %s\n  go:  %s" % (i, kind, method, msg[:120], g, w))
+            print("%s case %d (%s %s) %r\n  sgo: %s\n  go:  %s" % (label, i, kind, method, msg[:160], g, w))
         elif verbose:
-            print("case %d ok: %s" % (i, w))
+            print("%s case %d ok: %s" % (label, i, w))
     if len(got) != len(want):
         bad += 1
-        print("line counts differ: sgo %d, go %d" % (len(got), len(want)))
-    print("test-std-http: %d cases, %d differ" % (len(cases), bad))
-    sys.exit(1 if bad else 0)
+        print("%s: line counts differ: sgo %d, go %d" % (label, len(got), len(want)))
+    return bad, wires
+
+
+def main():
+    verbose = "-v" in sys.argv[1:]
+    cases = load_cases()
+    bad, wires = compare("read", cases, verbose)
+    # What S-Go writes must read the same in Go and in S-Go.
+    bad2, _ = compare("write", wires, verbose)
+    # And keep what was read: the status, method, target, host and body (the proto, Close and
+    # the framing fields may be normalized by writing).
+    got, _ = run_both(wires)
+    for (kind, method, msg, first), again in zip(wires, got):
+        a, b = first.split(" "), again.partition("\t")[0].split(" ")
+        if a[0] != b[0] or [a[i] for i in (1, 2, 3, 4, 7)] != [b[i] for i in (1, 2, 3, 4, 7)]:
+            bad2 += 1
+            print("write: %r does not keep what was read\n  read:  %s\n  again: %s" % (msg[:160], first, again))
+    print("test-std-http: %d cases read, %d written and read back; %d differ" %
+          (len(cases), len(wires), bad + bad2))
+    sys.exit(1 if bad + bad2 else 0)
 
 
 if __name__ == "__main__":
