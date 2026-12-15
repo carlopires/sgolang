@@ -1831,9 +1831,10 @@
         "SGO-STD-029",
         "SGO-STD-030",
         "SGO-STD-031",
-        "SGO-STD-032"
+        "SGO-STD-032",
+        "SGO-STD-033"
       ],
-      "normative_text_digest": "bd500f84723ef3494d77b4027e6ed69b5a4f85d965755b27568bdb70ab03c90e",
+      "normative_text_digest": "5d155e58a53a705281d490b6ce0019e1a17761f7fb374985345a89f3b3ba557c",
       "admitted_in": [
         "0.13.0"
       ],
@@ -1874,7 +1875,8 @@
         "SGO-STD-029": "a06c1bbd5547692348357f7b61f5d265545557b51187229ab1b8db9b1030a174",
         "SGO-STD-030": "3784167873154340ada6f03f706c800695edc3e3b90f46eddaed77d3a96542d5",
         "SGO-STD-031": "9e60f106057d1e9a4266304287eeab098ef8fd85e83a029d7e579ec692f88ed7",
-        "SGO-STD-032": "dba28b68e6078dbd77bb4f83a849e34dfac48b7fefad9e6a5913f90a229ff8a0"
+        "SGO-STD-032": "dba28b68e6078dbd77bb4f83a849e34dfac48b7fefad9e6a5913f90a229ff8a0",
+        "SGO-STD-033": "b0876bdd3ee923868c54b5c918274da84c5e7a1a6a9d8260d47ae12e788ae422"
       },
       "clause_status": {
         "SGO-STD-001": "frozen",
@@ -1908,7 +1910,8 @@
         "SGO-STD-029": "frozen",
         "SGO-STD-030": "frozen",
         "SGO-STD-031": "frozen",
-        "SGO-STD-032": "frozen"
+        "SGO-STD-032": "frozen",
+        "SGO-STD-033": "draft"
       },
       "clause_versions": {
         "SGO-STD-001": 2,
@@ -1942,10 +1945,11 @@
         "SGO-STD-029": 3,
         "SGO-STD-030": 1,
         "SGO-STD-031": 2,
-        "SGO-STD-032": 1
+        "SGO-STD-032": 1,
+        "SGO-STD-033": 1
       }
     }
   ],
   "subset0_definition": "SGO_DECISIONS.md (D01-D21 approved 2026-10-30) and SGO_SPEC_SUBSET0.md. 'partial' means only the constructs listed in SGO_SPEC_SUBSET0.md are candidates for admission; everything else in the family is denied. The subset0 field records the 0.1.0 scope; admission is the row status (0.7.0).",
-  "rows_digest": "b443cdb7604f62950f6be831d923036989acdb634a8211210eaa93eaad3a3499"
+  "rows_digest": "2916cf2544c3f42a5caac55c474d3c8919d0f69e717648c88bb59d7af218d36c"
 }

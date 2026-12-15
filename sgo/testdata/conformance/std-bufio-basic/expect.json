@@ -1,0 +1,9 @@
+{
+ "kind": "run",
+ "clauses": [
+  "SGO-STD-033"
+ ],
+ "exit": 0,
+ "stdout": "line [GET / HTTP/1.1]\nline [Host: x]\nline []\nreadn body!\nlong: bufio: line too long, buffered 10\nrest 0123456789abcdef, last last\nafter: end of stream\nzero: bufio: Read limit must be positive\n",
+ "note": "D203: std/bufio over a stream that returns two bytes per read: lines with \\r\\n stripped, ReadN across reads, a line over the limit refused with its bytes kept, a last line without \\n, the stream's error unchanged, and a Read limit below 1 refused."
+}

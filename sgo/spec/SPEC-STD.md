@@ -706,3 +706,28 @@ The packages of `std` (SGO-IMP-004): their exported API and behavior. Derived fr
 - **implementation_coverage:** `src/sgostd/encoding/pem/`.
 - **executed_evidence:** W28: conformance (darwin/arm64; Linux at the W28 merge), `src/sgostd` package tests, `sgo/scripts/test-tls.py` (Go's crypto/tls server and client, hostile plaintext and encrypted flights), `sgo/scripts/test-std-pem.py`, `sgo/scripts/test-std-crypto.py` (sgo/evidence/w28/README.md).
 - **supported_execution_configurations:** production, lab.
+
+### SGO-STD-033 — `std/bufio`: a buffered reader over a byte stream
+- **version:** 1
+- **status:** draft
+- **reference_closure:** SGO-IMP-004, SGO-STD-008, SGO-RES-006; D203.
+- **grammar_and_types:** The package `std/bufio` exports exactly: `func (*Reader) Buffered() int`; `func (*Reader) Read(limit int) (string, error)`; `func (*Reader) ReadLine(limit int) (string, error)`; `func (*Reader) ReadN(n int) (string, error)`; `func NewReader(r io.Reader) *Reader`; `type Reader`. `Reader` is a struct with unexported fields only.
+- **preconditions:** `Read`'s limit is at least 1 and `ReadN`'s count is not negative; otherwise the call returns an error and reads nothing.
+- **evaluation_and_value_semantics:** A `Reader` reads its stream at most 4096 bytes at a time and keeps the bytes it has read and not yet returned (`Buffered`). `Read` returns at most limit buffered bytes, or, with none buffered, the result of one read of the stream. `ReadLine` returns the next line without its `\n`, and without a `\r` before it; a line longer than limit bytes is the error `bufio: line too long` and its bytes stay buffered; at the end of the stream a last line without `\n` is returned, and the next call returns the stream's error. `ReadN` returns exactly n bytes, reading the stream as often as needed.
+- **ownership_and_lifecycle:** A `Reader` holds its stream, so it is tied to the scope that owns the stream's handle (SGO-RES-006); results are new strings owned by the calling task.
+- **effect_and_capability_requirements:** None beyond the stream's: the package opens nothing.
+- **concurrency_and_memory_order:** A `Reader` is used by one task at a time, as its stream.
+- **allowed_nondeterminism:** None beyond the stream's: how the stream splits its bytes does not change any result.
+- **failure_and_partial_progress:** An error of the stream is returned unchanged (end of stream, a closed connection, a TLS alert); bytes read before it stay buffered.
+- **cancellation_and_cleanup:** Reads wait as the stream's reads do and are cancelled with them.
+- **compile_link_checks:** `SGO_E_UNDEFINED` for a name the package does not export.
+- **runtime_guards:** As SGO-ERR-003.
+- **tcb_assumptions:** None beyond the compiler and runtime used by all S-Go code (SGO-IMP-004).
+- **positive_tests:** fixture:std-bufio-basic; the `src/sgostd/bufio` package test covers lines ending in `
+` and in `
+` and a last line without `
+` over streams that return 1 or 3 or 7 bytes per read, and `ReadN` across reads.
+- **negative_tests:** fixture:std-bufio-basic; the `src/sgostd/bufio` package test covers a line longer than the limit with its bytes kept, `ReadN` past the end of the stream, and a limit below 1 or a negative count.
+- **implementation_coverage:** `src/sgostd/bufio/`.
+- **executed_evidence:** PENDING.
+- **supported_execution_configurations:** production, lab.

@@ -1,0 +1,61 @@
+package main
+
+import (
+	"sgo"
+	"std/bufio"
+	"std/errors"
+	"std/strconv"
+)
+
+// pieces is an in-memory stream that returns its data two bytes per read.
+type pieces struct {
+	data string
+}
+
+func (p *pieces) Read(limit int) (string, error) {
+	if len(p.data) == 0 {
+		return "", errors.New("end of stream")
+	}
+	n := 2
+	if n > limit {
+		n = limit
+	}
+	if n > len(p.data) {
+		n = len(p.data)
+	}
+	s := p.data[:n]
+	p.data = p.data[n:]
+	return s, nil
+}
+
+func main(root *sgo.Context) error {
+	out := root.Stdout()
+	b := bufio.NewReader(&pieces{data: "GET / HTTP/1.1\r\nHost: x\r\n\r\nbody!0123456789abcdef\nlast"})
+	for i := 0; i < 3; i++ {
+		line, lerr := b.ReadLine(64)
+		if lerr != nil {
+			return lerr
+		}
+		check out.WriteString("line [" + line + "]\n")
+	}
+	n, nerr := b.ReadN(5)
+	if nerr != nil {
+		return nerr
+	}
+	check out.WriteString("readn " + n + "\n")
+	_, terr := b.ReadLine(8)
+	check out.WriteString("long: " + terr.Error() + ", buffered " + strconv.Itoa(b.Buffered()) + "\n")
+	rest, rerr := b.ReadLine(64)
+	if rerr != nil {
+		return rerr
+	}
+	last, aerr := b.ReadLine(64)
+	if aerr != nil {
+		return aerr
+	}
+	check out.WriteString("rest " + rest + ", last " + last + "\n")
+	_, eerr := b.ReadLine(64)
+	check out.WriteString("after: " + eerr.Error() + "\n")
+	_, zerr := b.Read(0)
+	return out.WriteString("zero: " + zerr.Error() + "\n")
+}

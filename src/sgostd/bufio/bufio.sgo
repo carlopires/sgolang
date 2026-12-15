@@ -1,0 +1,113 @@
+// Copyright 2026 The S-Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+// Package bufio reads a byte stream through a buffer (D203, SGO-STD-033): lines, exact counts,
+// and the bytes already read ahead, over any std/io.Reader. A Reader holds its stream, so it is
+// tied to the scope that owns the stream's handle, as the stream is (SGO-RES-006).
+//
+// Errors of the stream are returned unchanged and are sticky only as the stream makes them: a
+// Reader keeps no error state of its own.
+package bufio
+
+import (
+	"sgo"
+	"std/io"
+)
+
+// chunk is how many bytes a Reader asks its stream for at a time.
+const chunk = 4096
+
+// Reader is a buffered reader over a stream.
+type Reader struct {
+	r   io.Reader
+	buf string
+}
+
+// NewReader returns a Reader over r with an empty buffer.
+func NewReader(r io.Reader) *Reader {
+	return &Reader{r: r, buf: ""}
+}
+
+// Buffered returns the number of bytes read from the stream and not yet returned.
+func (b *Reader) Buffered() int {
+	return len(b.buf)
+}
+
+// fill reads once from the stream and appends what it read to the buffer.
+func (b *Reader) fill() error {
+	s, rerr := b.r.Read(chunk)
+	if rerr != nil {
+		return rerr
+	}
+	b.buf = b.buf + s
+	return nil
+}
+
+// Read returns at most limit bytes (limit at least 1): the buffered bytes first, else one read of
+// the stream.
+func (b *Reader) Read(limit int) (string, error) {
+	if limit < 1 {
+		return "", sgo.NewError("bufio: Read limit must be positive")
+	}
+	if len(b.buf) == 0 {
+		return b.r.Read(limit)
+	}
+	n := len(b.buf)
+	if n > limit {
+		n = limit
+	}
+	s := b.buf[:n]
+	b.buf = b.buf[n:]
+	return s, nil
+}
+
+// ReadLine returns the next line without its "\n" or "\r\n". A line longer than limit bytes is
+// an error ("bufio: line too long") and its bytes stay buffered. At the end of the stream a last
+// line without "\n" is returned; after it, the stream's error.
+func (b *Reader) ReadLine(limit int) (string, error) {
+	scanned := 0
+	for {
+		for i := scanned; i < len(b.buf); i++ {
+			if b.buf[i] == '\n' {
+				if i > limit {
+					return "", sgo.NewError("bufio: line too long")
+				}
+				line := b.buf[:i]
+				b.buf = b.buf[i+1:]
+				if len(line) > 0 && line[len(line)-1] == '\r' {
+					line = line[:len(line)-1]
+				}
+				return line, nil
+			}
+		}
+		scanned = len(b.buf)
+		if scanned > limit {
+			return "", sgo.NewError("bufio: line too long")
+		}
+		if ferr := b.fill(); ferr != nil {
+			if len(b.buf) > 0 {
+				line := b.buf
+				b.buf = ""
+				return line, nil
+			}
+			return "", ferr
+		}
+	}
+}
+
+// ReadN returns exactly n bytes (n at least 0), reading the stream as often as needed. If the
+// stream ends first, the stream's error is returned and the bytes read stay buffered.
+func (b *Reader) ReadN(n int) (string, error) {
+	if n < 0 {
+		return "", sgo.NewError("bufio: ReadN count must not be negative")
+	}
+	for len(b.buf) < n {
+		if ferr := b.fill(); ferr != nil {
+			return "", ferr
+		}
+	}
+	s := b.buf[:n]
+	b.buf = b.buf[n:]
+	return s, nil
+}

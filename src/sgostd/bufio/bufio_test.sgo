@@ -1,0 +1,89 @@
+// Copyright 2026 The S-Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package bufio
+
+import (
+	"sgo"
+	"std/errors"
+)
+
+// pieces is an in-memory stream that returns its data at most step bytes per read, then an
+// end-of-stream error.
+type pieces struct {
+	data string
+	step int
+}
+
+func (p *pieces) Read(limit int) (string, error) {
+	if len(p.data) == 0 {
+		return "", errors.New("eof")
+	}
+	n := p.step
+	if n > limit {
+		n = limit
+	}
+	if n > len(p.data) {
+		n = len(p.data)
+	}
+	s := p.data[:n]
+	p.data = p.data[n:]
+	return s, nil
+}
+
+func TestReadLine(t *sgo.T) error {
+	r := NewReader(&pieces{data: "GET / HTTP/1.1\r\nHost: a\n\r\nlast", step: 3})
+	want := []string{"GET / HTTP/1.1", "Host: a", "", "last"}
+	for _, w := range want {
+		line, rerr := r.ReadLine(100)
+		if rerr != nil {
+			return rerr
+		}
+		if line != w {
+			return errors.New("got line " + line + ", want " + w)
+		}
+	}
+	if _, rerr := r.ReadLine(100); rerr == nil || rerr.Error() != "eof" {
+		return errors.New("no end of stream after the last line")
+	}
+	return nil
+}
+
+func TestReadLineLimit(t *sgo.T) error {
+	r := NewReader(&pieces{data: "0123456789\nok\n", step: 4})
+	if _, rerr := r.ReadLine(5); rerr == nil || rerr.Error() != "bufio: line too long" {
+		return errors.New("a 10-byte line passed a limit of 5")
+	}
+	line, rerr := r.ReadLine(20)
+	if rerr != nil || line != "0123456789" {
+		return errors.New("the long line did not stay buffered")
+	}
+	return nil
+}
+
+func TestReadNAndRead(t *sgo.T) error {
+	r := NewReader(&pieces{data: "abcdefghij", step: 3})
+	s, rerr := r.ReadN(5)
+	if rerr != nil || s != "abcde" {
+		return errors.New("ReadN(5): " + s)
+	}
+	if r.Buffered() != 1 {
+		return errors.New("one byte of the second read should stay buffered")
+	}
+	s, rerr = r.Read(10)
+	if rerr != nil || s != "f" {
+		return errors.New("Read returns the buffered byte first: " + s)
+	}
+	s, rerr = r.Read(2)
+	if rerr != nil || s != "gh" {
+		return errors.New("Read then reads the stream: " + s)
+	}
+	if _, rerr = r.ReadN(5); rerr == nil {
+		return errors.New("ReadN past the end succeeded")
+	}
+	if r.Buffered() != 2 {
+		return errors.New("the bytes before the end should stay buffered")
+	}
+	return nil
+}

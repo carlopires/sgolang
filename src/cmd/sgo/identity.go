@@ -9,6 +9,6 @@ package main
 // differs from these values: the toolchain was built for another specification (S18).
 const (
 	SpecVersion     = "0.24.0"
-	AdmissionDigest = "08a2359fd84ae580"
+	AdmissionDigest = "11de04ee2cbef682"
 	ABI             = "sgo-abi-1" // S-Go ABI identity: lowering of nurseries, failures, checked arithmetic
 )
