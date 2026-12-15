@@ -1464,3 +1464,36 @@ because a lab binary runs only under `sgo lab` (it refuses to start without the 
   a Go server (same seed, fixed time) is replayed as a scripted peer on the lab's fake network, and
   the full handshake reproduces from the seed, including the scheduling of the tasks around it.
 
+
+## D203 — HTTP as a standard package (`std/net/http`) over any byte stream · APPROVED 2026-11-08 (user): the long-term design
+
+Context: W28 left an HTTPS example undone. The HTTP code in `sgo/examples/httpserver` is a teaching
+example: it keeps no headers, reads only `Content-Length` bodies, and needs `ReadLine`, which a
+`*tls.Conn` does not have. A probe confirms that `*sgo.Conn` and `*tls.Conn` both pass as
+`std/io.ReadWriter` under the resource rules, so HTTP written against that interface runs over
+plain TCP and TLS alike. The user chose the long-term design over a one-off HTTPS example: HTTP is
+central, so it becomes a standard package.
+
+**Decision.** W30 adds:
+- `std/bufio`: a buffered reader over `std/io.Reader` (lines, exact counts, with explicit limits),
+  so protocols need nothing beyond `Read` and `Write` from a stream.
+- `std/net/http`: HTTP/1.1 messages and transfer over `std/io.ReadWriter`.
+  - `Header` (canonical keys, repeated values kept in order), `Request`, `Response`, reading and
+    writing both; `Content-Length` and chunked bodies; keep-alive.
+  - Parsing follows Go's `net/http` rules, including the ones that prevent request smuggling
+    (conflicting or repeated `Content-Length`, `Transfer-Encoding` with `Content-Length`, bad chunk
+    sizes, invalid header bytes), and every limit is explicit (header bytes, body bytes).
+  - Client: one exchange on a connection the caller opened, `Do(rw, req, limits)`. The package
+    never dials: in S-Go a connection needs a grant, so the program dials (plain or through
+    `tls.Client`) and hands the stream over. Redirects, cookies, proxies and connection pools are
+    left to callers or later work.
+  - Server: serve requests from a connection to a handler; the program owns the listener and runs
+    connections in its nurseries (structured concurrency, as `sgo/examples/httpserver` does).
+  - Bodies are read whole, up to a caller-set limit; streaming bodies are later work.
+- Checked as W28 checked TLS: messages parsed and written identically to Go's `net/http` on
+  generated and hostile inputs, the client against Go's server, the server against Go's client,
+  and HTTPS through `std/crypto/tls` against Go's HTTPS server, all on loopback.
+- The HTTPS example W28 deferred, and `sgo/examples/httpserver` moved onto `std/net/http`.
+
+Not in W30: HTTP/2 (the TLS client offers only `http/1.1`), an HTTPS server (no TLS server yet),
+streaming bodies, redirects and cookies.
