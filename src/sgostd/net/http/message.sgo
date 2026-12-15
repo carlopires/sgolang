@@ -161,8 +161,8 @@ func (lr *lineReader) header() (Header, error) {
 		if strings.IndexByte(kv, ':') < 0 {
 			return h, badRequest("malformed MIME header: missing colon: " + quote(kv))
 		}
+		kv = trim(kv)
 		if lr.nextIsSpace() {
-			kv = trim(kv)
 			for lr.nextIsSpace() {
 				cont, cerr := lr.line()
 				if cerr != nil {

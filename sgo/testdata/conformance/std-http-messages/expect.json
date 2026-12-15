@@ -1,0 +1,9 @@
+{
+ "kind": "run",
+ "clauses": [
+  "SGO-STD-034"
+ ],
+ "exit": 0,
+ "stdout": "GET /a?b=1 host=example.com body= close=false x-trace=[t1]\nPOST /up host=example.com body=abcde close=true x-trace=[]\nsmuggle: 400 http: message cannot contain multiple Content-Length headers; got [\"3\" \"4\"]\nbig: 431 http: request too large\nHTTP/1.1 404 Not Found|Content-Length: 12|Content-Type: text/plain||no such page\nread back: 404 Not Found [no such page]\n",
+ "note": "D203: std/net/http over an in-memory stream returning 5 bytes per read: two keep-alive requests (one chunked with an extension, Connection: close), header values trimmed as Go's textproto; a repeated Content-Length with different values refused 400 and a header over Limits.HeaderBytes refused 431, both with Go's texts; a 404 response written (status text, Content-Length, sorted canonical fields) and read back."
+}

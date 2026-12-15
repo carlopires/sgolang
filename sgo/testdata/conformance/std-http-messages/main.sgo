@@ -1,0 +1,86 @@
+// Copyright 2026 The S-Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+// std/net/http messages (SGO-STD-034): a keep-alive stream with two requests (one chunked), a
+// smuggling attempt and an oversized header refused with the status a server answers, and a
+// response written and read back.
+package main
+
+import (
+	"sgo"
+	"std/bufio"
+	"std/errors"
+	"std/net/http"
+	"std/strconv"
+	"std/strings"
+)
+
+// stream is an in-memory stream that returns at most 5 bytes per read.
+type stream struct {
+	data string
+}
+
+func (s *stream) Read(limit int) (string, error) {
+	if s.data == "" {
+		return "", errors.New("end of stream")
+	}
+	n := 5
+	if n > limit {
+		n = limit
+	}
+	if n > len(s.data) {
+		n = len(s.data)
+	}
+	out := s.data[:n]
+	s.data = s.data[n:]
+	return out, nil
+}
+
+// sink keeps what is written.
+type sink struct {
+	data string
+}
+
+func (s *sink) Write(p string) (int, error) {
+	s.data = s.data + p
+	return len(p), nil
+}
+
+func status(err error) string {
+	if pe, ok := err.(http.ProtocolError); ok {
+		return strconv.Itoa(pe.StatusCode) + " " + pe.Text
+	}
+	return err.Error()
+}
+
+func main(root *sgo.Context) error {
+	out := root.Stdout()
+	lim := http.DefaultLimits()
+	r := bufio.NewReader(&stream{data: "GET /a?b=1 HTTP/1.1\r\nHost: example.com\r\nx-trace:  t1 \r\n\r\n" +
+		"POST /up HTTP/1.1\r\nHost: example.com\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n" +
+		"3\r\nabc\r\n2;x=y\r\nde\r\n0\r\n\r\n"})
+	for i := 0; i < 2; i++ {
+		req := check http.ReadRequest(r, lim)
+		check out.WriteString(req.Method + " " + req.Target + " host=" + req.Host + " body=" + req.Body +
+			" close=" + strconv.FormatBool(req.Close) + " x-trace=[" + req.Header.Get("X-Trace") + "]\n")
+	}
+
+	smuggle := bufio.NewReader(&stream{data: "POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 3\r\nContent-Length: 4\r\n\r\nabcd"})
+	_, err := http.ReadRequest(smuggle, lim)
+	check out.WriteString("smuggle: " + status(err) + "\n")
+
+	small := lim
+	small.HeaderBytes = 40
+	big := bufio.NewReader(&stream{data: "GET / HTTP/1.1\r\nHost: a\r\nX-Big: 0123456789012345678901234567890123456789\r\n\r\n"})
+	_, err = http.ReadRequest(big, small)
+	check out.WriteString("big: " + status(err) + "\n")
+
+	w := &sink{data: ""}
+	resp := &http.Response{StatusCode: 404, Status: "", Proto: "", Header: http.Header{}, Body: "no such page", Close: false}
+	resp.Header.Set("content-type", "text/plain")
+	check resp.Write(w)
+	check out.WriteString(strings.ReplaceAll(w.data, "\r\n", "|") + "\n")
+	back := check http.ReadResponse(bufio.NewReader(&stream{data: w.data}), "GET", lim)
+	return out.WriteString("read back: " + back.Status + " [" + back.Body + "]\n")
+}

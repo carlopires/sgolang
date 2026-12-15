@@ -1,0 +1,86 @@
+// Copyright 2026 The S-Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package http
+
+import (
+	"sgo"
+	"std/bufio"
+	"std/errors"
+)
+
+// readReq reads msg as a request from a file, so the stream ends as a real one does.
+func readReq(t *sgo.T, msg string, lim Limits) (*Request, error) {
+	d := t.TempDir()
+	check d.WriteFile("m", msg)
+	f := check d.Open(t.Context(), "m")
+	return ReadRequest(bufio.NewReader(f), lim)
+}
+
+// wantStatus checks that err is a ProtocolError with the given status and text.
+func wantStatus(err error, code int, text string) error {
+	pe, ok := err.(ProtocolError)
+	if !ok {
+		if err == nil {
+			return errors.New("no error, want " + text)
+		}
+		return errors.New("not a ProtocolError: " + err.Error())
+	}
+	if pe.StatusCode != code || pe.Text != text {
+		return errors.New("got " + itoa(pe.StatusCode) + " " + pe.Text + ", want " + itoa(code) + " " + text)
+	}
+	return nil
+}
+
+func small(header, body int) Limits {
+	lim := DefaultLimits()
+	lim.HeaderBytes = header
+	lim.BodyBytes = body
+	return lim
+}
+
+func TestHeaderLimit(t *sgo.T) error {
+	msg := "GET / HTTP/1.1\r\nHost: example.com\r\n\r\n"
+	if _, err := readReq(t, msg, small(len(msg), 0)); err != nil {
+		return errors.New("a head of exactly HeaderBytes was refused: " + err.Error())
+	}
+	_, err := readReq(t, msg, small(len(msg)-1, 0))
+	return wantStatus(err, StatusRequestHeaderFieldsTooLarge, "http: request too large")
+}
+
+func TestBodyLimit(t *sgo.T) error {
+	head := "POST / HTTP/1.1\r\nHost: a\r\n"
+	req, err := readReq(t, head+"Content-Length: 3\r\n\r\nabc", small(1000, 3))
+	if err != nil || req.Body != "abc" {
+		return errors.New("a body of exactly BodyBytes was refused")
+	}
+	_, err = readReq(t, head+"Content-Length: 4\r\n\r\nabcd", small(1000, 3))
+	if serr := wantStatus(err, StatusRequestEntityTooLarge, "http: request body too large"); serr != nil {
+		return serr
+	}
+	_, err = readReq(t, head+"Transfer-Encoding: chunked\r\n\r\n2\r\nab\r\n2\r\ncd\r\n0\r\n\r\n", small(1000, 3))
+	return wantStatus(err, StatusRequestEntityTooLarge, "http: request body too large")
+}
+
+func TestErrorStatus(t *sgo.T) error {
+	_, err := readReq(t, "GET / HTTP/2.0\r\nHost: a\r\n\r\n", DefaultLimits())
+	if serr := wantStatus(err, StatusHTTPVersionNotSupported, "unsupported protocol version"); serr != nil {
+		return serr
+	}
+	_, err = readReq(t, "POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: gzip\r\n\r\n", DefaultLimits())
+	if serr := wantStatus(err, StatusNotImplemented, `unsupported transfer encoding: "gzip"`); serr != nil {
+		return serr
+	}
+	_, err = readReq(t, "GET / HTTP/1.1\r\n\r\n", DefaultLimits())
+	return wantStatus(err, StatusBadRequest, "missing required Host header")
+}
+
+func TestEndBeforeRequest(t *sgo.T) error {
+	_, err := readReq(t, "", DefaultLimits())
+	if !sgo.IsEOF(err) {
+		return errors.New("the stream's end before a request is not its own EOF error")
+	}
+	_, err = readReq(t, "GET / HTTP/1.1\r\nHost: a\r\n", DefaultLimits())
+	return wantStatus(err, StatusBadRequest, "unexpected EOF")
+}

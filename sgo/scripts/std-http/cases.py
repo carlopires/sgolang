@@ -112,4 +112,9 @@ HOSTILE = [
     ("resp", "GET", "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhi"),
     ("resp", "GET", "HTTP/1.1 200 OK\r\nX: a\r\n b\r\nContent-Length: 0\r\n\r\n"),
 ]
+HOSTILE += [
+    ("req", "", "GET / HTTP/1.1\r\n" + B + "X-Trail:  t1 \t\r\n\r\n"),
+    ("req", "", "GET / HTTP/1.1\r\n" + B + "X-Empty: \t \r\n\r\n"),
+    ("resp", "GET", "HTTP/1.1 200 OK\r\nX-Trail: v \r\nContent-Length: 0 \r\n\r\n"),
+]
 CASES = CASES + HOSTILE
