@@ -31,10 +31,11 @@ scope that owns the connection).
   `func (*Request) Write(w io.Writer) error`; `func (*Response) Write(w io.Writer) error`.
 - Bodies: `Content-Length`, chunked (trailers read and dropped, as Go's client does by default),
   read-to-close for responses; whole bodies up to `BodyBytes`.
-- Go's parsing rules, including the request-smuggling defences: a `Content-Length` repeated with
-  different values or with `Transfer-Encoding`, `Transfer-Encoding` other than `chunked`, bad chunk
-  sizes, header names and values with invalid bytes, missing `Host` on HTTP/1.1 requests,
-  obsolete line folding; errors carry Go's texts.
+- Go's parsing rules, including the request-smuggling defences. Refused: a `Content-Length`
+  repeated with different values, `Transfer-Encoding` other than `chunked`, bad chunk sizes, header
+  names and values with invalid bytes, a missing or repeated `Host` on HTTP/1.1 requests. Handled as
+  Go does (RFC 9112): with `Transfer-Encoding: chunked`, a `Content-Length` is dropped, not refused;
+  obsolete line folding is joined with a space. Errors carry Go's texts.
 - `func StatusText(code int) string`.
 
 ## Step 3: client and server, the S-Go way
