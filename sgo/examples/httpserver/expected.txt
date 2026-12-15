@@ -1,7 +1,9 @@
-GARBAGE -> Bad Request: malformed request line: GARBAGE
-/hello -> OK: hello
-/echo/sgo -> OK: sgo
-/slow -> Gateway Timeout: deadline
-/missing -> Not Found: /missing
+GARBAGE -> 400 Bad Request: 400 Bad Request
+/hello -> 200 OK: hello
+/echo/sgo -> 200 OK: sgo
+/slow -> 504 Gateway Timeout: deadline
+/missing -> 404 Not Found: /missing
+/fail -> 500 Internal Server Error: Internal Server Error
+/hello -> http: connection closed
 idle connection closed after 500 ms
 shut down with a keep-alive connection open

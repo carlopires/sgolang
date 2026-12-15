@@ -2,102 +2,55 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-// Package server is a small HTTP/1.1 server built on structured concurrency: one task per
-// connection inside the server's nursery, keep-alive request loops, a read limit and a handler
-// deadline per request, and a shutdown that is one Cancel of the server's scope. No connection,
-// task, or timer can outlive it.
+// Package server is the site of the example: a std/net/http Handler. The serving itself (one task
+// per connection, deadline scopes, refusals) is http.Serve.
 package server
 
 import (
 	"sgo"
+	"std/net/http"
 	"std/strings"
-
-	"example.com/httpserver/http"
 )
 
-// SlowLimitMs is the deadline of a request to /slow; its handler would take far longer.
+// SlowLimitMs is the deadline of /slow, whose work would otherwise take an hour.
 const SlowLimitMs = 30
 
-// ReadLimitMs bounds the time a connection may take to send its next request: an idle or
-// trickling client is closed after it, while the server keeps serving the others.
+// ReadLimitMs is how long the server waits for a request, so an idle connection is closed.
 const ReadLimitMs = 500
 
-// Serve serves on l until task's scope is cancelled: it signals ready once it is accepting, then
-// gives each connection a task of its own. A cancellation of the scope is the shutdown: the Accept
-// loop and every connection's read end, and the connections are released with the scope.
-func Serve(task *sgo.Context, l *sgo.Listener, ready *sgo.Ready) error {
-	nursery (m) {
-		ready.Signal()
-		for {
-			c := check l.Accept(m)
-			m.Spawn(func(w *sgo.Context) error {
-				return serveConn(w, c)
-			})
-		}
-	}
+// Limits are the limits of the example: Go defaults, a short read deadline, a small body.
+func Limits() http.Limits {
+	lim := http.DefaultLimits()
+	lim.ReadTimeoutMs = ReadLimitMs
+	lim.BodyBytes = 1 << 16
+	return lim
 }
 
-// serveConn answers requests on c until the client closes it, misbehaves, or goes quiet. A child
-// error would cancel its siblings (SGO-SPAWN-004), so a connection's failure stays the
-// connection's: it ends the connection, never the server.
-func serveConn(w *sgo.Context, c *sgo.Conn) error {
-	for {
-		req, ok, err := nextRequest(w, c)
-		if err != nil || !ok {
-			return hangUp(c, err)
-		}
-		status, body := route(w, req)
-		if werr := http.WriteResponse(c, status, body); werr != nil {
-			return hangUp(c, nil)
-		}
-	}
-}
+// Site answers /hello, /echo/X, /slow and /fail; anything else is 404.
+type Site struct{}
 
-// nextRequest reads the next request of c within ReadLimitMs.
-func nextRequest(w *sgo.Context, c *sgo.Conn) (http.Request, bool, error) {
-	nursery (h) {
-		h.CancelAfter(ReadLimitMs)
-		return http.NextRequest(c)
-	}
-}
-
-// hangUp ends a connection: a request the parser refused is answered first, best effort, with
-// the status it calls for. Errors of one client (a refused request, an I/O error, the read limit,
-// shutdown) are not failures of the server.
-func hangUp(c *sgo.Conn, err error) error {
-	if e, ok := err.(http.Error); ok {
-		_ = http.WriteResponse(c, e.Status, e.Msg)
-	}
-	_ = c.Close()
-	return nil
-}
-
-// route runs the handler for req.
-func route(w *sgo.Context, req http.Request) (int, string) {
+// ServeHTTP answers one request in the task of its connection.
+func (Site) ServeHTTP(task *sgo.Context, req *http.Request) (*http.Response, error) {
 	switch {
-	case req.Path == "/hello":
-		return 200, "hello"
-	case req.Path == "/slow":
-		return slow(w)
-	case strings.HasPrefix(req.Path, "/echo/"):
-		return 200, req.Path[len("/echo/"):]
+	case req.Target == "/hello":
+		return http.TextResponse(http.StatusOK, "hello"), nil
+	case req.Target == "/slow":
+		return slow(task)
+	case req.Target == "/fail":
+		return nil, sgo.NewError("the handler failed") // answered 500; the connection closes
+	case strings.HasPrefix(req.Target, "/echo/"):
+		return http.TextResponse(http.StatusOK, req.Target[len("/echo/"):]), nil
 	}
-	return 404, req.Path
+	return http.TextResponse(http.StatusNotFound, req.Target), nil
 }
 
-// slow is a handler that would take an hour; its deadline answers for it.
-func slow(w *sgo.Context) (int, string) {
-	if err := sleepWithin(w, SlowLimitMs, 3600000); sgo.IsDeadline(err) {
-		return 504, "deadline"
-	}
-	return 200, "slow"
-}
-
-// sleepWithin waits ms in a scope of its own, cancelled after limit ms: whatever a handler starts
-// in such a scope ends with it.
-func sleepWithin(w *sgo.Context, limit, ms int) error {
+// slow runs an hour of work in a scope of SlowLimitMs and answers 504 when the deadline passes.
+func slow(task *sgo.Context) (*http.Response, error) {
 	nursery (h) {
-		h.CancelAfter(limit)
-		return w.Sleep(ms)
+		h.CancelAfter(SlowLimitMs)
+		if err := task.Sleep(3600000); !sgo.IsDeadline(err) {
+			return http.TextResponse(http.StatusOK, "slow"), err
+		}
+		return http.TextResponse(http.StatusGatewayTimeout, "deadline"), nil
 	}
 }

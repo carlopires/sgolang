@@ -1,0 +1,145 @@
+// Copyright 2026 The S-Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+// The server, in the S-Go shape (D203): connections are accepted into the nursery of Serve and
+// served one task each; every read and every handler call runs in its own deadline scope; the
+// failure of a connection is answered and ends that connection only. Shutdown is the
+// cancellation of the scope of the caller: no connection outlives Serve.
+
+package http
+
+import (
+	"sgo"
+	"std/bufio"
+	"std/io"
+	"std/strings"
+)
+
+// Handler answers one request. ServeHTTP gets its task, so it can open nurseries, deadlines and
+// calls of its own; it runs within Limits.HandlerTimeoutMs. An error is answered 500 (503 when
+// the deadline passed) and closes the connection; it is not a failure of the server.
+//
+// Serve gives each connection its own copy of the handler (sgo.Copy), as S-Go gives each task its
+// own memory: connections share no mutable state; state they must share goes through channels.
+type Handler interface {
+	ServeHTTP(task *sgo.Context, req *Request) (*Response, error)
+}
+
+// Serve accepts connections from l and serves each in its own task, until task is cancelled or
+// l fails; it returns that error. Every connection is a resource of the nursery of Serve, so
+// none outlives it.
+func Serve(task *sgo.Context, l *sgo.Listener, h Handler, lim Limits) error {
+	nursery (m) {
+		for {
+			c := check l.Accept(m)
+			handoff := make(chan Handler, 1)
+			handoff <- sgo.Copy(h)
+			m.Spawn(func(w *sgo.Context) error {
+				serr := ServeConn(w, c, <-handoff, lim)
+				_ = c.Close()
+				return serr
+			})
+		}
+	}
+}
+
+// ServeConn serves the requests of one stream in turn (keep-alive) until the client closes it,
+// asks to close it, sends a request that is refused, or stays idle past Limits.ReadTimeoutMs.
+// These end the connection, not the server: ServeConn returns nil for them. The caller closes
+// the stream.
+func ServeConn(task *sgo.Context, rw io.ReadWriter, h Handler, lim Limits) error {
+	r := bufio.NewReader(rw)
+	for {
+		req, err := readWithin(r, rw, lim)
+		if err != nil {
+			refuse(rw, err)
+			return nil
+		}
+		resp, herr := handle(task, h, req, lim)
+		if herr != nil {
+			resp = failed(herr)
+		}
+		out := *resp
+		out.Proto = "HTTP/1.1"
+		out.Close = out.Close || req.Close || req.Proto != "HTTP/1.1" || herr != nil
+		if werr := out.write(rw, req.Method == "HEAD"); werr != nil {
+			return nil
+		}
+		if out.Close {
+			return nil
+		}
+	}
+}
+
+// readWithin reads one request in a scope of Limits.ReadTimeoutMs. A request that expects
+// "100-continue" gets it before its body is read, as the server of Go does; another expectation
+// is refused (417).
+func readWithin(r *bufio.Reader, w io.Writer, lim Limits) (*Request, error) {
+	nursery (s) {
+		s.CancelAfter(lim.ReadTimeoutMs)
+		req, f, err := readRequestHead(r, lim)
+		if err != nil {
+			return nil, err
+		}
+		if e := req.Header.Get("Expect"); e != "" {
+			if !strings.EqualFoldASCII(e, "100-continue") {
+				return nil, ProtocolError{StatusCode: StatusExpectationFailed, Text: "http: unsupported Expect " + quote(e)}
+			}
+			if req.Proto == "HTTP/1.1" && (f.chunked || f.length > 0) {
+				check io.WriteString(w, "HTTP/1.1 100 Continue\r\n\r\n")
+			}
+		}
+		req.Body = check readBody(r, f, lim.BodyBytes, "http: request body too large")
+		return req, nil
+	}
+}
+
+// handle calls the handler in a scope of Limits.HandlerTimeoutMs.
+func handle(task *sgo.Context, h Handler, req *Request, lim Limits) (*Response, error) {
+	nursery (s) {
+		s.CancelAfter(lim.HandlerTimeoutMs)
+		resp := check h.ServeHTTP(task, req)
+		if resp == nil {
+			return nil, sgo.NewError("http: handler returned no response")
+		}
+		return resp, nil
+	}
+}
+
+// failed is the answer to a handler that failed: 503 when its deadline passed, else 500.
+func failed(err error) *Response {
+	if sgo.IsDeadline(err) {
+		return TextResponse(StatusServiceUnavailable, "handler timeout")
+	}
+	return TextResponse(StatusInternalServerError, StatusText(StatusInternalServerError))
+}
+
+// refuse answers a refused request as the server of Go does; the connection is then closed. The
+// end of the stream, a deadline, a cancellation or an I/O error is not answered.
+func refuse(w io.Writer, err error) {
+	pe, ok := err.(ProtocolError)
+	if !ok {
+		return
+	}
+	const fields = "\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n"
+	code := pe.StatusCode
+	public := itoa(code) + " " + StatusText(code)
+	msg := "HTTP/1.1 " + public + fields + public
+	switch code {
+	case StatusNotImplemented:
+		msg = "HTTP/1.1 " + public + fields + "Unsupported transfer encoding"
+	case StatusHTTPVersionNotSupported:
+		msg = "HTTP/1.1 " + public + ": " + pe.Text + fields + public + ": " + pe.Text
+	case StatusExpectationFailed:
+		msg = "HTTP/1.1 " + public + "\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+	}
+	_ = io.WriteString(w, msg)
+}
+
+// TextResponse returns a response with a text/plain body.
+func TextResponse(code int, body string) *Response {
+	h := Header{}
+	h.Set("Content-Type", "text/plain; charset=utf-8")
+	return &Response{StatusCode: code, Status: "", Proto: "", Header: h, Body: body, Close: false}
+}

@@ -6,21 +6,21 @@ package server
 
 import (
 	"sgo"
+	"std/bufio"
+	"std/net/http"
 
 	"example.com/httpserver/client"
-	"example.com/httpserver/http"
 )
 
 const sock = "unix:http.sock"
 
-// withServer serves on sock while run runs, then shuts the server down, whatever connections run
-// left open, and returns what run returned.
+// withServer serves Site on sock while run talks to it, then shuts the server down.
 func withServer(root *sgo.Context, run func(*sgo.Context, string) (string, error)) (string, error) {
 	out := ""
 	nursery (n) {
 		l := check n.Listen(sock)
-		check n.Start(func(task *sgo.Context, ready *sgo.Ready) error {
-			return Serve(task, l, ready)
+		n.Spawn(func(task *sgo.Context) error {
+			return http.Serve(task, l, Site{}, Limits())
 		})
 		out = check run(root, sock)
 		n.Cancel()
@@ -30,12 +30,12 @@ func withServer(root *sgo.Context, run func(*sgo.Context, string) (string, error
 
 func keepAlive(r *sgo.Context, a string) (string, error) {
 	c := check r.Dial(a)
-	return client.Transcript(c, []string{"/slow", "/hello", "/slow"})
+	return client.Transcript(r, c, []string{"/slow", "/hello", "/slow"}), nil
 }
 
 func TestKeepAliveAndDeadline(t *sgo.T) error {
 	out := check withServer(t.Context(), keepAlive)
-	want := "/slow -> Gateway Timeout: deadline\n/hello -> OK: hello\n/slow -> Gateway Timeout: deadline\n"
+	want := "/slow -> 504 Gateway Timeout: deadline\n/hello -> 200 OK: hello\n/slow -> 504 Gateway Timeout: deadline\n"
 	if out != want {
 		return sgo.NewError("transcript: " + out)
 	}
@@ -54,7 +54,7 @@ func TestShutdownIdle(t *sgo.T) error {
 
 func hello(r *sgo.Context, a string) (string, error) {
 	c := check r.Dial(a)
-	return client.Transcript(c, []string{"/hello"})
+	return client.Transcript(r, c, []string{"/hello"}), nil
 }
 
 func TestRestart(t *sgo.T) error {
@@ -63,59 +63,66 @@ func TestRestart(t *sgo.T) error {
 	return err
 }
 
-// rawThenHello sends raw on one connection, reads its response, then makes a normal request on
-// another: a bad client must not take the server down (W23 review E1).
-func rawThenHello(r *sgo.Context, a string, raw string) (string, error) {
-	bad := check r.Dial(a)
-	check bad.Write(raw)
-	refused := check http.ReadResponse(bad)
-	if refused.Status != 400 {
-		return "", sgo.NewError("a malformed request was not refused")
-	}
-	good := check r.Dial(a)
-	served := check client.Transcript(good, []string{"/hello"})
-	return served, nil
-}
-
-func badLine(r *sgo.Context, a string) (string, error) {
-	return rawThenHello(r, a, "GARBAGE\r\n\r\n")
-}
-
-func TestBadClient(t *sgo.T) error {
-	out := check withServer(t.Context(), badLine)
-	if out != "/hello -> OK: hello\n" {
-		return sgo.NewError("after a bad client: " + out)
-	}
-	return nil
-}
-
-func statusOf(r *sgo.Context, a string, raw string) (string, error) {
+// raw sends raw bytes on a new connection and returns the line of the answer.
+func raw(r *sgo.Context, a string, msg string) (string, error) {
 	c := check r.Dial(a)
-	check c.Write(raw)
-	resp := check http.ReadResponse(c)
+	check c.Write(msg)
+	resp := check http.ReadResponse(bufio.NewReader(c), "POST", http.DefaultLimits())
 	return client.Line("raw", resp), nil
 }
 
-func tooLarge(r *sgo.Context, a string) (string, error) {
-	return statusOf(r, a, "POST /x HTTP/1.1\r\nContent-Length: 99999999999\r\n\r\n")
+func refusals(r *sgo.Context, a string) (string, error) {
+	out := ""
+	for _, msg := range []string{
+		"GARBAGE\r\n\r\n",
+		"POST /x HTTP/1.1\r\nHost: a\r\nContent-Length: 99999999999\r\n\r\n",
+		"POST /x HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: gzip\r\n\r\n",
+		"POST /x HTTP/1.1\r\nHost: a\r\nContent-Length: 1\r\nContent-Length: 2\r\n\r\n",
+		"GET /x HTTP/1.1\r\n\r\n",
+		"GET /x HTTP/2.0\r\nHost: a\r\n\r\n",
+		"GET /x HTTP/1.1\r\nHost: a\r\nExpect: magic\r\n\r\n",
+	} {
+		line := check raw(r, a, msg)
+		out += line
+	}
+	c := check r.Dial(a)
+	return out + client.Transcript(r, c, []string{"/hello"}), nil
 }
 
-func TestBodyTooLarge(t *sgo.T) error {
-	out := check withServer(t.Context(), tooLarge)
-	if out != "raw -> Payload Too Large: body of 99999999999 bytes\n" {
-		return sgo.NewError("got " + out)
+// TestRefusals: each refused request is answered as the Go server answers it, ends its own
+// connection only, and the server goes on serving.
+func TestRefusals(t *sgo.T) error {
+	out := check withServer(t.Context(), refusals)
+	want := "raw -> 400 Bad Request: 400 Bad Request\n" +
+		"raw -> 413 Request Entity Too Large: 413 Request Entity Too Large\n" +
+		"raw -> 501 Not Implemented: Unsupported transfer encoding\n" +
+		"raw -> 400 Bad Request: 400 Bad Request\n" +
+		"raw -> 400 Bad Request: 400 Bad Request\n" +
+		"raw -> 505 HTTP Version Not Supported: unsupported protocol version: 505 HTTP Version Not Supported: unsupported protocol version\n" +
+		"raw -> 417 Expectation Failed: \n" +
+		"/hello -> 200 OK: hello\n"
+	if out != want {
+		return sgo.NewError("got:\n" + out)
 	}
 	return nil
 }
 
-func chunked(r *sgo.Context, a string) (string, error) {
-	return statusOf(r, a, "POST /x HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n")
+func continued(r *sgo.Context, a string) (string, error) {
+	c := check r.Dial(a)
+	check c.Write("POST /echo/x HTTP/1.1\r\nHost: a\r\nExpect: 100-continue\r\nContent-Length: 4\r\n\r\n")
+	br := bufio.NewReader(c)
+	first := check br.ReadLine(100)
+	_ = check br.ReadLine(100) // the empty line that ends the interim response
+	check c.Write("body")
+	resp := check http.ReadResponse(br, "POST", http.DefaultLimits())
+	return first + "\n" + client.Line("after", resp), nil
 }
 
-func TestChunkedRefused(t *sgo.T) error {
-	out := check withServer(t.Context(), chunked)
-	if out != "raw -> Bad Request: Transfer-Encoding is not supported\n" {
-		return sgo.NewError("got " + out)
+// TestExpectContinue: the server answers 100 Continue before it reads the body.
+func TestExpectContinue(t *sgo.T) error {
+	out := check withServer(t.Context(), continued)
+	if out != "HTTP/1.1 100 Continue\nafter -> 200 OK: x\n" {
+		return sgo.NewError("got:\n" + out)
 	}
 	return nil
 }

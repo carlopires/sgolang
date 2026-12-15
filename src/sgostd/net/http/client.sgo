@@ -1,0 +1,62 @@
+// Copyright 2026 The S-Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+// The client, in the S-Go shape (D203): one exchange at a time on a stream the program dialed
+// (plain or through tls.Client), each in a deadline scope. Several requests at once are several
+// connections in the program's own nursery.
+
+package http
+
+import (
+	"sgo"
+	"std/bufio"
+	"std/io"
+)
+
+// ClientConn sends requests on one stream and reads their responses, keeping the stream open
+// between exchanges unless either side asks to close it.
+type ClientConn struct {
+	rw     io.ReadWriter
+	r      *bufio.Reader
+	lim    Limits
+	closed bool
+}
+
+// NewClientConn returns a ClientConn over rw. The caller owns rw and closes it.
+func NewClientConn(rw io.ReadWriter, lim Limits) *ClientConn {
+	return &ClientConn{rw: rw, r: bufio.NewReader(rw), lim: lim, closed: false}
+}
+
+// Do writes req and reads its response within Limits.TimeoutMs; the deadline passing is a
+// cancellation of the exchange. Informational (1xx) responses other than 101 are skipped. After
+// an error, or a request or response with Close, the ClientConn refuses further requests: the
+// state of the stream is not known, or it is closing.
+func (cc *ClientConn) Do(task *sgo.Context, req *Request) (*Response, error) {
+	if cc.closed {
+		return nil, sgo.NewError("http: connection closed")
+	}
+	cc.closed = true // until this exchange completes
+	resp := check cc.exchange(req)
+	cc.closed = req.Close || resp.Close
+	return resp, nil
+}
+
+// exchange is one request and its response, in a scope of Limits.TimeoutMs.
+func (cc *ClientConn) exchange(req *Request) (*Response, error) {
+	method := req.Method
+	if method == "" {
+		method = "GET"
+	}
+	nursery (s) {
+		s.CancelAfter(cc.lim.TimeoutMs)
+		check req.Write(cc.rw)
+		for i := 0; i < 5; i++ {
+			resp := check ReadResponse(cc.r, method, cc.lim)
+			if resp.StatusCode < 100 || resp.StatusCode > 199 || resp.StatusCode == StatusSwitchingProtocols {
+				return resp, nil
+			}
+		}
+		return nil, sgo.NewError("net/http: too many 1xx informational responses")
+	}
+}

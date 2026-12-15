@@ -2,53 +2,52 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-// Package client makes HTTP/1.1 requests with package http: one request, a sequence of requests
-// over one keep-alive connection, and the demo that exercises the server's edge cases.
+// Package client drives the example server with std/net/http: a keep-alive ClientConn, a client
+// that sends garbage, and one that stays idle.
 package client
 
 import (
 	"sgo"
+	"std/bufio"
+	"std/net/http"
 	"std/strconv"
-
-	"example.com/httpserver/http"
 )
 
-// Get sends a GET request for path over c and reads the response.
-func Get(c *sgo.Conn, path string) (http.Response, error) {
-	check http.WriteRequest(c, "GET", path, "")
-	return http.ReadResponse(c)
+// Get is a GET request for target.
+func Get(target string) *http.Request {
+	return &http.Request{Method: "GET", Target: target, Proto: "", Host: "example", Header: http.Header{}, Body: "", Close: false}
 }
 
-// Transcript sends each path over c, one keep-alive connection, and returns a line per response.
-func Transcript(c *sgo.Conn, paths []string) (string, error) {
+// Transcript sends GET requests for targets on one keep-alive connection and returns a line per
+// exchange; an exchange that fails is a line too, and ends the transcript.
+func Transcript(task *sgo.Context, c *sgo.Conn, targets []string) string {
+	cc := http.NewClientConn(c, http.DefaultLimits())
 	out := ""
-	for _, p := range paths {
-		r := check Get(c, p)
-		out += Line(p, r)
+	for _, t := range targets {
+		resp, err := cc.Do(task, Get(t))
+		if err != nil {
+			return out + t + " -> " + err.Error() + "\n"
+		}
+		out += Line(t, resp)
 	}
-	return out, nil
+	return out
 }
 
-// Line is the transcript line of the response r to a request for what.
-func Line(what string, r http.Response) string {
-	return what + " -> " + http.StatusText(r.Status) + ": " + r.Body + "\n"
+// Line is one exchange: what was sent, the status, and the body.
+func Line(what string, r *http.Response) string {
+	return what + " -> " + r.Status + ": " + r.Body + "\n"
 }
 
-// Demo runs three clients against the server on addr: one sending garbage, one left idle longer
-// than idleMs (the server's read limit), and one making keep-alive requests. It leaves the
-// keep-alive connection open, so the server is shut down with it open.
+// Demo runs the three clients against the server at addr and returns their transcript.
 func Demo(r *sgo.Context, addr string, idleMs int) (string, error) {
-	// A client sending garbage gets 400, and only its connection ends.
 	bad := check r.Dial(addr)
 	check bad.Write("GARBAGE\r\n\r\n")
-	refused := check http.ReadResponse(bad)
+	refused := check http.ReadResponse(bufio.NewReader(bad), "GET", http.DefaultLimits())
 	t := Line("GARBAGE", refused)
 
-	// An idle client is closed after the read limit, while another is served.
 	idle := check r.Dial(addr)
 	c := check r.Dial(addr)
-	served := check Transcript(c, []string{"/hello", "/echo/sgo", "/slow", "/missing"})
-	t += served
+	t += Transcript(r, c, []string{"/hello", "/echo/sgo", "/slow", "/missing", "/fail", "/hello"})
 	check r.Sleep(idleMs + 100)
 	if _, err := idle.Read(1); sgo.IsEOF(err) {
 		t += "idle connection closed after " + strconv.Itoa(idleMs) + " ms\n"

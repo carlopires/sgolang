@@ -2,10 +2,13 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
+// Command httpserver serves the example site with std/net/http and drives it with three clients,
+// then shuts the server down by cancelling its nursery.
 package main
 
 import (
 	"sgo"
+	"std/net/http"
 
 	"example.com/httpserver/client"
 	"example.com/httpserver/server"
@@ -13,13 +16,11 @@ import (
 
 const addr = "unix:http.sock"
 
-// main runs the server and the demo client side by side, then shuts the server down: one Cancel
-// of the server's nursery ends it, with the client's keep-alive connection still open.
 func main(root *sgo.Context) error {
 	nursery (n) {
-		l := check n.Listen(addr) // a resource of n: released when the server's scope ends
-		check n.Start(func(task *sgo.Context, ready *sgo.Ready) error {
-			return server.Serve(task, l, ready)
+		l := check n.Listen(addr) // a resource of n: released when the scope of the server ends
+		n.Spawn(func(task *sgo.Context) error {
+			return http.Serve(task, l, server.Site{}, server.Limits())
 		})
 		out := check client.Demo(root, addr, server.ReadLimitMs)
 		check root.Stdout().WriteString(out)

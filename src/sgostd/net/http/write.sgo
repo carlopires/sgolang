@@ -60,6 +60,12 @@ func (req *Request) Write(w io.Writer) error {
 // Connection: close if Close, Content-Length when the status allows a body, the other header
 // fields in sorted order, and the body.
 func (resp *Response) Write(w io.Writer) error {
+	return resp.write(w, false)
+}
+
+// write is Write; with omitBody (the answer to HEAD) it writes the Content-Length of the body
+// but not the body.
+func (resp *Response) write(w io.Writer, omitBody bool) error {
 	code := resp.StatusCode
 	if code < 100 || code > 999 {
 		return sgo.NewError("http: invalid status code " + strconv.Itoa(code))
@@ -95,7 +101,9 @@ func (resp *Response) Write(w io.Writer) error {
 	}
 	b = b + fields
 	b = b + "\r\n"
-	b = b + resp.Body
+	if !omitBody {
+		b = b + resp.Body
+	}
 	return io.WriteString(w, b)
 }
 
