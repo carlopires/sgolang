@@ -711,9 +711,9 @@ The packages of `std` (SGO-IMP-004): their exported API and behavior. Derived fr
 - **version:** 1
 - **status:** draft
 - **reference_closure:** SGO-IMP-004, SGO-STD-008, SGO-RES-006; D203.
-- **grammar_and_types:** The package `std/bufio` exports exactly: `func (*Reader) Buffered() int`; `func (*Reader) Read(limit int) (string, error)`; `func (*Reader) ReadLine(limit int) (string, error)`; `func (*Reader) ReadN(n int) (string, error)`; `func NewReader(r io.Reader) *Reader`; `type Reader`. `Reader` is a struct with unexported fields only.
+- **grammar_and_types:** The package `std/bufio` exports exactly: `func (*Reader) Buffered() int`; `func (*Reader) Peek(n int) (string, error)`; `func (*Reader) Read(limit int) (string, error)`; `func (*Reader) ReadLine(limit int) (string, error)`; `func (*Reader) ReadN(n int) (string, error)`; `func NewReader(r io.Reader) *Reader`; `type Reader`. `Reader` is a struct with unexported fields only.
 - **preconditions:** `Read`'s limit is at least 1 and `ReadN`'s count is not negative; otherwise the call returns an error and reads nothing.
-- **evaluation_and_value_semantics:** A `Reader` reads its stream at most 4096 bytes at a time and keeps the bytes it has read and not yet returned (`Buffered`). `Read` returns at most limit buffered bytes, or, with none buffered, the result of one read of the stream. `ReadLine` returns the next line without its `\n`, and without a `\r` before it; a line longer than limit bytes is the error `bufio: line too long` and its bytes stay buffered; at the end of the stream a last line without `\n` is returned, and the next call returns the stream's error. `ReadN` returns exactly n bytes, reading the stream as often as needed.
+- **evaluation_and_value_semantics:** A `Reader` reads its stream at most 4096 bytes at a time and keeps the bytes it has read and not yet returned (`Buffered`). `Read` returns at most limit buffered bytes, or, with none buffered, the result of one read of the stream. `ReadLine` returns the next line without its `\n`, and without a `\r` before it; a line longer than limit bytes is the error `bufio: line too long` and its bytes stay buffered; at the end of the stream a last line without `\n` is returned, and the next call returns the stream's error. `ReadN` returns exactly n bytes, reading the stream as often as needed. `Peek` returns the next n bytes without consuming them, reading the stream as often as needed; if the stream ends first it returns the bytes it has and the stream's error.
 - **ownership_and_lifecycle:** A `Reader` holds its stream, so it is tied to the scope that owns the stream's handle (SGO-RES-006); results are new strings owned by the calling task.
 - **effect_and_capability_requirements:** None beyond the stream's: the package opens nothing.
 - **concurrency_and_memory_order:** A `Reader` is used by one task at a time, as its stream.
@@ -726,7 +726,7 @@ The packages of `std` (SGO-IMP-004): their exported API and behavior. Derived fr
 - **positive_tests:** fixture:std-bufio-basic; the `src/sgostd/bufio` package test covers lines ending in `
 ` and in `
 ` and a last line without `
-` over streams that return 1 or 3 or 7 bytes per read, and `ReadN` across reads.
+` over streams that return 1 or 3 or 7 bytes per read, `ReadN` across reads, and `Peek` before a read and past the end of the stream.
 - **negative_tests:** fixture:std-bufio-basic; the `src/sgostd/bufio` package test covers a line longer than the limit with its bytes kept, `ReadN` past the end of the stream, and a limit below 1 or a negative count.
 - **implementation_coverage:** `src/sgostd/bufio/`.
 - **executed_evidence:** PENDING.

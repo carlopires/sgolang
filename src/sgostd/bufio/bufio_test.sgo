@@ -87,3 +87,24 @@ func TestReadNAndRead(t *sgo.T) error {
 	}
 	return nil
 }
+
+func TestPeek(t *sgo.T) error {
+	b := NewReader(&pieces{data: "ab\ncd", step: 1})
+	p, perr := b.Peek(3)
+	if perr != nil || p != "ab\n" {
+		return errors.New("peek: " + p)
+	}
+	l, lerr := b.ReadLine(10)
+	if lerr != nil || l != "ab" {
+		return errors.New("line after peek: " + l)
+	}
+	q, qerr := b.Peek(5)
+	if qerr == nil || q != "cd" {
+		return errors.New("short peek: " + q)
+	}
+	r, rerr := b.ReadN(2)
+	if rerr != nil || r != "cd" {
+		return errors.New("readn after short peek: " + r)
+	}
+	return nil
+}

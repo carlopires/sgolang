@@ -96,6 +96,20 @@ func (b *Reader) ReadLine(limit int) (string, error) {
 	}
 }
 
+// Peek returns the next n bytes (n at least 0) without consuming them, reading the stream as
+// often as needed. If the stream ends first, Peek returns the bytes it has and the stream's error.
+func (b *Reader) Peek(n int) (string, error) {
+	if n < 0 {
+		return "", sgo.NewError("bufio: Peek count must not be negative")
+	}
+	for len(b.buf) < n {
+		if ferr := b.fill(); ferr != nil {
+			return b.buf, ferr
+		}
+	}
+	return b.buf[:n], nil
+}
+
 // ReadN returns exactly n bytes (n at least 0), reading the stream as often as needed. If the
 // stream ends first, the stream's error is returned and the bytes read stay buffered.
 func (b *Reader) ReadN(n int) (string, error) {

@@ -1834,7 +1834,7 @@
         "SGO-STD-032",
         "SGO-STD-033"
       ],
-      "normative_text_digest": "5d155e58a53a705281d490b6ce0019e1a17761f7fb374985345a89f3b3ba557c",
+      "normative_text_digest": "7d96e92ffb4fdc1ce878a9315d0a0888d0f84ecf4418430c024c588d1f8b60b3",
       "admitted_in": [
         "0.13.0"
       ],
@@ -1876,7 +1876,7 @@
         "SGO-STD-030": "3784167873154340ada6f03f706c800695edc3e3b90f46eddaed77d3a96542d5",
         "SGO-STD-031": "9e60f106057d1e9a4266304287eeab098ef8fd85e83a029d7e579ec692f88ed7",
         "SGO-STD-032": "dba28b68e6078dbd77bb4f83a849e34dfac48b7fefad9e6a5913f90a229ff8a0",
-        "SGO-STD-033": "b0876bdd3ee923868c54b5c918274da84c5e7a1a6a9d8260d47ae12e788ae422"
+        "SGO-STD-033": "bb9c99bf165105f408221a6d2d90adb754d96764d81a2699caf53bff52847991"
       },
       "clause_status": {
         "SGO-STD-001": "frozen",
@@ -1951,5 +1951,5 @@
     }
   ],
   "subset0_definition": "SGO_DECISIONS.md (D01-D21 approved 2026-10-30) and SGO_SPEC_SUBSET0.md. 'partial' means only the constructs listed in SGO_SPEC_SUBSET0.md are candidates for admission; everything else in the family is denied. The subset0 field records the 0.1.0 scope; admission is the row status (0.7.0).",
-  "rows_digest": "2916cf2544c3f42a5caac55c474d3c8919d0f69e717648c88bb59d7af218d36c"
+  "rows_digest": "5c23c5977cc58b154773aa3d357c07ccf81ab0562eb0aee5b8e0481e8d3be531"
 }
