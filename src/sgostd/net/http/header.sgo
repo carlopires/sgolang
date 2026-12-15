@@ -1,0 +1,138 @@
+// Copyright 2010 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+// Ported from Go's net/textproto (src/net/textproto/reader.go) and net/http's header.go for S-Go
+// (SGO-STD-034, D203).
+
+// Package http reads and writes HTTP/1.1 messages over any byte stream (D203, SGO-STD-034): a
+// *sgo.Conn, a *tls.Conn, or anything else that is a std/io stream. It never dials or listens; the
+// program opens the stream under its grants and hands it over. Parsing follows Go's net/http and
+// net/textproto, including their error texts.
+package http
+
+import "std/sort"
+
+// Header is the header of a message: canonical keys (CanonicalHeaderKey), each with its values
+// in the order they were added.
+type Header map[string][]string
+
+// Add appends value to the values of key.
+func (h Header) Add(key, value string) {
+	k := CanonicalHeaderKey(key)
+	h[k] = append(h[k], value)
+}
+
+// Set replaces the values of key with value.
+func (h Header) Set(key, value string) {
+	h[CanonicalHeaderKey(key)] = []string{value}
+}
+
+// Get returns the first value of key, or "".
+func (h Header) Get(key string) string {
+	vv := h[CanonicalHeaderKey(key)]
+	if len(vv) == 0 {
+		return ""
+	}
+	return vv[0]
+}
+
+// Values returns the values of key, in order.
+func (h Header) Values(key string) []string {
+	return h[CanonicalHeaderKey(key)]
+}
+
+// Del removes key and its values.
+func (h Header) Del(key string) {
+	delete(h, CanonicalHeaderKey(key))
+}
+
+// Keys returns the keys in sorted order, the order in which they are written.
+func (h Header) Keys() []string {
+	keys := make([]string, 0, len(h))
+	for k := range h {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+// CanonicalHeaderKey returns key in canonical form: the first letter and each letter after a
+// hyphen upper case, the rest lower case ("accept-encoding" is "Accept-Encoding"). A key with a
+// byte that is not a token byte is returned unchanged.
+func CanonicalHeaderKey(s string) string {
+	upper := true
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !validHeaderFieldByte(c) {
+			return s
+		}
+		if upper && 'a' <= c && c <= 'z' {
+			k, _ := canonicalMIMEHeaderKey(s)
+			return k
+		}
+		if !upper && 'A' <= c && c <= 'Z' {
+			k, _ := canonicalMIMEHeaderKey(s)
+			return k
+		}
+		upper = c == '-'
+	}
+	return s
+}
+
+// validHeaderFieldByte reports whether c is a token byte (RFC 7230 tchar).
+func validHeaderFieldByte(c byte) bool {
+	if ('0' <= c && c <= '9') || ('a' <= c && c <= 'z') || ('A' <= c && c <= 'Z') {
+		return true
+	}
+	switch c {
+	case '!', '#', '$', '%', '&', '\'', '*', '+', '-', '.', '^', '_', '`', '|', '~':
+		return true
+	}
+	return false
+}
+
+// validHeaderValueByte reports whether c may appear in a header value: VCHAR, SP, HTAB, and
+// obs-text (bytes 0x80 and above); not other controls or DEL.
+func validHeaderValueByte(c byte) bool {
+	if c >= 0x80 {
+		return true
+	}
+	return c == '\t' || (0x20 <= c && c <= 0x7e)
+}
+
+// canonicalMIMEHeaderKey canonicalizes a header name read from a message. A name with a space
+// is kept as it is (accepted, not canonicalized), as Go does; a name with another non-token byte,
+// or an empty one, is not ok.
+func canonicalMIMEHeaderKey(a string) (string, bool) {
+	if len(a) == 0 {
+		return "", false
+	}
+	noCanon := false
+	for i := 0; i < len(a); i++ {
+		c := a[i]
+		if validHeaderFieldByte(c) {
+			continue
+		}
+		if c == ' ' {
+			noCanon = true
+			continue
+		}
+		return a, false
+	}
+	if noCanon {
+		return a, true
+	}
+	out := []byte(a)
+	upper := true
+	for i := 0; i < len(out); i++ {
+		c := out[i]
+		if upper && 'a' <= c && c <= 'z' {
+			c = c - ('a' - 'A')
+		} else if !upper && 'A' <= c && c <= 'Z' {
+			c = c + ('a' - 'A')
+		}
+		out[i] = c
+		upper = c == '-'
+	}
+	return string(out), true
+}

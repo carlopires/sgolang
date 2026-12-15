@@ -1,0 +1,297 @@
+// Copyright 2009 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+// Ported from Go's net/url (src/net/url/url.go) and net/netip's netip.go for S-Go (SGO-STD-034,
+// D203).
+
+// The request-target check of Go's net/http readRequest, ported from net/url (ParseRequestURI with
+// the default urlstrictcolons=1) and net/netip (ParseAddr, for IPv6 literals in a host). It
+// validates only: the target is kept as it was sent, and the host of an absolute target is
+// returned, as Go sets Request.Host from it.
+
+package http
+
+import (
+	"sgo"
+	"std/strings"
+)
+
+// targetHost checks a request-target as Go's url.ParseRequestURI does and returns its host ("" if
+// it has none). Errors read as Go's *url.Error: parse "target": reason.
+func targetHost(raw string) (string, error) {
+	h, reason := parseTarget(raw)
+	if reason != "" {
+		return "", sgo.NewError("parse " + quote(raw) + ": " + reason)
+	}
+	return h, nil
+}
+
+// parseTarget is url.parse(raw, viaRequest=true); it returns the host, or the reason it fails.
+func parseTarget(raw string) (string, string) {
+	for i := 0; i < len(raw); i++ {
+		if raw[i] < ' ' || raw[i] == 0x7f {
+			return "", "net/url: invalid control character in URL"
+		}
+	}
+	if raw == "" {
+		return "", "empty url"
+	}
+	if raw == "*" {
+		return "", ""
+	}
+	scheme, rest, reason := getScheme(raw)
+	if reason != "" {
+		return "", reason
+	}
+	scheme = strings.ToLowerASCII(scheme)
+	if strings.HasSuffix(rest, "?") && strings.Count(rest, "?") == 1 {
+		rest = rest[:len(rest)-1]
+	} else {
+		before, _, _ := strings.Cut(rest, "?")
+		rest = before
+	}
+	if !strings.HasPrefix(rest, "/") {
+		if scheme != "" {
+			return "", "" // opaque
+		}
+		return "", "invalid URI for request"
+	}
+	host := ""
+	if scheme != "" && strings.HasPrefix(rest, "//") {
+		authority := rest[2:]
+		rest = ""
+		if i := strings.Index(authority, "/"); i >= 0 {
+			authority, rest = authority[:i], authority[i:]
+		}
+		h, areason := parseAuthority(scheme, authority)
+		if areason != "" {
+			return "", areason
+		}
+		host = h
+	}
+	if _, preason := unescape(rest, modePath); preason != "" {
+		return "", preason
+	}
+	return host, ""
+}
+
+// getScheme splits a leading scheme off raw, as url.getScheme.
+func getScheme(raw string) (string, string, string) {
+	for i := 0; i < len(raw); i++ {
+		c := raw[i]
+		switch {
+		case 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z':
+		case '0' <= c && c <= '9' || c == '+' || c == '-' || c == '.':
+			if i == 0 {
+				return "", raw, ""
+			}
+		case c == ':':
+			if i == 0 {
+				return "", "", "missing protocol scheme"
+			}
+			return raw[:i], raw[i+1:], ""
+		default:
+			return "", raw, ""
+		}
+	}
+	return "", raw, ""
+}
+
+func parseAuthority(scheme, authority string) (string, string) {
+	i := strings.LastIndex(authority, "@")
+	hostPart := authority
+	if i >= 0 {
+		hostPart = authority[i+1:]
+	}
+	host, reason := parseHost(scheme, hostPart)
+	if reason != "" {
+		return "", reason
+	}
+	if i < 0 {
+		return host, ""
+	}
+	userinfo := authority[:i]
+	if !validUserinfo(userinfo) {
+		return "", "net/url: invalid userinfo"
+	}
+	user, pass, _ := strings.Cut(userinfo, ":")
+	if _, ureason := unescape(user, modeUserPassword); ureason != "" {
+		return "", ureason
+	}
+	if _, preason := unescape(pass, modeUserPassword); preason != "" {
+		return "", preason
+	}
+	return host, ""
+}
+
+func parseHost(scheme, host string) (string, string) {
+	open := strings.LastIndex(host, "[")
+	if open > 0 {
+		return "", "invalid IP-literal"
+	}
+	if open == 0 {
+		closing := strings.LastIndex(host, "]")
+		if closing < 0 {
+			return "", "missing ']' in host"
+		}
+		colonPort := host[closing+1:]
+		if !validOptionalPort(colonPort) {
+			return "", "invalid port " + quote(colonPort) + " after host"
+		}
+		port, reason := unescape(colonPort, modeHost)
+		if reason != "" {
+			return "", reason
+		}
+		hostname := host[1:closing]
+		name := ""
+		if z := strings.Index(hostname, "%25"); z >= 0 {
+			hp, hreason := unescape(hostname[:z], modeHost)
+			if hreason != "" {
+				return "", hreason
+			}
+			zp, zreason := unescape(hostname[z:], modeZone)
+			if zreason != "" {
+				return "", zreason
+			}
+			name = hp + zp
+		} else {
+			hn, nreason := unescape(hostname, modeHost)
+			if nreason != "" {
+				return "", nreason
+			}
+			name = hn
+		}
+		is4, areason := parseAddr(name)
+		if areason != "" {
+			return "", "invalid host: " + areason
+		}
+		if is4 {
+			return "", "invalid IP-literal"
+		}
+		return "[" + name + "]" + port, ""
+	}
+	if i := strings.Index(host, ":"); i != -1 {
+		last := strings.LastIndex(host, ":")
+		if last != i && scheme != "http" && scheme != "https" {
+			i = last
+		}
+		colonPort := host[i:]
+		if !validOptionalPort(colonPort) {
+			return "", "invalid port " + quote(colonPort) + " after host"
+		}
+	}
+	return unescape(host, modeHost)
+}
+
+func validOptionalPort(port string) bool {
+	if port == "" {
+		return true
+	}
+	if port[0] != ':' {
+		return false
+	}
+	for i := 1; i < len(port); i++ {
+		if port[i] < '0' || port[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// validUserinfo is url.validUserinfo: ASCII letters, digits and the listed marks only (Go ranges
+// over runes, so any non-ASCII rune fails, as any byte of 0x80 and above does here).
+func validUserinfo(s string) bool {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if 'A' <= c && c <= 'Z' || 'a' <= c && c <= 'z' || '0' <= c && c <= '9' {
+			continue
+		}
+		switch c {
+		case '-', '.', '_', ':', '~', '!', '$', '&', '\'', '(', ')', '*', '+', ',', ';', '=', '%', '@':
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+const (
+	modePath         = 1
+	modeHost         = 2
+	modeZone         = 3
+	modeUserPassword = 4
+)
+
+func ishex(c byte) bool {
+	return '0' <= c && c <= '9' || 'a' <= c && c <= 'f' || 'A' <= c && c <= 'F'
+}
+
+func unhex(c byte) int {
+	switch {
+	case '0' <= c && c <= '9':
+		return int(c) - '0'
+	case 'a' <= c && c <= 'f':
+		return int(c) - 'a' + 10
+	}
+	return int(c) - 'A' + 10
+}
+
+// hostByteOK reports whether an ASCII byte may appear unescaped in a host (url.shouldEscape with
+// encodeHost or encodeZone is false).
+func hostByteOK(c byte) bool {
+	if 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || '0' <= c && c <= '9' {
+		return true
+	}
+	switch c {
+	case '!', '$', '&', '\'', '(', ')', '*', '+', ',', ';', '=', ':', '[', ']', '<', '>', '"', '-', '_', '.', '~':
+		return true
+	}
+	return false
+}
+
+// unescape is url.unescape for the modes a request-target uses; it returns the unescaped string,
+// or the reason it fails (Go's EscapeError and InvalidHostError texts).
+func unescape(s string, mode int) (string, string) {
+	n := 0
+	for i := 0; i < len(s); {
+		switch s[i] {
+		case '%':
+			n++
+			if i+2 >= len(s) || !ishex(s[i+1]) || !ishex(s[i+2]) {
+				bad := s[i:]
+				if len(bad) > 3 {
+					bad = bad[:3]
+				}
+				return "", "invalid URL escape " + quote(bad)
+			}
+			if mode == modeHost && unhex(s[i+1]) < 8 && s[i:i+3] != "%25" {
+				return "", "invalid URL escape " + quote(s[i:i+3])
+			}
+			if mode == modeZone {
+				v := unhex(s[i+1])*16 + unhex(s[i+2])
+				if s[i:i+3] != "%25" && v != ' ' && (v >= 0x80 || !hostByteOK(byte(v))) {
+					return "", "invalid URL escape " + quote(s[i:i+3])
+				}
+			}
+			i += 3
+		default:
+			if (mode == modeHost || mode == modeZone) && s[i] < 0x80 && !hostByteOK(s[i]) {
+				return "", "invalid character " + quote(s[i:i+1]) + " in host name"
+			}
+			i++
+		}
+	}
+	if n == 0 {
+		return s, ""
+	}
+	out := make([]byte, 0, len(s)-2*n)
+	for i := 0; i < len(s); i++ {
+		if s[i] == '%' {
+			out = append(out, byte(unhex(s[i+1])*16+unhex(s[i+2])))
+			i += 2
+		} else {
+			out = append(out, s[i])
+		}
+	}
+	return string(out), ""
+}
