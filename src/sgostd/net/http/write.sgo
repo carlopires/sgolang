@@ -1,0 +1,135 @@
+// Copyright 2009 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+// Ported from Go's net/http (src/net/http/request.go, response.go, transfer.go, header.go) for
+// S-Go (SGO-STD-034, D203).
+
+package http
+
+import (
+	"sgo"
+	"std/io"
+	"std/strconv"
+	"std/strings"
+)
+
+// Write writes req as Go's client does: the request line, Host, User-Agent (unless set),
+// Connection: close if Close, Content-Length when the body is not empty or the method sends one,
+// then the other header fields in sorted order, and the body.
+func (req *Request) Write(w io.Writer) error {
+	method := req.Method
+	if method == "" {
+		method = "GET"
+	}
+	if !isToken(method) {
+		return sgo.NewError("net/http: invalid method " + quote(method))
+	}
+	if req.Target == "" || !validTarget(req.Target) {
+		return sgo.NewError("net/http: invalid request target " + quote(req.Target))
+	}
+	if !validHostHeader(req.Host) {
+		return sgo.NewError("http: invalid Host header")
+	}
+	proto := req.Proto
+	if proto == "" {
+		proto = "HTTP/1.1"
+	}
+	b := ""
+	b = b + method + " " + req.Target + " " + proto + "\r\n"
+	b = b + "Host: " + req.Host + "\r\n"
+	if _, ok := req.Header["User-Agent"]; !ok {
+		b = b + "User-Agent: S-Go-http-client/1.1\r\n"
+	}
+	if req.Close {
+		b = b + "Connection: close\r\n"
+	}
+	if len(req.Body) > 0 || method == "POST" || method == "PUT" || method == "PATCH" {
+		b = b + "Content-Length: " + strconv.Itoa(len(req.Body)) + "\r\n"
+	}
+	fields, err := writeFields(req.Header, true)
+	if err != nil {
+		return err
+	}
+	b = b + fields
+	b = b + "\r\n"
+	b = b + req.Body
+	return io.WriteString(w, b)
+}
+
+// Write writes resp as Go's Response.Write does for a body of known length: the status line,
+// Connection: close if Close, Content-Length when the status allows a body, the other header
+// fields in sorted order, and the body.
+func (resp *Response) Write(w io.Writer) error {
+	code := resp.StatusCode
+	if code < 100 || code > 999 {
+		return sgo.NewError("http: invalid status code " + strconv.Itoa(code))
+	}
+	text := resp.Status
+	if text == "" {
+		text = StatusText(code)
+		if text == "" {
+			text = "status code " + strconv.Itoa(code)
+		}
+	} else {
+		text = strings.TrimPrefix(text, strconv.Itoa(code)+" ")
+	}
+	proto := resp.Proto
+	if proto == "" {
+		proto = "HTTP/1.1"
+	}
+	allowed := bodyAllowedForStatus(code)
+	if !allowed && resp.Body != "" {
+		return sgo.NewError("http: status " + strconv.Itoa(code) + " does not allow a body")
+	}
+	b := ""
+	b = b + proto + " " + strconv.Itoa(code) + " " + text + "\r\n"
+	if resp.Close {
+		b = b + "Connection: close\r\n"
+	}
+	if allowed {
+		b = b + "Content-Length: " + strconv.Itoa(len(resp.Body)) + "\r\n"
+	}
+	fields, err := writeFields(resp.Header, false)
+	if err != nil {
+		return err
+	}
+	b = b + fields
+	b = b + "\r\n"
+	b = b + resp.Body
+	return io.WriteString(w, b)
+}
+
+// writeFields writes h in sorted key order as Go's Header.WriteSubset: the framing fields the
+// writer sets itself are left out, CR and LF in values become spaces, values are trimmed, and an
+// invalid field name is an error.
+func writeFields(h Header, isRequest bool) (string, error) {
+	b := ""
+	for _, k := range h.Keys() {
+		switch k {
+		case "Content-Length", "Transfer-Encoding", "Trailer", "Connection":
+			continue
+		case "Host", "User-Agent":
+			if isRequest && k == "Host" {
+				continue
+			}
+		}
+		if !isToken(k) {
+			return "", sgo.NewError("net/http: invalid header field name " + quote(k))
+		}
+		for _, v := range h[k] {
+			v = strings.ReplaceAll(strings.ReplaceAll(v, "\n", " "), "\r", " ")
+			b = b + k + ": " + trim(v) + "\r\n"
+		}
+	}
+	return b, nil
+}
+
+// validTarget reports whether t can be sent as a request-target: no spaces or control bytes.
+func validTarget(t string) bool {
+	for i := 0; i < len(t); i++ {
+		if t[i] <= ' ' || t[i] == 0x7f {
+			return false
+		}
+	}
+	return true
+}

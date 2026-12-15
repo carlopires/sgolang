@@ -1,0 +1,247 @@
+// Copyright 2009 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+// Ported from Go's net/http (src/net/http/request.go, response.go, server.go) and net/textproto
+// (src/net/textproto/reader.go) for S-Go (SGO-STD-034, D203).
+
+package http
+
+import (
+	"sgo"
+	"std/bufio"
+	"std/strconv"
+	"std/strings"
+)
+
+// Request is an HTTP/1.x request with its whole body.
+type Request struct {
+	Method string // "GET", "POST", ...; "" is written as "GET"
+	Target string // the request-target as sent: "/path?query", "*", or an absolute URI
+	Proto  string // "HTTP/1.1"; "" is written as "HTTP/1.1"
+	Host   string // from an absolute target, else the Host header (removed from Header)
+	Header Header
+	Body   string
+	Close  bool // the connection closes after this exchange
+}
+
+// Response is an HTTP/1.x response with its whole body.
+type Response struct {
+	StatusCode int
+	Status     string // "200 OK"; "" is written from StatusText
+	Proto      string // "HTTP/1.1"; "" is written as "HTTP/1.1"
+	Header     Header
+	Body       string
+	Close      bool // the connection closes after this exchange
+}
+
+// Limits bounds what a read may take, and how long the client and server of the package wait.
+// Every read is bounded: a zero byte limit refuses every message.
+type Limits struct {
+	HeaderBytes      int // the start line and header fields together
+	BodyBytes        int // the body, after chunked decoding
+	ReadTimeoutMs    int // server: reading one request
+	HandlerTimeoutMs int // server: one handler call
+	TimeoutMs        int // client: one exchange
+}
+
+// DefaultLimits returns Go's server header limit (1 MiB), a 10 MiB body, and 30 s reads,
+// handlers and exchanges.
+func DefaultLimits() Limits {
+	return Limits{
+		HeaderBytes:      1 << 20,
+		BodyBytes:        10 << 20,
+		ReadTimeoutMs:    30000,
+		HandlerTimeoutMs: 30000,
+		TimeoutMs:        30000,
+	}
+}
+
+// ProtocolError is a message that breaks the protocol or the Limits. StatusCode is the answer a
+// server gives to such a request (400, 413, 431, 501 or 505); Text is Go's error text.
+type ProtocolError struct {
+	StatusCode int
+	Text       string
+}
+
+func (e ProtocolError) Error() string { return e.Text }
+
+func badRequest(text string) error {
+	return ProtocolError{StatusCode: StatusBadRequest, Text: text}
+}
+
+// badStringError is Go's: what followed by the quoted value.
+func badStringError(what, val string) error {
+	return badRequest(what + " " + quote(val))
+}
+
+// unexpectedEOF is io.ErrUnexpectedEOF's text, for a stream that ends inside a message.
+func unexpectedEOF() error {
+	return badRequest("unexpected EOF")
+}
+
+// lineReader reads the lines of one message head and counts their bytes against a budget.
+type lineReader struct {
+	r      *bufio.Reader
+	budget int
+	tooBig error
+}
+
+// rawLine returns the next line with its "\n" (or, at the end of the stream, the rest without
+// one) and charges it to the budget.
+func (lr *lineReader) rawLine() (string, error) {
+	scanned := 0
+	for {
+		p, _ := lr.r.Peek(lr.r.Buffered())
+		for i := scanned; i < len(p); i++ {
+			if p[i] == '\n' {
+				if i+1 > lr.budget {
+					return "", lr.tooBig
+				}
+				lr.budget -= i + 1
+				return lr.r.ReadN(i + 1)
+			}
+		}
+		scanned = len(p)
+		if scanned > lr.budget {
+			return "", lr.tooBig
+		}
+		if _, perr := lr.r.Peek(scanned + 1); perr != nil {
+			if scanned == 0 {
+				return "", perr
+			}
+			lr.budget -= scanned
+			return lr.r.ReadN(scanned)
+		}
+	}
+}
+
+// line is textproto's ReadLine: the next line without "\n" or "\r\n".
+func (lr *lineReader) line() (string, error) {
+	l, err := lr.rawLine()
+	if err != nil {
+		return "", err
+	}
+	l = strings.TrimSuffix(l, "\n")
+	return strings.TrimSuffix(l, "\r"), nil
+}
+
+// trim removes leading and trailing spaces and tabs (textproto's trim).
+func trim(s string) string {
+	return strings.Trim(s, " \t")
+}
+
+// nextIsSpace reports whether the next byte is a space or tab: an obsolete line folding.
+func (lr *lineReader) nextIsSpace() bool {
+	p, _ := lr.r.Peek(1)
+	return len(p) == 1 && (p[0] == ' ' || p[0] == '\t')
+}
+
+// header reads header fields up to the empty line, as textproto's ReadMIMEHeader: folded lines
+// are joined with a space, names are canonicalized, names and values are checked.
+func (lr *lineReader) header() (Header, error) {
+	h := Header{}
+	if lr.nextIsSpace() {
+		l, err := lr.line()
+		if err != nil {
+			return h, err
+		}
+		if len(l) > 80 {
+			l = l[:80]
+		}
+		return h, badRequest("malformed MIME header initial line: " + quote(l))
+	}
+	for {
+		kv, err := lr.line()
+		if err != nil {
+			return h, err
+		}
+		if kv == "" {
+			return h, nil
+		}
+		if strings.IndexByte(kv, ':') < 0 {
+			return h, badRequest("malformed MIME header: missing colon: " + quote(kv))
+		}
+		if lr.nextIsSpace() {
+			kv = trim(kv)
+			for lr.nextIsSpace() {
+				cont, cerr := lr.line()
+				if cerr != nil {
+					return h, cerr
+				}
+				kv = kv + " " + trim(cont)
+			}
+		}
+		k, v, _ := strings.Cut(kv, ":")
+		key, ok := canonicalMIMEHeaderKey(k)
+		if !ok {
+			return h, badRequest("malformed MIME header line: " + quote(kv))
+		}
+		for i := 0; i < len(v); i++ {
+			if !validHeaderValueByte(v[i]) {
+				return h, badRequest("malformed MIME header line: " + quote(kv))
+			}
+		}
+		h[key] = append(h[key], strings.TrimLeft(v, " \t"))
+	}
+}
+
+// eofInside turns the end of the stream inside a message into "unexpected EOF".
+func eofInside(err error) error {
+	if sgo.IsEOF(err) {
+		return unexpectedEOF()
+	}
+	return err
+}
+
+// ParseHTTPVersion parses "HTTP/X.Y" as Go does.
+func ParseHTTPVersion(vers string) (int, int, bool) {
+	switch vers {
+	case "HTTP/1.1":
+		return 1, 1, true
+	case "HTTP/1.0":
+		return 1, 0, true
+	}
+	if !strings.HasPrefix(vers, "HTTP/") || len(vers) != len("HTTP/X.Y") || vers[6] != '.' {
+		return 0, 0, false
+	}
+	if vers[5] < '0' || vers[5] > '9' || vers[7] < '0' || vers[7] > '9' {
+		return 0, 0, false
+	}
+	return int(vers[5] - '0'), int(vers[7] - '0'), true
+}
+
+// isToken reports whether s is a non-empty token (a valid method).
+func isToken(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if !validHeaderFieldByte(s[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+// fixPragmaCacheControl is Go's: "Pragma: no-cache" implies "Cache-Control: no-cache".
+func fixPragmaCacheControl(h Header) {
+	hp := h["Pragma"]
+	if len(hp) > 0 && hp[0] == "no-cache" {
+		if _, ok := h["Cache-Control"]; !ok {
+			h["Cache-Control"] = []string{"no-cache"}
+		}
+	}
+}
+
+// statusLineCode parses the status code of a response line's status as Go does.
+func statusLineCode(status string) (int, bool) {
+	code, _, _ := strings.Cut(status, " ")
+	if len(code) != 3 {
+		return 0, false
+	}
+	n, err := strconv.Atoi(code)
+	if err != nil || n < 0 {
+		return 0, false
+	}
+	return n, true
+}

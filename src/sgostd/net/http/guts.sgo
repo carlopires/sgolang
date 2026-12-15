@@ -1,0 +1,72 @@
+// Copyright 2016 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+// Ported from Go's golang.org/x/net/http/httpguts (src/vendor/golang.org/x/net/http/httpguts/
+// httplex.go) for S-Go (SGO-STD-034, D203).
+
+package http
+
+import (
+	"std/strconv"
+	"std/strings"
+)
+
+// validHostHeader reports whether h has only the bytes Go's ValidHostHeader allows.
+func validHostHeader(h string) bool {
+	for i := 0; i < len(h); i++ {
+		c := h[i]
+		if ('0' <= c && c <= '9') || ('a' <= c && c <= 'z') || ('A' <= c && c <= 'Z') {
+			continue
+		}
+		if strings.IndexByte("!$%&()*+,-.:;=['_]~", c) < 0 {
+			return false
+		}
+	}
+	return true
+}
+
+// headerValuesContainsToken reports whether any value has token among its comma-separated
+// elements, compared case-insensitively.
+func headerValuesContainsToken(values []string, token string) bool {
+	for _, v := range values {
+		for _, e := range strings.Split(v, ",") {
+			if tokenEqual(strings.Trim(e, " \t"), token) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// tokenEqual compares ASCII tokens case-insensitively; a byte above 0x7f never matches.
+func tokenEqual(t1, t2 string) bool {
+	if len(t1) != len(t2) {
+		return false
+	}
+	for i := 0; i < len(t1); i++ {
+		if t1[i] >= 0x80 || lowerASCII(t1[i]) != lowerASCII(t2[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+func lowerASCII(b byte) byte {
+	if 'A' <= b && b <= 'Z' {
+		return b + ('a' - 'A')
+	}
+	return b
+}
+
+// quoteList formats a list as Go's %q does: ["a" "b"].
+func quoteList(vv []string) string {
+	q := make([]string, 0, len(vv))
+	for _, v := range vv {
+		q = append(q, quote(v))
+	}
+	return "[" + strings.Join(q, " ") + "]"
+}
+
+func itoa(n int) string {
+	return strconv.Itoa(n)
+}
