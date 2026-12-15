@@ -24,7 +24,8 @@ scope that owns the connection).
   `func CanonicalHeaderKey(s string) string`.
 - `type Request` (`Method`, `Target`, `Proto`, `Host`, `Header`, `Body`, `Close`) and
   `type Response` (`StatusCode`, `Status`, `Proto`, `Header`, `Body`, `Close`).
-- `type Limits` (`HeaderBytes`, `BodyBytes`): every read has explicit limits.
+- `type Limits` (`HeaderBytes`, `BodyBytes`, and for step 3 `ReadTimeoutMs`, `HandlerTimeoutMs`,
+  `TimeoutMs`): every read has explicit limits.
 - `func ReadRequest(r *bufio.Reader, lim Limits) (*Request, error)`;
   `func ReadResponse(r *bufio.Reader, method string, lim Limits) (*Response, error)`;
   `func (*Request) Write(w io.Writer) error`; `func (*Response) Write(w io.Writer) error`.
@@ -36,15 +37,34 @@ scope that owns the connection).
   obsolete line folding; errors carry Go's texts.
 - `func StatusText(code int) string`.
 
-## Step 3: client and server over a stream
+## Step 3: client and server, the S-Go way
 
-- `type ClientConn`; `func NewClientConn(rw io.ReadWriter, lim Limits) *ClientConn`;
-  `func (*ClientConn) Do(req *Request) (*Response, error)`: one exchange at a time, keep-alive
-  across calls on the same stream, `Connection: close` honoured.
-- `type Handler interface { Serve(req *Request) *Response }`;
-  `func ServeConn(rw io.ReadWriter, h Handler, lim Limits) error`: requests in order until the
-  peer closes or asks to; a malformed request gets Go's `400` reply. A handler returns its
-  response (no streaming writer in W30).
+The shapes follow `sgo/examples/happyeyeballs` and `sgo/examples/httpserver`: every concurrent
+part lives in a nursery, every exit cancels it, resources belong to the nursery that accepted or
+dialed them, deadlines are scopes, and errors propagate with `check`.
+
+- **Server.** `func Serve(task *sgo.Context, l *sgo.Listener, h Handler, lim Limits) error`.
+  - It accepts into its own nursery (`l.Accept(m)`), so every connection is a resource of the
+    server's scope, and spawns one child task per connection.
+  - A connection's failure is that connection's: a malformed or oversized request is answered
+    (`400`, `413`, `431`) and closes that connection only; the child returns nil. Only an error
+    that means the server itself is broken leaves a child and ends the server.
+  - Each request read runs in a scope with `CancelAfter(lim.ReadTimeoutMs)`, so an idle or
+    trickling client is closed while the others are served; each handler call runs in a scope
+    with `CancelAfter(lim.HandlerTimeoutMs)`.
+  - Shutdown is the cancellation of the caller's scope: the package keeps no list of connections,
+    and none outlives `Serve`.
+  - `func ServeConn(task *sgo.Context, rw io.ReadWriter, h Handler, lim Limits) error` serves one
+    stream (the per-connection loop `Serve` runs), for streams the program accepted itself.
+- **Handler.** `type Handler interface { ServeHTTP(task *sgo.Context, req *Request) (*Response, error) }`.
+  The handler gets its task, so it can open its own nurseries, deadlines and calls. A handler
+  error is answered `500` and closes the connection; it is not the server's failure.
+- **Client.** `type ClientConn`; `func NewClientConn(rw io.ReadWriter, lim Limits) *ClientConn`;
+  `func (*ClientConn) Do(task *sgo.Context, req *Request) (*Response, error)`: one exchange at a
+  time in a scope with `CancelAfter(lim.TimeoutMs)`, so a timeout is a cancellation; keep-alive
+  across calls on the same stream; `Connection: close` honoured. The program dials (plain, or
+  through `tls.Client`); several requests at once are several connections in the program's
+  nursery, as `he.Connect` races its attempts.
 
 ## Checks (as W28 checked TLS)
 
