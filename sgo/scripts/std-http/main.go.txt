@@ -1,0 +1,133 @@
+// Reference side of test-std-http.py: Go's net/http, with its server's request checks.
+package main
+
+import (
+	"bufio"
+	"encoding/hex"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+
+)
+
+type result struct {
+	Method, Target, Host, Proto, Body, Err string
+	Close                                  bool
+	Header                                 []string
+	Status                                 int
+}
+
+// line is the comparison form shared with main.sgo: "err HEX" or "ok" and hex fields.
+func (r result) line() string {
+	x := hex.EncodeToString
+	if r.Err != "" {
+		return "err " + x([]byte(r.Err))
+	}
+	c := "0"
+	if r.Close {
+		c = "1"
+	}
+	return fmt.Sprintf("ok %d %s %s %s %s %s %s %s", r.Status, x([]byte(r.Method)), x([]byte(r.Target)),
+		x([]byte(r.Host)), x([]byte(r.Proto)), c, x([]byte(r.Body)), x([]byte(strings.Join(r.Header, "\n"))))
+}
+
+func hdr(h http.Header) []string {
+	var out []string
+	for k, vv := range h {
+		for _, v := range vv {
+			out = append(out, k+": "+v)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// request mirrors net/http's server: readRequest plus conn.readRequest checks.
+func request(msg string) result {
+	req, err := http.ReadRequest(bufio.NewReader(strings.NewReader(msg)))
+	if err != nil {
+		return result{Err: err.Error()}
+	}
+	if req.ProtoMajor != 1 {
+		return result{Err: "unsupported protocol version"}
+	}
+	hosts, have := rawHosts(msg)
+	if req.ProtoAtLeast(1, 1) && (!have || len(hosts) == 0) && req.Method != "CONNECT" {
+		return result{Err: "missing required Host header"}
+	}
+	if len(hosts) == 1 && !validHost(hosts[0]) {
+		return result{Err: "malformed Host header"}
+	}
+	delete(req.Header, "Host")
+	b, err := io.ReadAll(req.Body)
+	if err != nil {
+		return result{Err: err.Error()}
+	}
+	return result{Method: req.Method, Target: req.RequestURI, Host: req.Host, Proto: req.Proto,
+		Body: string(b), Close: req.Close, Header: hdr(req.Header)}
+}
+
+func response(msg, method string) result {
+	resp, err := http.ReadResponse(bufio.NewReader(strings.NewReader(msg)), &http.Request{Method: method})
+	if err != nil {
+		return result{Err: err.Error()}
+	}
+	b, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return result{Err: err.Error()}
+	}
+	return result{Status: resp.StatusCode, Proto: resp.Proto, Body: string(b), Close: resp.Close,
+		Header: hdr(resp.Header)}
+}
+
+func main() {
+	dir := os.Args[1]
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		panic(err)
+	}
+	for _, e := range ents {
+		msg, err := os.ReadFile(filepath.Join(dir, e.Name()))
+		if err != nil {
+			panic(err)
+		}
+		parts := strings.SplitN(e.Name(), ".", 3)
+		if parts[1] == "req" {
+			fmt.Println(request(string(msg)).line())
+		} else {
+			fmt.Println(response(string(msg), parts[2]).line())
+		}
+	}
+}
+
+func validHost(h string) bool {
+	const ok = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ!$%&()*+,-.:;=['\x5d_~"
+	for i := 0; i < len(h); i++ {
+		if !strings.ContainsRune(ok, rune(h[i])) {
+			return false
+		}
+	}
+	return true
+}
+
+// rawHosts returns the Host field values of msg's head (ReadRequest removes them from Header).
+func rawHosts(msg string) ([]string, bool) {
+	head, _, _ := strings.Cut(msg, "\r\n\r\n")
+	var hosts []string
+	have := false
+	for i, l := range strings.Split(head, "\n") {
+		if i == 0 {
+			continue
+		}
+		k, v, ok := strings.Cut(strings.TrimSuffix(l, "\r"), ":")
+		if ok && http.CanonicalHeaderKey(k) == "Host" {
+			have = true
+			hosts = append(hosts, strings.Trim(v, " \t"))
+		}
+	}
+	return hosts, have
+}

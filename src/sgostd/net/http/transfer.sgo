@@ -176,14 +176,36 @@ func readFraming(h Header, major, minor int, isResponse bool, status int, method
 	if err != nil {
 		return framing{chunked: false, length: 0}, err
 	}
+	if terr := fixTrailer(h, chunked); terr != nil {
+		return framing{chunked: false, length: 0}, terr
+	}
 	if chunked && isResponse && (method == "HEAD" || !bodyAllowedForStatus(status)) {
 		return framing{chunked: false, length: 0}, nil
 	}
-	if fv, ok := h["Trailer"]; ok && chunked {
-		_ = fv
-		delete(h, "Trailer")
-	}
 	return framing{chunked: chunked, length: n}, nil
+}
+
+// fixTrailer is Go's check of the Trailer declaration of a chunked message: it may not name the
+// framing fields. The declaration is removed; the trailers themselves are read and dropped.
+func fixTrailer(h Header, chunked bool) error {
+	vv, ok := h["Trailer"]
+	if !ok || !chunked {
+		return nil
+	}
+	delete(h, "Trailer")
+	for _, v := range vv {
+		for _, f := range strings.Split(v, ",") {
+			f = strings.Trim(f, " \t\r\n")
+			if f == "" {
+				continue
+			}
+			switch key := CanonicalHeaderKey(f); key {
+			case "Transfer-Encoding", "Trailer", "Content-Length":
+				return badStringError("bad trailer key", key)
+			}
+		}
+	}
+	return nil
 }
 
 func unsupportedTE(text string) error {

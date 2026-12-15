@@ -1,0 +1,90 @@
+// Copyright 2026 The S-Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+// S-Go side of test-std-http.py: reads each case file with std/net/http and prints the line
+// main.go.txt prints for Go's net/http.
+package main
+
+import (
+	"sgo"
+	"std/bufio"
+	"std/encoding/hex"
+	"std/net/http"
+	"std/sort"
+	"std/strconv"
+	"std/strings"
+)
+
+func x(s string) string {
+	return hex.EncodeToString([]byte(s))
+}
+
+func fields(h http.Header) string {
+	lines := []string{}
+	for _, k := range h.Keys() {
+		for _, v := range h[k] {
+			lines = append(lines, k+": "+v)
+		}
+	}
+	sort.Strings(lines)
+	return strings.Join(lines, "\n")
+}
+
+func flag(b bool) string {
+	if b {
+		return "1"
+	}
+	return "0"
+}
+
+// one reads case name and returns its line.
+func one(root *sgo.Context, d *sgo.Dir, name string) (string, error) {
+	f := check d.Open(root, name)
+	r := bufio.NewReader(f)
+	parts := strings.SplitN(name, ".", 3)
+	line := ""
+	if parts[1] == "req" {
+		req, err := http.ReadRequest(r, http.DefaultLimits())
+		if err != nil {
+			line = "err " + x(errText(err))
+		} else {
+			line = "ok 0 " + x(req.Method) + " " + x(req.Target) + " " + x(req.Host) + " " + x(req.Proto) +
+				" " + flag(req.Close) + " " + x(req.Body) + " " + x(fields(req.Header))
+		}
+	} else {
+		resp, err := http.ReadResponse(r, parts[2], http.DefaultLimits())
+		if err != nil {
+			line = "err " + x(errText(err))
+		} else {
+			line = "ok " + strconv.Itoa(resp.StatusCode) + " " + x("") + " " + x("") + " " + x("") + " " +
+				x(resp.Proto) + " " + flag(resp.Close) + " " + x(resp.Body) + " " + x(fields(resp.Header))
+		}
+	}
+	check f.Close()
+	return line, nil
+}
+
+func main(root *sgo.Context) error {
+	d := root.Dir("cases")
+	l := check d.List("")
+	names := []string{}
+	for i := 0; i < l.Len(); i++ {
+		names = append(names, l.Name(i))
+	}
+	sort.Strings(names)
+	out := ""
+	for _, n := range names {
+		line := check one(root, d, n)
+		out = out + line + "\n"
+	}
+	return root.Stdout().WriteString(out)
+}
+
+// errText is err's text; the stream's own end before a message reads as Go's io.EOF.
+func errText(err error) string {
+	if sgo.IsEOF(err) {
+		return "EOF"
+	}
+	return err.Error()
+}
