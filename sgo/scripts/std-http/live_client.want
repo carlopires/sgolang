@@ -1,0 +1,11 @@
+http GET /hello: 200 OK [hello] close=false type=text/plain; charset=utf-8
+http POST /echo: 200 OK [POST abc] close=false type=text/plain; charset=utf-8
+http GET /chunked: 200 OK [part1,part2] close=false type=text/plain; charset=utf-8
+http HEAD /big: 200 OK [] close=false type=text/plain; charset=utf-8
+http GET /big: 200 OK [<100000 bytes>] close=false type=text/plain; charset=utf-8
+http GET /teapot: 418 I'm a teapot [] close=false type=
+http GET /close: 200 OK [bye] close=true type=text/plain; charset=utf-8
+http GET /hello: error http: connection closed
+https GET /hello: 200 OK [hello] close=false type=text/plain; charset=utf-8
+https POST /echo: 200 OK [POST over tls] close=false type=text/plain; charset=utf-8
+https GET /big: 200 OK [<100000 bytes>] close=false type=text/plain; charset=utf-8

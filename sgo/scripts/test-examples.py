@@ -30,6 +30,9 @@ EXAMPLES = {
     "happyeyeballs": (["."], "0..63"),
     "httpserver": (["."], "0..63"),
     "cli": (["."], "0..63"),
+    # Its main fetches a public site, so it is checked and tested here, and its package fetch runs
+    # against a Go HTTPS server on loopback in test-http-live.py.
+    "https": ([], "0..63"),
 }
 
 # Happy Eyeballs lab scenarios (W18, D146): each main checks its own winner and RFC 8305 step, so
@@ -67,7 +70,7 @@ def main():
         for name, (mains, seeds) in EXAMPLES.items():
             d = os.path.join(tmp, name)
             shutil.copytree(os.path.join(examples, name), d, symlinks=True)
-            expected = open(os.path.join(d, "expected.txt")).read()
+            expected = open(os.path.join(d, "expected.txt")).read() if mains else ""
 
             def run(*a):
                 return subprocess.run([sgo, *a], cwd=d, env=env, capture_output=True, text=True, timeout=600)

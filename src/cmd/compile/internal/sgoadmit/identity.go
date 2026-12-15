@@ -6,6 +6,6 @@ package sgoadmit
 // (SGO-IMP-002).
 const (
 	SpecVersion     = "0.24.0"
-	AdmissionDigest = "5871fe4e4321deb9"
+	AdmissionDigest = "e0293b37e53bdd7e"
 	ABI             = "sgo-abi-1" // S-Go ABI identity: lowering of nurseries, failures, checked arithmetic
 )

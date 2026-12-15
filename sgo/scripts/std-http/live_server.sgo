@@ -1,0 +1,46 @@
+// Copyright 2026 The S-Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+// S-Go server of test-http-live.py, driven by Go net/http client. GET /quit shuts it down: the
+// handler, copied into every connection task, shares only its channel with main.
+package main
+
+import (
+	"sgo"
+	"std/net/http"
+	"std/strings"
+)
+
+type site struct {
+	quit chan int
+}
+
+func (s site) ServeHTTP(task *sgo.Context, req *http.Request) (*http.Response, error) {
+	switch req.Target {
+	case "/hello":
+		return http.TextResponse(http.StatusOK, "hello"), nil
+	case "/echo":
+		return http.TextResponse(http.StatusOK, req.Method+" "+req.Body), nil
+	case "/big":
+		return http.TextResponse(http.StatusOK, strings.Repeat("x", 100000)), nil
+	case "/quit":
+		s.quit <- 1
+		return http.TextResponse(http.StatusOK, "bye"), nil
+	}
+	return http.TextResponse(http.StatusNotFound, "no "+req.Target), nil
+}
+
+func main(root *sgo.Context) error {
+	quit := make(chan int, 1)
+	nursery (n) {
+		l := check n.Listen("127.0.0.1:SERVEPORT")
+		n.Spawn(func(task *sgo.Context) error {
+			return http.Serve(task, l, site{quit: quit}, http.DefaultLimits())
+		})
+		<-quit
+		check root.Sleep(100) // let the answer to /quit go out
+		n.Cancel()
+	}
+	return root.Stdout().WriteString("server: shut down\n")
+}

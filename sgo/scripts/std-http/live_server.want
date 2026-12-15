@@ -1,0 +1,15 @@
+GET /hello: 200 OK [hello] length=5 type="text/plain; charset=utf-8" reused=false
+GET /hello: 200 OK [hello] length=5 type="text/plain; charset=utf-8" reused=true
+POST /echo: 200 OK [POST abc] length=8 type="text/plain; charset=utf-8" reused=true
+POST /echo: 200 OK [POST chunked] length=12 type="text/plain; charset=utf-8" reused=true
+POST /echo: 200 OK [POST waited] length=11 type="text/plain; charset=utf-8" reused=true
+HEAD /big: 200 OK [] length=100000 type="text/plain; charset=utf-8" reused=true
+GET /big: 200 OK [<100000 bytes>] length=100000 type="text/plain; charset=utf-8" reused=true
+GET /missing: 404 Not Found [no /missing] length=11 type="text/plain; charset=utf-8" reused=true
+GET /hello: 200 OK [hello] length=5 type="text/plain; charset=utf-8" reused=true
+raw smuggle: HTTP/1.1 400 Bad Request
+raw gzip: HTTP/1.1 501 Not Implemented
+raw nohost: HTTP/1.1 400 Bad Request
+GET /hello: 200 OK [hello] length=5 type="text/plain; charset=utf-8" reused=true
+GET /quit: 200 OK [bye] length=3 type="text/plain; charset=utf-8" reused=true
+server: shut down

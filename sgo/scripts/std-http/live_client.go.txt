@@ -1,0 +1,85 @@
+// Copyright 2026 The S-Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+// Go net/http client for test-http-live.py, against the S-Go server at os.Args[1].
+package main
+
+import (
+	"bufio"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptrace"
+	"os"
+	"strings"
+	"time"
+)
+
+var base string
+
+func do(c *http.Client, method, path string, body io.Reader, length int64, hdr map[string]string) {
+	req, _ := http.NewRequest(method, base+path, body)
+	if body != nil {
+		req.ContentLength = length
+	}
+	for k, v := range hdr {
+		req.Header.Set(k, v)
+	}
+	reused := false
+	req = req.WithContext(httptrace.WithClientTrace(req.Context(),
+		&httptrace.ClientTrace{GotConn: func(i httptrace.GotConnInfo) { reused = i.Reused }}))
+	resp, err := c.Do(req)
+	if err != nil {
+		fmt.Printf("%s %s: error %v\n", method, path, err)
+		return
+	}
+	b, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if len(b) > 40 {
+		b = []byte(fmt.Sprintf("<%d bytes>", len(b)))
+	}
+	fmt.Printf("%s %s: %s [%s] length=%d type=%q reused=%v\n", method, path, resp.Status, b,
+		resp.ContentLength, resp.Header.Get("Content-Type"), reused)
+}
+
+// raw sends msg on a new connection and prints the status line of the answer.
+func raw(addr, what, msg string) {
+	c, err := net.Dial("tcp", addr)
+	if err != nil {
+		fmt.Println(what, "error", err)
+		return
+	}
+	defer c.Close()
+	io.WriteString(c, msg)
+	line, _ := bufio.NewReader(c).ReadString(10)
+	fmt.Printf("raw %s: %s\n", what, strings.TrimSpace(line))
+}
+
+func main() {
+	addr := os.Args[1]
+	base = "http://" + addr
+	for i := 0; i < 100; i++ {
+		if c, err := net.Dial("tcp", addr); err == nil {
+			c.Close()
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	c := &http.Client{Transport: &http.Transport{ExpectContinueTimeout: 5 * time.Second}}
+	do(c, "GET", "/hello", nil, 0, nil)
+	do(c, "GET", "/hello", nil, 0, nil)
+	do(c, "POST", "/echo", strings.NewReader("abc"), 3, nil)
+	do(c, "POST", "/echo", io.MultiReader(strings.NewReader("chun"), strings.NewReader("ked")), -1, nil)
+	do(c, "POST", "/echo", strings.NewReader("waited"), 6, map[string]string{"Expect": "100-continue"})
+	do(c, "HEAD", "/big", nil, 0, nil)
+	do(c, "GET", "/big", nil, 0, nil)
+	do(c, "GET", "/missing", nil, 0, nil)
+	do(c, "GET", "/hello", nil, 0, nil)
+	raw(addr, "smuggle", "POST /echo HTTP/1.1\r\nHost: a\r\nContent-Length: 1\r\nContent-Length: 2\r\n\r\nab")
+	raw(addr, "gzip", "POST /echo HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: gzip\r\n\r\n")
+	raw(addr, "nohost", "GET /hello HTTP/1.1\r\n\r\n")
+	do(c, "GET", "/hello", nil, 0, nil)
+	do(c, "GET", "/quit", nil, 0, nil)
+}

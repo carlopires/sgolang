@@ -133,6 +133,8 @@ jobs:
         run: sgo/scripts/test-std-pem.py --seed 1 && sgo/scripts/test-std-pem.py --seed 2
       - name: std/net/http messages against Go net/http (SGO-STD-034)
         run: sgo/scripts/test-std-http.py
+      - name: std/net/http client and server against Go net/http, HTTP and HTTPS (SGO-STD-034)
+        run: sgo/scripts/test-http-live.py
 
       - name: No flag, mode, or environment reopens stock Go (S01, S15)
         run: sgo/scripts/test-flags.py

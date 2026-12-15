@@ -1,0 +1,90 @@
+// Copyright 2026 The S-Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+// Package fetch gets one https URL with std/crypto/tls and std/net/http, in the S-Go shape: the
+// dial, the handshake and the exchange run in one scope with a deadline, the connection is a
+// resource of that scope (closed when Fetch returns, whatever happens), and every step that can
+// fail is a check.
+package fetch
+
+import (
+	"sgo"
+	"std/crypto/tls"
+	"std/crypto/x509"
+	"std/net/http"
+	"std/strings"
+)
+
+// URL is the part of an https URL that Fetch uses.
+type URL struct {
+	Host   string // the name the certificate must carry, and the Host header
+	Port   string // "443" unless the URL names one
+	Target string // the path and query, "/" when empty
+}
+
+// Parse splits an https URL. Only https is accepted; user information and fragments are refused.
+func Parse(raw string) (URL, error) {
+	rest, ok := strings.CutPrefix(raw, "https://")
+	if !ok {
+		return URL{}, sgo.NewError("fetch: not an https URL: " + raw)
+	}
+	authority, target := rest, "/"
+	if i := strings.IndexByte(rest, '/'); i >= 0 {
+		authority, target = rest[:i], rest[i:]
+	}
+	if strings.ContainsRune(authority, '@') || strings.ContainsRune(target, '#') || authority == "" {
+		return URL{}, sgo.NewError("fetch: unsupported URL: " + raw)
+	}
+	host, port := authority, "443"
+	if i := strings.LastIndex(authority, ":"); i >= 0 {
+		host, port = authority[:i], authority[i+1:]
+	}
+	return URL{Host: host, Port: port, Target: target}, nil
+}
+
+// Fetch gets raw over TLS 1.3, trusting roots at the time now (seconds since the Unix epoch),
+// all within timeoutMs. It runs in the root task, which holds the grants to dial and to draw
+// entropy. The response is read whole, within the limits of http.DefaultLimits.
+func Fetch(root *sgo.Context, raw string, roots *x509.CertPool, now int, timeoutMs int) (*http.Response, error) {
+	u := check Parse(raw)
+	host := u.Host
+	if u.Port != "443" {
+		host = u.Host + ":" + u.Port
+	}
+	nursery (s) {
+		s.CancelAfter(timeoutMs)
+		c := check connect(s, u.Host, u.Port) // a resource of s: closed when the scope ends
+		cfg := tls.Config{ServerName: u.Host, RootCAs: roots, Time: now, NextProtos: []string{"http/1.1"}, CipherSuites: []int{}}
+		t := check tls.Client(c, root.Entropy(), cfg)
+		cc := http.NewClientConn(t, http.DefaultLimits())
+		req := &http.Request{Method: "GET", Target: u.Target, Proto: "", Host: host, Header: http.Header{}, Body: "", Close: true}
+		resp := check cc.Do(root, req)
+		_ = t.Close() // close_notify; the scope closes the connection under it
+		return resp, nil
+	}
+}
+
+// connect resolves host (IPv4 first, then IPv6) and dials its addresses in turn until one
+// accepts; the connection is a resource of s. (sgo/examples/happyeyeballs races them instead.)
+func connect(s *sgo.Nursery, host, port string) (*sgo.Conn, error) {
+	d := s.Dialer([]string{host + ":" + port})
+	if host != "" && (host[0] == '[' || ('0' <= host[0] && host[0] <= '9')) {
+		return d.Dial(s, host+":"+port) // an IP literal: nothing to resolve
+	}
+	var last error = sgo.NewError("fetch: no address found for " + host)
+	for _, family := range []string{"ip4", "ip6"} {
+		addrs := check d.Resolve(host, family)
+		for _, a := range addrs {
+			c, err := d.Dial(s, a)
+			if err == nil {
+				return c, nil
+			}
+			if sgo.IsCancelled(err) {
+				return nil, err
+			}
+			last = err
+		}
+	}
+	return nil, last
+}

@@ -1,0 +1,30 @@
+// Copyright 2026 The S-Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package fetch
+
+import "sgo"
+
+type parseCase struct {
+	raw, host, port, target string
+}
+
+func TestParse(t *sgo.T) error {
+	for _, c := range []parseCase{
+		{raw: "https://example.com", host: "example.com", port: "443", target: "/"},
+		{raw: "https://example.com/a/b?c=d", host: "example.com", port: "443", target: "/a/b?c=d"},
+		{raw: "https://localhost:8443/x", host: "localhost", port: "8443", target: "/x"},
+	} {
+		u := check Parse(c.raw)
+		if u.Host != c.host || u.Port != c.port || u.Target != c.target {
+			return sgo.NewError("Parse(" + c.raw + ") = " + u.Host + " " + u.Port + " " + u.Target)
+		}
+	}
+	for _, bad := range []string{"http://example.com/", "https://", "https://user@example.com/", "https://a/#f"} {
+		if _, err := Parse(bad); err == nil {
+			return sgo.NewError("Parse accepted " + bad)
+		}
+	}
+	return nil
+}
