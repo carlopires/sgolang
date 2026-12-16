@@ -1,4 +1,4 @@
 module example.com/auth-simstore-prefix-denied
 
-sgo 0.24.0
+sgo 0.25.0
 grant simstore

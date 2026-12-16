@@ -2,6 +2,17 @@
 
 Amendments of frozen clauses and version changes of the specification (status rules in `README.md`). Each entry names the clauses whose version changed and why.
 
+## 0.25.0 — 2026-12-15
+
+HTTP/1.1 in the standard library (W30; D203). Every program valid under 0.24.0 keeps its meaning: the release adds packages.
+
+New clauses:
+
+- SGO-STD-033 — `std/bufio`: a buffered reader over any byte stream (lines, exact counts, peeking).
+- SGO-STD-034 — `std/net/http`: HTTP/1.x messages read and written with Go's net/http rules and error texts (the request-smuggling defences included) over any byte stream, under explicit limits; a server (`Serve`, `ServeConn`, `Handler`) and a client (`ClientConn`) in the S-Go shape: connections accepted into the server's nursery, one task and one copy of the handler per connection, every read and handler call in a deadline scope, a connection's failure answered and confined to it, shutdown by cancellation.
+
+Messages are checked against Go's net/http on 97 requests and responses, ordinary and hostile, and on what S-Go writes (`sgo/scripts/test-std-http.py`); the client and server against Go's server and client over HTTP and HTTPS (`sgo/scripts/test-http-live.py`).
+
 ## 0.24.0 — 2026-11-08
 
 Seeded entropy in the lab (W29; D202). Production programs keep their meaning. A lab run changes: `Entropy.Bytes` used to end it with `UnsupportedLabEffect`; it now returns bytes drawn from the run's seed, so programs that use entropy, the TLS client among them, run and replay in the lab.

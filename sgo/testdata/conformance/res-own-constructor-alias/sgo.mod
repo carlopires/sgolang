@@ -1,3 +1,3 @@
 module example.com/res-own-constructor-alias
 
-sgo 0.24.0
+sgo 0.25.0

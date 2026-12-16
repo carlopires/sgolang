@@ -1,3 +1,3 @@
 module example.com/lab-pair-permit-owner-exits
 
-sgo 0.24.0
+sgo 0.25.0

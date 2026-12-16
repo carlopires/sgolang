@@ -1,3 +1,3 @@
 module example.com/permit-panic-with-permit
 
-sgo 0.24.0
+sgo 0.25.0

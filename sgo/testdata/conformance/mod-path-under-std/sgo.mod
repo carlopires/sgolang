@@ -1,3 +1,3 @@
 module std/evil
 
-sgo 0.24.0
+sgo 0.25.0

@@ -1,5 +1,5 @@
 module example.com/proc-env-ungranted
 
-sgo 0.24.0
+sgo 0.25.0
 
 grant env NO_COLOR

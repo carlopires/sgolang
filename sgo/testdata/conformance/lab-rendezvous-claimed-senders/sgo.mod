@@ -1,3 +1,3 @@
 module example.com/lab-rendezvous-claimed-senders
 
-sgo 0.24.0
+sgo 0.25.0

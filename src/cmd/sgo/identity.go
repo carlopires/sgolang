@@ -8,7 +8,7 @@ package main
 // The driver refuses to build when the GOROOT's sgo/spec/VERSION or sgo/SGO_SPEC_ADMISSION.json
 // differs from these values: the toolchain was built for another specification (S18).
 const (
-	SpecVersion     = "0.24.0"
-	AdmissionDigest = "e0293b37e53bdd7e"
+	SpecVersion     = "0.25.0"
+	AdmissionDigest = "a38b2d6dffb41a67"
 	ABI             = "sgo-abi-1" // S-Go ABI identity: lowering of nurseries, failures, checked arithmetic
 )

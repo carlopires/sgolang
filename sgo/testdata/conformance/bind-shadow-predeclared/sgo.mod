@@ -1,3 +1,3 @@
 module example.com/bind-shadow-predeclared
 
-sgo 0.24.0
+sgo 0.25.0
