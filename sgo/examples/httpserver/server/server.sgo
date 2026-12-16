@@ -48,9 +48,13 @@ func (Site) ServeHTTP(task *sgo.Context, req *http.Request) (*http.Response, err
 func slow(task *sgo.Context) (*http.Response, error) {
 	nursery (h) {
 		h.CancelAfter(SlowLimitMs)
-		if err := task.Sleep(3600000); !sgo.IsDeadline(err) {
-			return http.TextResponse(http.StatusOK, "slow"), err
+		err := task.Sleep(3600000)
+		if sgo.IsDeadline(err) {
+			return http.TextResponse(http.StatusGatewayTimeout, "deadline"), nil
 		}
-		return http.TextResponse(http.StatusGatewayTimeout, "deadline"), nil
+		if err != nil {
+			return nil, err // cancelled, e.g. the server is shutting down
+		}
+		return http.TextResponse(http.StatusOK, "slow"), nil
 	}
 }
