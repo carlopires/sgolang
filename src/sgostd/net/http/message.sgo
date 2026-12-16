@@ -1,8 +1,8 @@
 // Copyright 2009 The Go Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
-// Ported from Go's net/http (src/net/http/request.go, response.go, server.go) and net/textproto
-// (src/net/textproto/reader.go) for S-Go (SGO-STD-034, D203).
+// Ported from Go's net/http (src/net/http/request.go), with parts of its response.go and
+// server.go and of net/textproto's reader.go, for S-Go (SGO-STD-034, D203).
 
 package http
 

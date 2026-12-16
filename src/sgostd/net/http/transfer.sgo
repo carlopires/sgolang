@@ -1,8 +1,8 @@
-// Copyright 2011 The Go Authors. All rights reserved.
+// Copyright 2009 The Go Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
-// Ported from Go's net/http (src/net/http/transfer.go, request.go, response.go, server.go) and
-// net/http/internal (src/net/http/internal/chunked.go) for S-Go (SGO-STD-034, D203).
+// Ported from Go's net/http (src/net/http/transfer.go), with parts of its request.go,
+// response.go, server.go and internal/chunked.go, for S-Go (SGO-STD-034, D203).
 
 package http
 
