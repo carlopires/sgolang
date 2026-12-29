@@ -28,24 +28,16 @@ func (c *Certificate) Verify(opts VerifyOptions) ([][]*Certificate, error) {
 	if opts.Roots == nil {
 		return none, SystemRootsError{}
 	}
-	if err := c.isValid(leafCertificate, []*Certificate{}, &opts); err != nil {
-		return none, err
-	}
+	check c.isValid(leafCertificate, []*Certificate{}, &opts)
 	if len(opts.DNSName) > 0 {
-		if err := c.VerifyHostname(opts.DNSName); err != nil {
-			return none, err
-		}
+		check c.VerifyHostname(opts.DNSName)
 	}
 	cands := [][]*Certificate{}
 	if opts.Roots.contains(c) {
 		cands = [][]*Certificate{[]*Certificate{c}}
 	} else {
 		st := &chainState{sigChecks: 0}
-		got, err := c.buildChains([]*Certificate{c}, st, &opts)
-		if err != nil {
-			return none, err
-		}
-		cands = got
+		cands = check c.buildChains([]*Certificate{c}, st, &opts)
 	}
 	anyUsage := false
 	for i := 0; i < len(opts.KeyUsages); i++ {

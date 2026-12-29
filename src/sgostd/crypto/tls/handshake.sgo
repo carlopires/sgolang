@@ -74,10 +74,10 @@ func (s *hashState) Sum(b []byte) []byte {
 	return h.Sum(b)
 }
 
-func (s *hashState) Reset()         {
+func (s *hashState) Reset() {
 	s.tr = []byte{}
 }
-func (s *hashState) Size() int      {
+func (s *hashState) Size() int {
 	return hashSize(s.id)
 }
 func (s *hashState) BlockSize() int {
@@ -86,14 +86,9 @@ func (s *hashState) BlockSize() int {
 
 func (t *Conn) handshake(cfg Config, priv []byte, hello clientHello) error {
 	ch := hello.marshal()
-	if err := t.writeRecord(recordTypeHandshake, ch); err != nil {
-		return err
-	}
+	check t.writeRecord(recordTypeHandshake, ch)
 	tr := append([]byte{}, ch...)
-	msg, err := t.readHandshake()
-	if err != nil {
-		return err
-	}
+	msg := check t.readHandshake()
 	if int(msg[0]) != typeServerHello {
 		return t.fail(alertUnexpectedMessage, unexpected(int(msg[0]), "*tls.serverHelloMsg"))
 	}
@@ -101,9 +96,7 @@ func (t *Conn) handshake(cfg Config, priv []byte, hello clientHello) error {
 	if !ok {
 		return t.sendAlert(alertDecodeError)
 	}
-	if cerr := t.checkServerHello(sh, hello, 0); cerr != nil {
-		return cerr
-	}
+	check t.checkServerHello(sh, hello, 0)
 	s, _ := suiteByID(sh.suite)
 	t.haveVers = true
 	sentCCS := false
@@ -123,19 +116,12 @@ func (t *Conn) handshake(cfg Config, priv []byte, hello clientHello) error {
 		tr = append(tr, first.Sum([]byte{})...)
 		tr = append(tr, msg...)
 		hello.cookie = sh.cookie
-		if _, werr := t.c.Write(string(t.out.seal(recordTypeChangeCipherSpec, []byte{1}))); werr != nil {
-			return werr
-		}
+		check t.c.Write(string(t.out.seal(recordTypeChangeCipherSpec, []byte{1})))
 		sentCCS = true
 		ch2 := hello.marshal()
-		if werr := t.writeRecord(recordTypeHandshake, ch2); werr != nil {
-			return werr
-		}
+		check t.writeRecord(recordTypeHandshake, ch2)
 		tr = append(tr, ch2...)
-		msg, err = t.readHandshake()
-		if err != nil {
-			return err
-		}
+		msg = check t.readHandshake()
 		if int(msg[0]) != typeServerHello {
 			return t.fail(alertUnexpectedMessage, unexpected(int(msg[0]), "*tls.serverHelloMsg"))
 		}
@@ -146,9 +132,7 @@ func (t *Conn) handshake(cfg Config, priv []byte, hello clientHello) error {
 		if string(sh.random) == helloRetryRandom {
 			return t.fail(alertUnexpectedMessage, errors.New("tls: server sent two HelloRetryRequest messages"))
 		}
-		if cerr := t.checkServerHello(sh, hello, s.id); cerr != nil {
-			return cerr
-		}
+		check t.checkServerHello(sh, hello, s.id)
 	}
 	if len(sh.cookie) != 0 {
 		return t.fail(alertUnsupportedExtension, errors.New("tls: server sent a cookie in a normal ServerHello"))
@@ -171,18 +155,11 @@ func (t *Conn) handshake(cfg Config, priv []byte, hello clientHello) error {
 	hs := earlySecret(s.hash, []byte{}).handshakeSecret(shared)
 	cHS := hs.derive(clientHandshakeTrafficLabel, transcriptHash(s.hash, tr))
 	sHS := hs.derive(serverHandshakeTrafficLabel, transcriptHash(s.hash, tr))
-	if e1 := t.in.setTrafficSecret(s, sHS); e1 != nil {
-		return e1
-	}
-	if e2 := t.out.setTrafficSecret(s, cHS); e2 != nil {
-		return e2
-	}
+	check t.in.setTrafficSecret(s, sHS)
+	check t.out.setTrafficSecret(s, cHS)
 
 	// EncryptedExtensions.
-	msg, err = t.readHandshake()
-	if err != nil {
-		return err
-	}
+	msg = check t.readHandshake()
 	if int(msg[0]) != typeEncryptedExtensions {
 		return t.fail(alertUnexpectedMessage, unexpected(int(msg[0]), "*tls.encryptedExtensionsMsg"))
 	}
@@ -208,18 +185,12 @@ func (t *Conn) handshake(cfg Config, priv []byte, hello clientHello) error {
 	tr = append(tr, msg...)
 
 	// CertificateRequest (answered with an empty Certificate) and Certificate.
-	msg, err = t.readHandshake()
-	if err != nil {
-		return err
-	}
+	msg = check t.readHandshake()
 	certReq := false
 	if int(msg[0]) == typeCertificateRequest {
 		certReq = true
 		tr = append(tr, msg...)
-		msg, err = t.readHandshake()
-		if err != nil {
-			return err
-		}
+		msg = check t.readHandshake()
 	}
 	if int(msg[0]) != typeCertificate {
 		return t.fail(alertUnexpectedMessage, unexpected(int(msg[0]), "*tls.certificateMsgTLS13"))
@@ -231,16 +202,11 @@ func (t *Conn) handshake(cfg Config, priv []byte, hello clientHello) error {
 	if len(ders) == 0 {
 		return t.fail(alertDecodeError, errors.New("tls: received empty certificates message"))
 	}
-	if verr := t.verifyServerCertificate(cfg, ders); verr != nil {
-		return verr
-	}
+	check t.verifyServerCertificate(cfg, ders)
 	tr = append(tr, msg...)
 
 	// CertificateVerify.
-	msg, err = t.readHandshake()
-	if err != nil {
-		return err
-	}
+	msg = check t.readHandshake()
 	if int(msg[0]) != typeCertificateVerify {
 		return t.fail(alertUnexpectedMessage, unexpected(int(msg[0]), "*tls.certificateVerifyMsg"))
 	}
@@ -255,16 +221,11 @@ func (t *Conn) handshake(cfg Config, priv []byte, hello clientHello) error {
 	signed = append(signed, []byte("TLS 1.3, server CertificateVerify")...)
 	signed = append(signed, 0)
 	signed = append(signed, transcriptHash(s.hash, tr).Sum([]byte{})...)
-	if serr := t.verifySignature(scheme, signed, sig); serr != nil {
-		return serr
-	}
+	check t.verifySignature(scheme, signed, sig)
 	tr = append(tr, msg...)
 
 	// Server Finished.
-	msg, err = t.readHandshake()
-	if err != nil {
-		return err
-	}
+	msg = check t.readHandshake()
 	if int(msg[0]) != typeFinished {
 		return t.fail(alertUnexpectedMessage, unexpected(int(msg[0]), "*tls.finishedMsg"))
 	}
@@ -276,31 +237,21 @@ func (t *Conn) handshake(cfg Config, priv []byte, hello clientHello) error {
 	master := hs.masterSecret()
 	cAP := master.derive(clientApplicationTrafficLabel, transcriptHash(s.hash, tr))
 	sAP := master.derive(serverApplicationTrafficLabel, transcriptHash(s.hash, tr))
-	if e3 := t.in.setTrafficSecret(s, sAP); e3 != nil {
-		return e3
-	}
+	check t.in.setTrafficSecret(s, sAP)
 
 	// The client's second flight.
 	if !sentCCS {
 		ph := plainHalf()
-		if _, werr := t.c.Write(string(ph.seal(recordTypeChangeCipherSpec, []byte{1}))); werr != nil {
-			return werr
-		}
+		check t.c.Write(string(ph.seal(recordTypeChangeCipherSpec, []byte{1})))
 	}
 	if certReq {
 		empty := handshakeMessage(typeCertificate, []byte{0, 0, 0, 0})
-		if werr := t.writeRecord(recordTypeHandshake, empty); werr != nil {
-			return werr
-		}
+		check t.writeRecord(recordTypeHandshake, empty)
 		tr = append(tr, empty...)
 	}
 	fin := handshakeMessage(typeFinished, finishedMAC(s.hash, cHS, transcriptHash(s.hash, tr)))
-	if werr := t.writeRecord(recordTypeHandshake, fin); werr != nil {
-		return werr
-	}
-	if e4 := t.out.setTrafficSecret(s, cAP); e4 != nil {
-		return e4
-	}
+	check t.writeRecord(recordTypeHandshake, fin)
+	check t.out.setTrafficSecret(s, cAP)
 	t.done = true
 	return nil
 }

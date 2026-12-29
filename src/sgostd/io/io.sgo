@@ -42,10 +42,7 @@ type LineReadWriter interface {
 
 // WriteString writes all of s to w; a short write without an error is an error.
 func WriteString(w Writer, s string) error {
-	n, err := w.Write(s)
-	if err != nil {
-		return err
-	}
+	n := check w.Write(s)
 	if n != len(s) {
 		return sgo.NewError("io.WriteString: short write")
 	}

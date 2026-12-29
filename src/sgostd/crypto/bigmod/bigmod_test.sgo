@@ -16,10 +16,7 @@ func unhex(s string) []byte {
 
 // Arithmetic modulo the Mersenne prime 2^127 - 1, checked against exact values.
 func TestArithmetic(t *sgo.T) error {
-	m, err := NewModulus(unhex("7fffffffffffffffffffffffffffffff"))
-	if err != nil {
-		return err
-	}
+	m := check NewModulus(unhex("7fffffffffffffffffffffffffffffff"))
 	x, _ := NewNat().SetBytes(unhex("27e41b3246bec9b16e398115"), m)
 	y, _ := NewNat().SetBytes(unhex("013f20d9c2fff89d38e1c70cb1"), m)
 	p, _ := NewNat().SetBytes(x.Bytes(m), m)

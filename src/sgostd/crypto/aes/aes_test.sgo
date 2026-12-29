@@ -29,10 +29,7 @@ func TestFIPS197(t *sgo.T) error {
 	sizes := []int{16, 24, 32}
 	pt := unhex("00112233445566778899aabbccddeeff")
 	for i := 0; i < 3; i++ {
-		b, err := NewCipher(seq(sizes[i]))
-		if err != nil {
-			return err
-		}
+		b := check NewCipher(seq(sizes[i]))
 		ct := make([]byte, BlockSize)
 		b.Encrypt(ct, pt)
 		if hex.EncodeToString(ct) != want[i] {
@@ -53,10 +50,7 @@ func TestFIPS197(t *sgo.T) error {
 // GCM test case 3 of McGrew and Viega, and a changed tag.
 func TestGCM(t *sgo.T) error {
 	b, _ := NewCipher(unhex("feffe9928665731c6d6a8f9467308308"))
-	g, err := cipher.NewGCM(b)
-	if err != nil {
-		return err
-	}
+	g := check cipher.NewGCM(b)
 	iv := unhex("cafebabefacedbaddecaf888")
 	pt := unhex("d9313225f88406e5a55909c5aff5269a86a7a9531534f7da2e4c303d8a318a721c3c0c95956809532fcf0e2449a6b525b16aedf5aa0de657ba637b391aafd255")
 	sealed := g.Seal([]byte{}, iv, pt, []byte{})

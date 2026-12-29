@@ -56,22 +56,16 @@ func TestBodyLimit(t *sgo.T) error {
 		return errors.New("a body of exactly BodyBytes was refused")
 	}
 	_, err = readReq(t, head+"Content-Length: 4\r\n\r\nabcd", small(1000, 3))
-	if serr := wantStatus(err, StatusRequestEntityTooLarge, "http: request body too large"); serr != nil {
-		return serr
-	}
+	check wantStatus(err, StatusRequestEntityTooLarge, "http: request body too large")
 	_, err = readReq(t, head+"Transfer-Encoding: chunked\r\n\r\n2\r\nab\r\n2\r\ncd\r\n0\r\n\r\n", small(1000, 3))
 	return wantStatus(err, StatusRequestEntityTooLarge, "http: request body too large")
 }
 
 func TestErrorStatus(t *sgo.T) error {
 	_, err := readReq(t, "GET / HTTP/2.0\r\nHost: a\r\n\r\n", DefaultLimits())
-	if serr := wantStatus(err, StatusHTTPVersionNotSupported, "unsupported protocol version"); serr != nil {
-		return serr
-	}
+	check wantStatus(err, StatusHTTPVersionNotSupported, "unsupported protocol version")
 	_, err = readReq(t, "POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: gzip\r\n\r\n", DefaultLimits())
-	if serr := wantStatus(err, StatusNotImplemented, `unsupported transfer encoding: "gzip"`); serr != nil {
-		return serr
-	}
+	check wantStatus(err, StatusNotImplemented, `unsupported transfer encoding: "gzip"`)
 	_, err = readReq(t, "GET / HTTP/1.1\r\n\r\n", DefaultLimits())
 	return wantStatus(err, StatusBadRequest, "missing required Host header")
 }

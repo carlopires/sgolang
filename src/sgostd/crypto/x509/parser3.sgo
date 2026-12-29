@@ -215,14 +215,8 @@ func parseNameConstraints(out *Certificate, e Extension) (bool, error) {
 		return false, errors.New("x509: empty name constraints extension")
 	}
 	unhandled := false
-	p, err := constraintSubtrees(permitted, &unhandled)
-	if err != nil {
-		return false, err
-	}
-	x, err2 := constraintSubtrees(excluded, &unhandled)
-	if err2 != nil {
-		return false, err2
-	}
+	p := check constraintSubtrees(permitted, &unhandled)
+	x := check constraintSubtrees(excluded, &unhandled)
 	out.PermittedDNSDomains = p.dns
 	out.PermittedIPRanges = p.ips
 	out.PermittedEmailAddresses = p.emails

@@ -36,10 +36,7 @@ func (b *Reader) Buffered() int {
 
 // fill reads once from the stream and appends what it read to the buffer.
 func (b *Reader) fill() error {
-	s, rerr := b.r.Read(chunk)
-	if rerr != nil {
-		return rerr
-	}
+	s := check b.r.Read(chunk)
 	b.buf = b.buf + s
 	return nil
 }
@@ -117,9 +114,7 @@ func (b *Reader) ReadN(n int) (string, error) {
 		return "", sgo.NewError("bufio: ReadN count must not be negative")
 	}
 	for len(b.buf) < n {
-		if ferr := b.fill(); ferr != nil {
-			return "", ferr
-		}
+		check b.fill()
 	}
 	s := b.buf[:n]
 	b.buf = b.buf[n:]

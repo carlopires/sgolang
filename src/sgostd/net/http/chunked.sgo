@@ -82,17 +82,11 @@ func readChunked(r *bufio.Reader, limit int, big error) (string, error) {
 	body := ""
 	excess := 0
 	for {
-		line, err := readChunkLine(r)
-		if err != nil {
-			return "", err
-		}
+		line := check readChunkLine(r)
 		excess += len(line) + 2
 		line = strings.TrimRight(line, " \t")
 		line, _, _ = strings.Cut(line, ";")
-		n, perr := parseHexUint(line)
-		if perr != nil {
-			return "", perr
-		}
+		n := check parseHexUint(line)
 		excess -= 16 + 2*n
 		if excess < 0 {
 			excess = 0
@@ -119,9 +113,7 @@ func readChunked(r *bufio.Reader, limit int, big error) (string, error) {
 		}
 		body = body + data
 	}
-	if terr := readTrailer(r); terr != nil {
-		return "", terr
-	}
+	check readTrailer(r)
 	return body, nil
 }
 

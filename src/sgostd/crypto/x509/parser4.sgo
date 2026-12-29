@@ -53,18 +53,12 @@ func processExtensions(out *Certificate) error {
 				out.BasicConstraintsValid = true
 				out.MaxPathLenZero = out.MaxPathLen == 0
 			case 17:
-				if err := parseSAN(val, out); err != nil {
-					return err
-				}
+				check parseSAN(val, out)
 				if len(out.DNSNames) == 0 && len(out.EmailAddresses) == 0 && len(out.IPAddresses) == 0 && len(out.URIs) == 0 {
 					unhandled = true
 				}
 			case 30:
-				u, err := parseNameConstraints(out, e)
-				if err != nil {
-					return err
-				}
-				unhandled = u
+				unhandled = check parseNameConstraints(out, e)
 			case 31:
 				if !val.ReadASN1(&val, asn1.SEQUENCE) {
 					return errors.New("x509: invalid CRL distribution points")
@@ -296,41 +290,26 @@ func parseCertificate(der []byte) (*Certificate, error) {
 	if string(outerSigAISeq) != string(sigAISeq) {
 		return nil, errors.New("x509: inner and outer signature algorithm identifiers don't match")
 	}
-	sigAI, err := parseAI(sigAISeq)
-	if err != nil {
-		return nil, err
-	}
+	sigAI := check parseAI(sigAISeq)
 	cert.SignatureAlgorithm = signatureAlgorithmFromAI(sigAI)
 	var issuerSeq asn1.String = asn1.String{}
 	if !tbs.ReadASN1Element(&issuerSeq, asn1.SEQUENCE) {
 		return nil, malformed("issuer")
 	}
 	cert.RawIssuer = []byte(issuerSeq)
-	if errI := parseName(issuerSeq, &cert.Issuer); errI != nil {
-		return nil, errI
-	}
+	check parseName(issuerSeq, &cert.Issuer)
 	var validity asn1.String = asn1.String{}
 	if !tbs.ReadASN1(&validity, asn1.SEQUENCE) {
 		return nil, malformed("validity")
 	}
-	nb, err1 := readTime(&validity)
-	if err1 != nil {
-		return nil, err1
-	}
-	na, err2 := readTime(&validity)
-	if err2 != nil {
-		return nil, err2
-	}
-	cert.NotBefore = nb
-	cert.NotAfter = na
+	cert.NotBefore = check readTime(&validity)
+	cert.NotAfter = check readTime(&validity)
 	var subjectSeq asn1.String = asn1.String{}
 	if !tbs.ReadASN1Element(&subjectSeq, asn1.SEQUENCE) {
 		return nil, malformed("issuer")
 	}
 	cert.RawSubject = []byte(subjectSeq)
-	if errS := parseName(subjectSeq, &cert.Subject); errS != nil {
-		return nil, errS
-	}
+	check parseName(subjectSeq, &cert.Subject)
 	var spki asn1.String = asn1.String{}
 	if !tbs.ReadASN1Element(&spki, asn1.SEQUENCE) {
 		return nil, malformed("spki")
@@ -343,10 +322,7 @@ func parseCertificate(der []byte) (*Certificate, error) {
 	if !spki.ReadASN1(&pkAISeq, asn1.SEQUENCE) {
 		return nil, malformed("public key algorithm identifier")
 	}
-	pkAI, err3 := parseAI(pkAISeq)
-	if err3 != nil {
-		return nil, err3
-	}
+	pkAI := check parseAI(pkAISeq)
 	cert.PublicKeyAlgorithm = publicKeyAlgorithmFromOID(pkAI.algorithm)
 	spk := asn1.BitString{Bytes: []byte{}, BitLength: 0}
 	if !spki.ReadASN1BitString(&spk) {
@@ -354,9 +330,7 @@ func parseCertificate(der []byte) (*Certificate, error) {
 	}
 	cert.PublicKey.Algorithm = cert.PublicKeyAlgorithm
 	if cert.PublicKeyAlgorithm != UnknownPublicKeyAlgorithm {
-		if errK := parsePublicKey(pkAI, spk, &cert.PublicKey); errK != nil {
-			return nil, errK
-		}
+		check parsePublicKey(pkAI, spk, &cert.PublicKey)
 	}
 	if cert.Version > 1 {
 		if !tbs.SkipOptionalASN1(asn1.Tag(1).ContextSpecific()) {
@@ -381,10 +355,7 @@ func parseCertificate(der []byte) (*Certificate, error) {
 					if !extensions.ReadASN1(&extension, asn1.SEQUENCE) {
 						return nil, malformed("extension")
 					}
-					ext, errE := parseExtension(extension)
-					if errE != nil {
-						return nil, errE
-					}
+					ext := check parseExtension(extension)
 					oidStr := ext.Id.String()
 					if seen[oidStr] {
 						return nil, errors.New("x509: certificate contains duplicate extension with OID " + strconv.QuoteToASCII(oidStr))
@@ -392,9 +363,7 @@ func parseCertificate(der []byte) (*Certificate, error) {
 					seen[oidStr] = true
 					cert.Extensions = append(cert.Extensions, ext)
 				}
-				if errP := processExtensions(cert); errP != nil {
-					return nil, errP
-				}
+				check processExtensions(cert)
 			}
 		}
 	}
@@ -409,10 +378,7 @@ func parseCertificate(der []byte) (*Certificate, error) {
 // ParseCertificate parses a single certificate from DER, as Go's x509.ParseCertificate (which
 // refuses negative serial numbers).
 func ParseCertificate(der []byte) (*Certificate, error) {
-	cert, err := parseCertificate(der)
-	if err != nil {
-		return nil, err
-	}
+	cert := check parseCertificate(der)
 	if len(der) != len(cert.Raw) {
 		return nil, errors.New("x509: trailing data")
 	}
@@ -423,10 +389,7 @@ func ParseCertificate(der []byte) (*Certificate, error) {
 func ParseCertificates(der []byte) ([]*Certificate, error) {
 	certs := []*Certificate{}
 	for len(der) > 0 {
-		cert, err := parseCertificate(der)
-		if err != nil {
-			return nil, err
-		}
+		cert := check parseCertificate(der)
 		certs = append(certs, cert)
 		der = der[len(cert.Raw):]
 	}

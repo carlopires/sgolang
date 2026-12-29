@@ -130,18 +130,10 @@ func checkChainConstraints(chain []*Certificate) error {
 				cur++
 			}
 		}
-		uris, err := parseURIs(c.uris)
-		if err != nil {
-			return err
-		}
-		emails, err2 := parseMailboxes(c.EmailAddresses)
-		if err2 != nil {
-			return err2
-		}
+		uris := check parseURIs(c.uris)
+		emails := check parseMailboxes(c.EmailAddresses)
 		for n := cur; n < len(ccs); n++ {
-			if e := ccs[n].checkNames(c.DNSNames, uris, emails, c.IPAddresses); e != nil {
-				return e
-			}
+			check ccs[n].checkNames(c.DNSNames, uris, emails, c.IPAddresses)
 		}
 	}
 	return nil

@@ -36,10 +36,7 @@ func TestReadLine(t *sgo.T) error {
 	r := NewReader(&pieces{data: "GET / HTTP/1.1\r\nHost: a\n\r\nlast", step: 3})
 	want := []string{"GET / HTTP/1.1", "Host: a", "", "last"}
 	for _, w := range want {
-		line, rerr := r.ReadLine(100)
-		if rerr != nil {
-			return rerr
-		}
+		line := check r.ReadLine(100)
 		if line != w {
 			return errors.New("got line " + line + ", want " + w)
 		}

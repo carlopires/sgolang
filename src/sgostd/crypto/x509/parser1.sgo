@@ -105,10 +105,7 @@ func readAttributeValue(der *asn1.String) (string, bool, error) {
 		if !full.ReadASN1(&raw, tag) {
 			return "", false, errors.New("invalid ASN.1 element")
 		}
-		s, err := parseASN1String(tag, []byte(raw))
-		if err != nil {
-			return "", false, err
-		}
+		s := check parseASN1String(tag, []byte(raw))
 		return s, true, nil
 	}
 	if tag == asn1.INTEGER {
@@ -205,10 +202,10 @@ func parseName(raw asn1.String, out *Name) error {
 }
 
 type algorithmIdentifier struct {
-	algorithm  asn1.ObjectIdentifier
-	paramsTag  asn1.Tag
-	params     []byte
-	hasParams  bool
+	algorithm asn1.ObjectIdentifier
+	paramsTag asn1.Tag
+	params    []byte
+	hasParams bool
 }
 
 func parseAI(der asn1.String) (algorithmIdentifier, error) {

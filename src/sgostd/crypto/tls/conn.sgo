@@ -122,9 +122,7 @@ func (t *Conn) writeRecord(typ int, data []byte) error {
 		if n > maxPlaintext {
 			n = maxPlaintext
 		}
-		if _, err := t.c.Write(string(t.out.seal(typ, data[:n]))); err != nil {
-			return err
-		}
+		check t.c.Write(string(t.out.seal(typ, data[:n])))
 		data = data[n:]
 		if len(data) == 0 {
 			return nil
@@ -158,10 +156,7 @@ func (t *Conn) readRecord() (int, []byte, error) {
 	if t.rerr != "" {
 		return 0, []byte{}, errors.New(t.rerr)
 	}
-	hdr, err := readFull(t.c, recordHeaderLen)
-	if err != nil {
-		return 0, []byte{}, err
-	}
+	hdr := check readFull(t.c, recordHeaderLen)
 	typ := int(hdr[0])
 	if !t.done && typ == 0x80 {
 		_ = t.sendAlert(alertProtocolVersion)
@@ -180,10 +175,7 @@ func (t *Conn) readRecord() (int, []byte, error) {
 		_ = t.sendAlert(alertRecordOverflow)
 		return 0, []byte{}, t.setErr("tls: oversized record received with length " + strconv.Itoa(n))
 	}
-	body, berr := readFull(t.c, n)
-	if berr != nil {
-		return 0, []byte{}, berr
-	}
+	body := check readFull(t.c, n)
 	typ, plain, a := t.in.open(hdr, body)
 	if a >= 0 {
 		return 0, []byte{}, t.sendAlert(a)
@@ -257,10 +249,7 @@ func (t *Conn) readHandshake() ([]byte, error) {
 		if len(t.hsBuf) >= 4 && (int(t.hsBuf[1])<<16|int(t.hsBuf[2])<<8|int(t.hsBuf[3])) > 65536+4 {
 			return []byte{}, t.fail(alertIllegalParameter, errors.New("tls: handshake message of length "+strconv.Itoa(int(t.hsBuf[1])<<16|int(t.hsBuf[2])<<8|int(t.hsBuf[3]))+" bytes exceeds maximum of 65536 bytes"))
 		}
-		typ, data, err := t.readRecord()
-		if err != nil {
-			return []byte{}, err
-		}
+		typ, data := check t.readRecord()
 		if typ != recordTypeHandshake {
 			return []byte{}, t.sendAlert(alertUnexpectedMessage)
 		}
@@ -276,15 +265,10 @@ func (t *Conn) readHandshake() ([]byte, error) {
 // (IsCloseNotify when the peer closed the connection cleanly).
 func (t *Conn) Read(limit int) (string, error) {
 	for len(t.appBuf) == 0 {
-		typ, data, err := t.readRecord()
-		if err != nil {
-			return "", err
-		}
+		typ, data := check t.readRecord()
 		if typ == recordTypeHandshake {
 			t.hsBuf = append(t.hsBuf, data...)
-			if perr := t.postHandshake(); perr != nil {
-				return "", perr
-			}
+			check t.postHandshake()
 			continue
 		}
 		if len(t.hsBuf) != 0 {
@@ -322,16 +306,10 @@ func (t *Conn) postHandshake() error {
 		if len(t.hsBuf) != 0 {
 			return t.fail(alertUnexpectedMessage, errors.New("tls: received key update with other handshake data"))
 		}
-		if err := t.in.setTrafficSecret(t.suite, nextTrafficSecret(t.suite.hash, t.in.secret)); err != nil {
-			return err
-		}
+		check t.in.setTrafficSecret(t.suite, nextTrafficSecret(t.suite.hash, t.in.secret))
 		if msg[4] == 1 {
-			if err := t.writeRecord(recordTypeHandshake, handshakeMessage(typeKeyUpdate, []byte{0})); err != nil {
-				return err
-			}
-			if err := t.out.setTrafficSecret(t.suite, nextTrafficSecret(t.suite.hash, t.out.secret)); err != nil {
-				return err
-			}
+			check t.writeRecord(recordTypeHandshake, handshakeMessage(typeKeyUpdate, []byte{0}))
+			check t.out.setTrafficSecret(t.suite, nextTrafficSecret(t.suite.hash, t.out.secret))
 		}
 	}
 	return nil
@@ -342,9 +320,7 @@ func (t *Conn) Write(s string) (int, error) {
 	if t.sentClose {
 		return 0, errors.New("tls: use of closed connection")
 	}
-	if err := t.writeRecord(recordTypeApplicationData, []byte(s)); err != nil {
-		return 0, err
-	}
+	check t.writeRecord(recordTypeApplicationData, []byte(s))
 	return len(s), nil
 }
 

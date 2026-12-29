@@ -43,10 +43,7 @@ func TestAtoiInvalid(t *sgo.T) error {
 
 func TestRoundTrip(t *sgo.T) error {
 	for v := -1000; v <= 1000; v += 7 {
-		back, err := Atoi(Itoa(v))
-		if err != nil {
-			return err
-		}
+		back := check Atoi(Itoa(v))
 		if back != v {
 			return sgo.NewError("round trip of " + Itoa(v) + " gave " + Itoa(back))
 		}

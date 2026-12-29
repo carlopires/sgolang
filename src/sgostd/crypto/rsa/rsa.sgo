@@ -126,10 +126,7 @@ func VerifyPKCS1v15(pub *PublicKey, h Hash, hashed []byte, sig []byte) error {
 	if !knownHash(h) {
 		return errors.New("crypto/rsa: unsupported hash function")
 	}
-	m, err := checkKey(pub)
-	if err != nil {
-		return err
-	}
+	m := check checkKey(pub)
 	k := m.Size()
 	if len(sig) != k {
 		return verificationError()
@@ -189,10 +186,7 @@ func VerifyPSS(pub *PublicKey, h Hash, digest []byte, sig []byte, saltLength int
 		return errors.New("crypto/rsa: salt length cannot be negative")
 	}
 	auto := saltLength == PSSSaltLengthAuto
-	m, err := checkKey(pub)
-	if err != nil {
-		return err
-	}
+	m := check checkKey(pub)
 	if len(sig) != m.Size() {
 		return verificationError()
 	}

@@ -244,10 +244,7 @@ func checkSPKI(der []byte) error {
 	if !in.ReadASN1(&spki, asn1.SEQUENCE) || !in.Empty() || !spki.ReadASN1(&ai, asn1.SEQUENCE) || !spki.ReadASN1BitString(&spk) || !spki.Empty() {
 		return errors.New("x509: malformed public key in a PUBLIC KEY block")
 	}
-	pkAI, err := parseAI(ai)
-	if err != nil {
-		return err
-	}
+	pkAI := check parseAI(ai)
 	pub := PublicKey{Algorithm: publicKeyAlgorithmFromOID(pkAI.algorithm), RSA: rsa.PublicKey{N: []byte{}, E: 0}, Curve: "", Key: []byte{}}
 	if pub.Algorithm == UnknownPublicKeyAlgorithm {
 		return nil

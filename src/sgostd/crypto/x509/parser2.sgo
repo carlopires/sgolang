@@ -12,12 +12,12 @@ import (
 )
 
 type curveInfo struct {
-	name   string
-	tag    string
-	oid    asn1.ObjectIdentifier
-	size   int
-	p      string
-	b      string
+	name string
+	tag  string
+	oid  asn1.ObjectIdentifier
+	size int
+	p    string
+	b    string
 }
 
 func curves() []curveInfo {
@@ -159,9 +159,7 @@ func parsePublicKey(ai algorithmIdentifier, spk asn1.BitString, out *PublicKey) 
 		cs := curves()
 		for i := 0; i < len(cs); i++ {
 			if named.Equal(cs[i].oid) {
-				if err := checkPoint(cs[i], data); err != nil {
-					return err
-				}
+				check checkPoint(cs[i], data)
 				out.Curve = cs[i].name
 				out.Key = data
 				return nil

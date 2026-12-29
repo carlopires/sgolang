@@ -117,10 +117,7 @@ func (lr *lineReader) rawLine() (string, error) {
 
 // line is textproto's ReadLine: the next line without "\n" or "\r\n".
 func (lr *lineReader) line() (string, error) {
-	l, err := lr.rawLine()
-	if err != nil {
-		return "", err
-	}
+	l := check lr.rawLine()
 	l = strings.TrimSuffix(l, "\n")
 	return strings.TrimSuffix(l, "\r"), nil
 }
@@ -141,20 +138,14 @@ func (lr *lineReader) nextIsSpace() bool {
 func (lr *lineReader) header() (Header, error) {
 	h := Header{}
 	if lr.nextIsSpace() {
-		l, err := lr.line()
-		if err != nil {
-			return h, err
-		}
+		l := check lr.line()
 		if len(l) > 80 {
 			l = l[:80]
 		}
 		return h, badRequest("malformed MIME header initial line: " + quote(l))
 	}
 	for {
-		kv, err := lr.line()
-		if err != nil {
-			return h, err
-		}
+		kv := check lr.line()
 		if kv == "" {
 			return h, nil
 		}
@@ -164,10 +155,7 @@ func (lr *lineReader) header() (Header, error) {
 		kv = trim(kv)
 		if lr.nextIsSpace() {
 			for lr.nextIsSpace() {
-				cont, cerr := lr.line()
-				if cerr != nil {
-					return h, cerr
-				}
+				cont := check lr.line()
 				kv = kv + " " + trim(cont)
 			}
 		}

@@ -78,10 +78,7 @@ func ServeConn(task *sgo.Context, rw io.ReadWriter, h Handler, lim Limits) error
 func readWithin(r *bufio.Reader, w io.Writer, lim Limits) (*Request, error) {
 	nursery (s) {
 		s.CancelAfter(lim.ReadTimeoutMs)
-		req, f, err := readRequestHead(r, lim)
-		if err != nil {
-			return nil, err
-		}
+		req, f := check readRequestHead(r, lim)
 		if e := req.Header.Get("Expect"); e != "" {
 			if !strings.EqualFoldASCII(e, "100-continue") {
 				return nil, ProtocolError{StatusCode: StatusExpectationFailed, Text: "http: unsupported Expect " + quote(e)}

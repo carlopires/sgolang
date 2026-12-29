@@ -23,9 +23,7 @@ func key() *PublicKey {
 func TestPKCS1v15(t *sgo.T) error {
 	sig := unhex("840f5dac53106dd1f9c57219224cf51289290c42f20466875ba8e830ac5690e541536fcc8ab03b731f82bf66d83f194e7e180b3963ec7a2f3f7904a7ce49aed47da4d4b79421eaf937d301b3e696169297b797c32c076a12be4de0b58e003c5123051a84a10c62f8dac2f42a8640008eb3c7cccd6760ff5b51b689763922582845f048fb8150e5a7a6ca2eccc7bdc85349ad5b26c52137a79fa3fe5c29ab5cd7615013219c1941b6708e9c3c23feff5febaf0c8ebca5750b54e3e6e99a3e876b396f27860b7f3ec4e9191703c6332d944f6f69751167680c79c4f6b57f1cc8755d24b6ec158ccdbacdb23107a33cb6b332516c13274d1f9dccc21dced869e486")
 	h := sha256.Sum256([]byte{})
-	if err := VerifyPKCS1v15(key(), SHA256, h[:], sig); err != nil {
-		return err
-	}
+	check VerifyPKCS1v15(key(), SHA256, h[:], sig)
 	h2 := sha256.Sum256([]byte("x"))
 	e1 := VerifyPKCS1v15(key(), SHA256, h2[:], sig)
 	if e1 == nil || e1.Error() != "crypto/rsa: verification error" {

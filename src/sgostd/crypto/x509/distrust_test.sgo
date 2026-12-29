@@ -5,8 +5,8 @@
 package x509
 
 import (
-	"std/crypto/sha256"
 	"sgo"
+	"std/crypto/sha256"
 	"std/errors"
 )
 
@@ -42,7 +42,7 @@ func TestAppendCertsFromPEM(t *sgo.T) error {
 	if roots.AppendCertsFromPEM([]byte(distrustRootKey)) {
 		return errors.New("appended a PUBLIC KEY block")
 	}
-	if !roots.AppendCertsFromPEM([]byte("junk\n" + distrustRootPEM + distrustRootKey + distrustRootPEM)) || len(roots.certs) != 1 {
+	if !roots.AppendCertsFromPEM([]byte("junk\n"+distrustRootPEM+distrustRootKey+distrustRootPEM)) || len(roots.certs) != 1 {
 		return errors.New("did not append the root once")
 	}
 	if err := distrustVerify(roots); err != nil {
@@ -80,9 +80,7 @@ func TestDistrustedKeys(t *sgo.T) error {
 	c := NewCertPool()
 	_ = c.AppendCertsFromPEM([]byte(distrustLeafPEM))
 	h := sha256.Sum256(c.certs[0].RawSubjectPublicKeyInfo)
-	if err3 := byHash.AddDistrustedKey(h[:]); err3 != nil {
-		return err3
-	}
+	check byHash.AddDistrustedKey(h[:])
 	if distrustVerify(byHash) == nil {
 		return errors.New("verified a leaf with a distrusted key")
 	}

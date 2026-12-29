@@ -335,15 +335,15 @@ func excludedBy(kind, p, c string) error {
 }
 
 type chainConstraints struct {
-	index      int
-	ipPerm     ipConstraints
-	ipExcl     ipConstraints
-	dnsPerm    dnsConstraints
-	dnsExcl    dnsConstraints
-	uriPerm    dnsConstraints
-	uriExcl    dnsConstraints
-	emailPerm  emailConstraints
-	emailExcl  emailConstraints
+	index     int
+	ipPerm    ipConstraints
+	ipExcl    ipConstraints
+	dnsPerm   dnsConstraints
+	dnsExcl   dnsConstraints
+	uriPerm   dnsConstraints
+	uriExcl   dnsConstraints
+	emailPerm emailConstraints
+	emailExcl emailConstraints
 }
 
 func checkDNSLike(kind string, perm, excl dnsConstraints, s, shown string) error {
@@ -384,18 +384,14 @@ func (cc chainConstraints) checkNames(dns []string, uris []parsedURI, emails []r
 		if !domainNameValid(d, false) {
 			return errors.New("x509: cannot parse dnsName " + strconv.QuoteToASCII(d))
 		}
-		if err := checkDNSLike("DNS name", cc.dnsPerm, cc.dnsExcl, d, d); err != nil {
-			return err
-		}
+		check checkDNSLike("DNS name", cc.dnsPerm, cc.dnsExcl, d, d)
 	}
 	for i := 0; i < len(uris); i++ {
 		u := uris[i]
 		if !domainNameValid(u.domain, false) {
 			return errors.New("x509: internal error: URI SAN " + strconv.QuoteToASCII(u.raw) + " failed to parse")
 		}
-		if err := checkDNSLike("URI", cc.uriPerm, cc.uriExcl, u.domain, u.raw); err != nil {
-			return err
-		}
+		check checkDNSLike("URI", cc.uriPerm, cc.uriExcl, u.domain, u.raw)
 	}
 	for i := 0; i < len(emails); i++ {
 		e := emails[i]

@@ -52,10 +52,7 @@ func newAEAD(id int, key []byte) (cipher.AEAD, error) {
 	if id == 0x1303 {
 		return chacha20poly1305.New(key)
 	}
-	b, err := aes.NewCipher(key)
-	if err != nil {
-		return nil, err
-	}
+	b := check aes.NewCipher(key)
 	return cipher.NewGCM(b)
 }
 
@@ -76,10 +73,7 @@ func plainHalf() halfConn {
 
 func (h *halfConn) setTrafficSecret(s suite, secret []byte) error {
 	key, iv := trafficKey(s.hash, s.keyLen, secret)
-	a, err := newAEAD(s.id, key)
-	if err != nil {
-		return err
-	}
+	a := check newAEAD(s.id, key)
 	h.on = true
 	h.aead = a
 	h.iv = iv

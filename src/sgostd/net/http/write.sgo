@@ -46,10 +46,7 @@ func (req *Request) Write(w io.Writer) error {
 	if len(req.Body) > 0 || method == "POST" || method == "PUT" || method == "PATCH" {
 		b = b + "Content-Length: " + strconv.Itoa(len(req.Body)) + "\r\n"
 	}
-	fields, err := writeFields(req.Header, true)
-	if err != nil {
-		return err
-	}
+	fields := check writeFields(req.Header, true)
 	b = b + fields
 	b = b + "\r\n"
 	b = b + req.Body
@@ -95,10 +92,7 @@ func (resp *Response) write(w io.Writer, omitBody bool) error {
 	if allowed {
 		b = b + "Content-Length: " + strconv.Itoa(len(resp.Body)) + "\r\n"
 	}
-	fields, err := writeFields(resp.Header, false)
-	if err != nil {
-		return err
-	}
+	fields := check writeFields(resp.Header, false)
 	b = b + fields
 	b = b + "\r\n"
 	if !omitBody {
