@@ -1,0 +1,224 @@
+// Copyright 2026 The S-Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+// RFC 6455 section 4 opening handshake (client Handshake and server Accept / ValidateUpgradeRequest).
+
+package websocket
+
+import (
+	"sgo"
+	"std/bufio"
+	"std/crypto/sha1"
+	"std/encoding/base64"
+	"std/errors"
+	"std/io"
+	"std/net/http"
+	"std/strings"
+)
+
+const wsGUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+
+// ComputeAcceptKey computes the RFC 6455 section 4.2.2 Sec-WebSocket-Accept value for
+// challengeKey: Base64(SHA-1(challengeKey || "258EAFA5-E914-47DA-95CA-C5AB0DC85B11")).
+func ComputeAcceptKey(challengeKey string) string {
+	sum := sha1.Sum([]byte(challengeKey + wsGUID))
+	return base64.StdEncoding.EncodeToString(sum[:])
+}
+
+func headerHasToken(vals []string, token string) bool {
+	for _, v := range vals {
+		for _, part := range strings.Split(v, ",") {
+			if strings.EqualFoldASCII(strings.Trim(part, " \t"), token) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// IsUpgradeRequest reports whether an HTTP request carries the WebSocket upgrade headers
+// (GET, Connection: Upgrade, Upgrade: websocket).
+func IsUpgradeRequest(method string, h http.Header) bool {
+	return method == "GET" &&
+		headerHasToken(h.Values("Connection"), "upgrade") &&
+		headerHasToken(h.Values("Upgrade"), "websocket")
+}
+
+// ValidateUpgradeRequest validates an RFC 6455 section 4.2.1 client handshake request and
+// returns the Sec-WebSocket-Accept header value to send in the 101 response.
+func ValidateUpgradeRequest(method string, h http.Header) (string, error) {
+	if method != "GET" {
+		return "", errors.New("websocket: upgrade method must be GET")
+	}
+	if !headerHasToken(h.Values("Connection"), "upgrade") {
+		return "", errors.New("websocket: missing Connection: Upgrade header")
+	}
+	if !headerHasToken(h.Values("Upgrade"), "websocket") {
+		return "", errors.New("websocket: missing Upgrade: websocket header")
+	}
+	if strings.Trim(h.Get("Sec-WebSocket-Version"), " \t") != "13" {
+		return "", errors.New("websocket: unsupported Sec-WebSocket-Version")
+	}
+	key := strings.Trim(h.Get("Sec-WebSocket-Key"), " \t")
+	if key == "" {
+		return "", errors.New("websocket: missing Sec-WebSocket-Key header")
+	}
+	raw, derr := base64.StdEncoding.DecodeString(key)
+	if derr != nil || len(raw) != 16 {
+		return "", errors.New("websocket: invalid Sec-WebSocket-Key header")
+	}
+	return ComputeAcceptKey(key), nil
+}
+
+func parseSubprotocols(vals []string) []string {
+	out := []string{}
+	for _, v := range vals {
+		for _, part := range strings.Split(v, ",") {
+			p := strings.Trim(part, " \t")
+			if p != "" {
+				out = append(out, p)
+			}
+		}
+	}
+	return out
+}
+
+func selectSubprotocol(serverOffered []string, clientVals []string) string {
+	if len(serverOffered) == 0 || len(clientVals) == 0 {
+		return ""
+	}
+	clientList := parseSubprotocols(clientVals)
+	for _, srv := range serverOffered {
+		for _, cli := range clientList {
+			if srv == cli {
+				return srv
+			}
+		}
+	}
+	return ""
+}
+
+// Accept validates req as an RFC 6455 upgrade request, writes the 101 Switching Protocols
+// response on w, hijacks the connection, and returns a server *Conn. If req is invalid, Accept
+// writes a 400 Bad Request (or 426 Upgrade Required with Sec-WebSocket-Version: 13) and returns
+// an error.
+func Accept(w *http.ResponseWriter, req *http.StreamRequest, cfg Config) (*Conn, error) {
+	if req.Proto != "HTTP/1.1" {
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		_ = w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write("websocket: requires HTTP/1.1")
+		return nil, errors.New("websocket: requires HTTP/1.1")
+	}
+	if IsUpgradeRequest(req.Method, req.Header) && strings.Trim(req.Header.Get("Sec-WebSocket-Version"), " \t") != "13" {
+		w.Header().Set("Sec-WebSocket-Version", "13")
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		_ = w.WriteHeader(http.StatusUpgradeRequired)
+		_, _ = w.Write("websocket: unsupported Sec-WebSocket-Version")
+		return nil, errors.New("websocket: unsupported Sec-WebSocket-Version")
+	}
+	acceptKey, verr := ValidateUpgradeRequest(req.Method, req.Header)
+	if verr != nil {
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		_ = w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write(verr.Error())
+		return nil, verr
+	}
+	proto := selectSubprotocol(cfg.Subprotocols, req.Header.Values("Sec-WebSocket-Protocol"))
+	w.Header().Set("Upgrade", "websocket")
+	w.Header().Set("Connection", "Upgrade")
+	w.Header().Set("Sec-WebSocket-Accept", acceptKey)
+	if proto != "" {
+		w.Header().Set("Sec-WebSocket-Protocol", proto)
+	}
+	check w.WriteHeader(http.StatusSwitchingProtocols)
+	stream := check w.Hijack()
+	return &Conn{
+		r:           NewReader(stream, "", false, cfg),
+		w:           NewServerWriter(stream),
+		subprotocol: proto,
+	}, nil
+}
+
+// Handshake performs the RFC 6455 client opening handshake over rw (which may be a *sgo.Conn,
+// a *tls.Conn, or any io.ReadWriter) using ent for the 16-byte Sec-WebSocket-Key and the client
+// frame mask seed. Returns the upgraded *Conn and the server's HTTP response; if the server
+// returns a non-101 status, returns (nil, resp, err) so the caller can inspect resp.
+func Handshake(rw io.ReadWriter, ent *sgo.Entropy, host, target string, hdr http.Header, cfg Config, lim http.Limits) (*Conn, *http.Response, error) {
+	if target == "" {
+		target = "/"
+	}
+	key := base64.StdEncoding.EncodeToString([]byte(ent.Bytes(16)))
+	h := http.Header{}
+	for k, vv := range hdr {
+		ck := http.CanonicalHeaderKey(k)
+		cp := make([]string, len(vv))
+		for i := 0; i < len(vv); i++ {
+			cp[i] = vv[i]
+		}
+		h[ck] = cp
+	}
+	h.Set("Upgrade", "websocket")
+	h.Set("Connection", "Upgrade")
+	h.Set("Sec-WebSocket-Key", key)
+	h.Set("Sec-WebSocket-Version", "13")
+	if len(cfg.Subprotocols) > 0 {
+		h.Set("Sec-WebSocket-Protocol", strings.Join(cfg.Subprotocols, ", "))
+	}
+	req := &http.Request{
+		Method: "GET",
+		Target: target,
+		Proto:  "HTTP/1.1",
+		Host:   host,
+		Header: h,
+		Body:   "",
+		Close:  false,
+	}
+	br := bufio.NewReader(rw)
+	resp := check handshakeExchange(rw, br, req, lim)
+	if resp.StatusCode != http.StatusSwitchingProtocols {
+		return nil, resp, errors.New("websocket: bad handshake status " + resp.Status)
+	}
+	if !headerHasToken(resp.Header.Values("Connection"), "upgrade") {
+		return nil, resp, errors.New("websocket: server response missing Connection: Upgrade")
+	}
+	if !headerHasToken(resp.Header.Values("Upgrade"), "websocket") {
+		return nil, resp, errors.New("websocket: server response missing Upgrade: websocket")
+	}
+	wantAccept := ComputeAcceptKey(key)
+	if strings.Trim(resp.Header.Get("Sec-WebSocket-Accept"), " \t") != wantAccept {
+		return nil, resp, errors.New("websocket: invalid Sec-WebSocket-Accept")
+	}
+	proto := strings.Trim(resp.Header.Get("Sec-WebSocket-Protocol"), " \t")
+	if proto != "" {
+		matched := false
+		for _, offered := range cfg.Subprotocols {
+			if offered == proto {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return nil, resp, errors.New("websocket: server selected unoffered subprotocol " + proto)
+		}
+	}
+	leftover := check br.ReadN(br.Buffered())
+	c := &Conn{
+		r:           NewReader(rw, leftover, true, cfg),
+		w:           NewClientWriter(rw, ent),
+		subprotocol: proto,
+	}
+	return c, resp, nil
+}
+
+func handshakeExchange(w io.Writer, br *bufio.Reader, req *http.Request, lim http.Limits) (*http.Response, error) {
+	if lim.TimeoutMs <= 0 {
+		check req.Write(w)
+		return http.ReadResponse(br, "GET", lim)
+	}
+	nursery (s) {
+		s.CancelAfter(lim.TimeoutMs)
+		check req.Write(w)
+		return http.ReadResponse(br, "GET", lim)
+	}
+}

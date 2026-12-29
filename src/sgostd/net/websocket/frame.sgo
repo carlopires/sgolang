@@ -1,0 +1,586 @@
+// Copyright 2026 The S-Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+// Package websocket implements the RFC 6455 WebSocket protocol (client and server handshakes,
+// framing, control frames, fragmentation, and full-duplex split Reader/Writer) in pure S-Go
+// (SGO-STD-039, D210).
+package websocket
+
+import (
+	"sgo"
+	"std/bufio"
+	"std/crypto/sha256"
+	"std/encoding/binary"
+	"std/errors"
+	"std/io"
+	"std/strconv"
+	"std/utf8"
+)
+
+// WebSocket opcodes (RFC 6455 section 5.2).
+const (
+	TextMessage   = 1
+	BinaryMessage = 2
+	CloseMessage  = 8
+	PingMessage   = 9
+	PongMessage   = 10
+)
+
+// Standard WebSocket close status codes (RFC 6455 section 7.4.1 and IANA registry).
+const (
+	CloseNormalClosure           = 1000
+	CloseGoingAway               = 1001
+	CloseProtocolError           = 1002
+	CloseUnsupportedData         = 1003
+	CloseNoStatusReceived        = 1005
+	CloseAbnormalClosure         = 1006
+	CloseInvalidFramePayloadData = 1007
+	ClosePolicyViolation         = 1008
+	CloseMessageTooBig           = 1009
+	CloseMandatoryExtension      = 1010
+	CloseInternalServerErr       = 1011
+	CloseServiceRestart          = 1012
+	CloseTryAgainLater           = 1013
+)
+
+// DefaultMaxMessageBytes is the default maximum size of a single reassembled WebSocket message
+// (16 MiB).
+const DefaultMaxMessageBytes = 16 << 20
+
+// Message is a decoded WebSocket message. Because Data is an immutable string, Message is
+// shareable across tasks and channels without sgo.Copy (SGO-COMP-004).
+type Message struct {
+	Type int
+	Data string
+}
+
+// CloseError reports a WebSocket close frame received from the peer. It is a shareable value
+// error (SGO-COMP-004).
+type CloseError struct {
+	Code int
+	Text string
+}
+
+// Error formats the close status code and optional reason text.
+func (e CloseError) Error() string {
+	s := "websocket: close " + strconv.Itoa(e.Code)
+	if e.Text != "" {
+		s = s + ": " + e.Text
+	}
+	return s
+}
+
+// protocolError is an internal shareable error carrying the RFC 6455 close code to echo.
+type protocolError struct {
+	code int
+	text string
+}
+
+func (e protocolError) Error() string {
+	return e.text
+}
+
+// Config configures WebSocket handshake and framing limits.
+type Config struct {
+	// MaxMessageBytes bounds a single reassembled message payload; <= 0 uses DefaultMaxMessageBytes.
+	MaxMessageBytes int
+	// Subprotocols lists offered (client) or accepted in preference order (server) subprotocols.
+	Subprotocols []string
+}
+
+// DefaultConfig returns a Config with DefaultMaxMessageBytes (16 MiB) and no subprotocols.
+func DefaultConfig() Config {
+	return Config{
+		MaxMessageBytes: DefaultMaxMessageBytes,
+		Subprotocols:    nil,
+	}
+}
+
+func effectiveMaxMessage(cfg Config) int {
+	if cfg.MaxMessageBytes <= 0 {
+		return DefaultMaxMessageBytes
+	}
+	return cfg.MaxMessageBytes
+}
+
+func isValidReceivedCloseCode(code int) bool {
+	if code >= 1000 && code <= 1003 {
+		return true
+	}
+	if code >= 1007 && code <= 1014 {
+		return true
+	}
+	if code >= 3000 && code <= 4999 {
+		return true
+	}
+	return false
+}
+
+func isValidSendCloseCode(code int) bool {
+	return code == 0 || isValidReceivedCloseCode(code)
+}
+
+// Reader reads RFC 6455 WebSocket frames and reassembles fragmented messages from an io.Reader.
+// Together with Writer, it supports full-duplex concurrent reading and writing over a shared
+// *sgo.Conn in separate nursery tasks.
+type Reader struct {
+	r        *bufio.Reader
+	leftover string
+	isClient bool
+	maxMsg   int
+	fragOp   int
+	fragBuf  []byte
+	closed   bool
+	err      error
+}
+
+// NewReader returns a Reader over r. leftover supplies any bytes already read ahead during the
+// HTTP upgrade handshake (e.g., from bufio.Reader); isClient is true on the client side (which
+// rejects masked server frames) and false on the server side (which requires masked client frames).
+func NewReader(r io.Reader, leftover string, isClient bool, cfg Config) *Reader {
+	return &Reader{
+		r:        bufio.NewReader(r),
+		leftover: leftover,
+		isClient: isClient,
+		maxMsg:   effectiveMaxMessage(cfg),
+		fragOp:   0,
+		fragBuf:  nil,
+		closed:   false,
+		err:      nil,
+	}
+}
+
+func (r *Reader) readExact(n int) (string, error) {
+	if n == 0 {
+		return "", nil
+	}
+	if len(r.leftover) >= n {
+		s := r.leftover[:n]
+		r.leftover = r.leftover[n:]
+		return s, nil
+	}
+	prefix := r.leftover
+	r.leftover = ""
+	rest := check r.r.ReadN(n - len(prefix))
+	return prefix + rest, nil
+}
+
+func (r *Reader) fail(code int, text string) error {
+	e := protocolError{code: code, text: text}
+	r.err = e
+	return e
+}
+
+// ReadMessage reads the next complete WebSocket message (TextMessage, BinaryMessage, PingMessage,
+// or PongMessage), reassembling fragmented data frames while allowing interleaved control frames.
+// On a valid Close frame it returns CloseError.
+func (r *Reader) ReadMessage() (Message, error) {
+	if r.err != nil {
+		return Message{}, r.err
+	}
+	if r.closed {
+		return Message{}, io.EOF()
+	}
+	for {
+		hdr, herr := r.readExact(2)
+		if herr != nil {
+			r.err = herr
+			return Message{}, herr
+		}
+		b0 := hdr[0]
+		b1 := hdr[1]
+		fin := (b0 & 0x80) != 0
+		rsv := b0 & 0x70
+		if rsv != 0 {
+			return Message{}, r.fail(CloseProtocolError, "websocket: non-zero RSV bits")
+		}
+		opcode := int(b0 & 0x0f)
+		isControl := opcode >= 8
+		if !isControl && opcode != 0 && opcode != TextMessage && opcode != BinaryMessage {
+			return Message{}, r.fail(CloseProtocolError, "websocket: reserved data opcode")
+		}
+		if isControl && opcode != CloseMessage && opcode != PingMessage && opcode != PongMessage {
+			return Message{}, r.fail(CloseProtocolError, "websocket: reserved control opcode")
+		}
+		masked := (b1 & 0x80) != 0
+		if r.isClient && masked {
+			return Message{}, r.fail(CloseProtocolError, "websocket: server sent masked frame")
+		}
+		if !r.isClient && !masked {
+			return Message{}, r.fail(CloseProtocolError, "websocket: client sent unmasked frame")
+		}
+		plen := uint64(b1 & 0x7f)
+		if plen == 126 {
+			ext, eerr := r.readExact(2)
+			if eerr != nil {
+				r.err = eerr
+				return Message{}, eerr
+			}
+			plen = (uint64(ext[0]) << 8) | uint64(ext[1])
+		} else if plen == 127 {
+			ext, eerr := r.readExact(8)
+			if eerr != nil {
+				r.err = eerr
+				return Message{}, eerr
+			}
+			plen = binary.BigEndian.Uint64([]byte(ext))
+			if (plen >> 63) != 0 {
+				return Message{}, r.fail(CloseProtocolError, "websocket: invalid 64-bit payload length")
+			}
+		}
+		if isControl {
+			if !fin {
+				return Message{}, r.fail(CloseProtocolError, "websocket: fragmented control frame")
+			}
+			if plen > 125 {
+				return Message{}, r.fail(CloseProtocolError, "websocket: control frame payload too large")
+			}
+		} else {
+			if plen > uint64(r.maxMsg) || int(plen) > r.maxMsg-len(r.fragBuf) {
+				r.fragBuf = nil
+				r.fragOp = 0
+				return Message{}, r.fail(CloseMessageTooBig, "websocket: message exceeds maximum size")
+			}
+		}
+		maskKey := [4]byte{}
+		if masked {
+			mk, merr := r.readExact(4)
+			if merr != nil {
+				r.err = merr
+				return Message{}, merr
+			}
+			maskKey[0] = mk[0]
+			maskKey[1] = mk[1]
+			maskKey[2] = mk[2]
+			maskKey[3] = mk[3]
+		}
+		payloadStr, perr := r.readExact(int(plen))
+		if perr != nil {
+			r.err = perr
+			return Message{}, perr
+		}
+		payload := payloadStr
+		if masked && len(payloadStr) > 0 {
+			buf := []byte(payloadStr)
+			for i := 0; i < len(buf); i++ {
+				buf[i] = buf[i] ^ maskKey[i&3]
+			}
+			payload = string(buf)
+		}
+		if isControl {
+			if opcode == CloseMessage {
+				r.closed = true
+				ce, cerr := parseClosePayload(payload)
+				if cerr != nil {
+					r.err = cerr
+					return Message{}, cerr
+				}
+				r.err = ce
+				return Message{}, ce
+			}
+			return Message{Type: opcode, Data: payload}, nil
+		}
+		if opcode == 0 {
+			if r.fragOp == 0 {
+				return Message{}, r.fail(CloseProtocolError, "websocket: unexpected continuation frame")
+			}
+		} else {
+			if r.fragOp != 0 {
+				return Message{}, r.fail(CloseProtocolError, "websocket: expected continuation frame")
+			}
+			r.fragOp = opcode
+		}
+		if fin && len(r.fragBuf) == 0 {
+			op := r.fragOp
+			r.fragOp = 0
+			if op == TextMessage && !utf8.ValidString(payload) {
+				return Message{}, r.fail(CloseInvalidFramePayloadData, "websocket: invalid UTF-8 in text message")
+			}
+			return Message{Type: op, Data: payload}, nil
+		}
+		r.fragBuf = append(r.fragBuf, payload...)
+		if fin {
+			op := r.fragOp
+			data := string(r.fragBuf)
+			r.fragOp = 0
+			r.fragBuf = nil
+			if op == TextMessage && !utf8.ValidString(data) {
+				return Message{}, r.fail(CloseInvalidFramePayloadData, "websocket: invalid UTF-8 in text message")
+			}
+			return Message{Type: op, Data: data}, nil
+		}
+	}
+}
+
+func parseClosePayload(payload string) (CloseError, error) {
+	if len(payload) == 0 {
+		return CloseError{Code: CloseNoStatusReceived, Text: ""}, nil
+	}
+	if len(payload) == 1 {
+		return CloseError{}, protocolError{code: CloseProtocolError, text: "websocket: invalid close frame length"}
+	}
+	code := (int(payload[0]) << 8) | int(payload[1])
+	if !isValidReceivedCloseCode(code) {
+		return CloseError{}, protocolError{code: CloseProtocolError, text: "websocket: invalid close status code " + strconv.Itoa(code)}
+	}
+	reason := payload[2:]
+	if !utf8.ValidString(reason) {
+		return CloseError{}, protocolError{code: CloseInvalidFramePayloadData, text: "websocket: invalid UTF-8 in close reason"}
+	}
+	return CloseError{Code: code, Text: reason}, nil
+}
+
+// Writer writes RFC 6455 WebSocket frames to an io.Writer. On the client side, every frame is
+// masked with 4 unpredictable bytes derived by SHA-256 counter mode from a 32-byte seed drawn
+// from *sgo.Entropy at construction (RFC 6455 section 5.3).
+type Writer struct {
+	w        io.Writer
+	maskSeed [32]byte
+	maskCtr  uint64
+	isClient bool
+	closed   bool
+}
+
+// NewClientWriter returns a client-side Writer over w that masks every outgoing frame using a
+// 32-byte CSPRNG seed drawn from ent.
+func NewClientWriter(w io.Writer, ent *sgo.Entropy) *Writer {
+	raw := ent.Bytes(32)
+	seed := [32]byte{}
+	for i := 0; i < 32; i++ {
+		seed[i] = raw[i]
+	}
+	return &Writer{
+		w:        w,
+		maskSeed: seed,
+		maskCtr:  0,
+		isClient: true,
+		closed:   false,
+	}
+}
+
+// NewServerWriter returns a server-side Writer over w that sends unmasked frames.
+func NewServerWriter(w io.Writer) *Writer {
+	return &Writer{
+		w:        w,
+		maskSeed: [32]byte{},
+		maskCtr:  0,
+		isClient: false,
+		closed:   false,
+	}
+}
+
+func (w *Writer) nextMask() [4]byte {
+	in := [40]byte{}
+	for i := 0; i < 32; i++ {
+		in[i] = w.maskSeed[i]
+	}
+	binary.BigEndian.PutUint64(in[32:40], w.maskCtr)
+	w.maskCtr++
+	sum := sha256.Sum256(in[:])
+	return [4]byte{sum[0], sum[1], sum[2], sum[3]}
+}
+
+func (w *Writer) writeFrame(opcode int, payload string) error {
+	n := len(payload)
+	hdr := make([]byte, 0, 14)
+	hdr = append(hdr, byte(0x80|opcode))
+	var maskBit byte = 0
+	if w.isClient {
+		maskBit = 0x80
+	}
+	if n < 126 {
+		hdr = append(hdr, maskBit|byte(n))
+	} else if n <= 65535 {
+		hdr = append(hdr, maskBit|126, byte(n>>8), byte(n&0xff))
+	} else {
+		hdr = append(hdr, maskBit|127)
+		hdr = binary.BigEndian.AppendUint64(hdr, uint64(n))
+	}
+	if !w.isClient {
+		check io.WriteString(w.w, string(hdr))
+		if n > 0 {
+			check io.WriteString(w.w, payload)
+		}
+		return nil
+	}
+	mk := w.nextMask()
+	hdr = append(hdr, mk[0], mk[1], mk[2], mk[3])
+	buf := make([]byte, len(hdr)+n)
+	for i := 0; i < len(hdr); i++ {
+		buf[i] = hdr[i]
+	}
+	off := len(hdr)
+	for i := 0; i < n; i++ {
+		buf[off+i] = payload[i] ^ mk[i&3]
+	}
+	return io.WriteString(w.w, string(buf))
+}
+
+// WriteMessage writes a single TextMessage, BinaryMessage, PingMessage, or PongMessage frame.
+func (w *Writer) WriteMessage(msgType int, data string) error {
+	if w.closed {
+		return errors.New("websocket: write after close")
+	}
+	switch msgType {
+	case TextMessage:
+		if !utf8.ValidString(data) {
+			return errors.New("websocket: invalid UTF-8 in text message")
+		}
+		return w.writeFrame(TextMessage, data)
+	case BinaryMessage:
+		return w.writeFrame(BinaryMessage, data)
+	case PingMessage, PongMessage:
+		if len(data) > 125 {
+			return errors.New("websocket: control frame payload too large")
+		}
+		return w.writeFrame(msgType, data)
+	}
+	return errors.New("websocket: unsupported message type " + strconv.Itoa(msgType))
+}
+
+// WriteText sends a UTF-8 text message.
+func (w *Writer) WriteText(s string) error {
+	return w.WriteMessage(TextMessage, s)
+}
+
+// WriteBinary sends a binary message.
+func (w *Writer) WriteBinary(data string) error {
+	return w.WriteMessage(BinaryMessage, data)
+}
+
+// WritePing sends a Ping control frame (payload at most 125 bytes).
+func (w *Writer) WritePing(payload string) error {
+	return w.WriteMessage(PingMessage, payload)
+}
+
+// WritePong sends a Pong control frame (payload at most 125 bytes).
+func (w *Writer) WritePong(payload string) error {
+	return w.WriteMessage(PongMessage, payload)
+}
+
+// WriteClose sends an RFC 6455 Close frame at most once. Passing code == 0 sends an empty Close
+// frame (reason must be empty). Subsequent calls return nil.
+func (w *Writer) WriteClose(code int, reason string) error {
+	if w.closed {
+		return nil
+	}
+	if !isValidSendCloseCode(code) {
+		return errors.New("websocket: invalid close status code " + strconv.Itoa(code))
+	}
+	if code == 0 && reason != "" {
+		return errors.New("websocket: close reason requires status code")
+	}
+	if len(reason) > 123 {
+		return errors.New("websocket: close reason too long")
+	}
+	if !utf8.ValidString(reason) {
+		return errors.New("websocket: invalid UTF-8 in close reason")
+	}
+	w.closed = true
+	if code == 0 {
+		return w.writeFrame(CloseMessage, "")
+	}
+	buf := make([]byte, 2+len(reason))
+	buf[0] = byte(code >> 8)
+	buf[1] = byte(code & 0xff)
+	for i := 0; i < len(reason); i++ {
+		buf[2+i] = reason[i]
+	}
+	return w.writeFrame(CloseMessage, string(buf))
+}
+
+// Conn is an RFC 6455 WebSocket connection over an io.ReadWriter. ReadMessage automatically
+// answers Ping frames with Pong, ignores Pong frames, and echoes Close frames. The caller owns
+// the underlying stream and closes it.
+type Conn struct {
+	r           *Reader
+	w           *Writer
+	subprotocol string
+}
+
+// NewClientConn wraps an already-upgraded stream as a client WebSocket connection, seeding its
+// per-frame mask generator from ent.
+func NewClientConn(rw io.ReadWriter, ent *sgo.Entropy, cfg Config) *Conn {
+	return &Conn{
+		r:           NewReader(rw, "", true, cfg),
+		w:           NewClientWriter(rw, ent),
+		subprotocol: "",
+	}
+}
+
+// NewServerConn wraps an already-upgraded stream as a server WebSocket connection.
+func NewServerConn(rw io.ReadWriter, cfg Config) *Conn {
+	return &Conn{
+		r:           NewReader(rw, "", false, cfg),
+		w:           NewServerWriter(rw),
+		subprotocol: "",
+	}
+}
+
+// Subprotocol returns the negotiated WebSocket subprotocol, or "" if none was negotiated.
+func (c *Conn) Subprotocol() string {
+	return c.subprotocol
+}
+
+// ReadMessage returns the next TextMessage or BinaryMessage, automatically answering Ping frames
+// with Pong, ignoring Pong frames, and echoing Close on peer close or protocol error.
+func (c *Conn) ReadMessage() (Message, error) {
+	for {
+		msg, err := c.r.ReadMessage()
+		if err != nil {
+			if ce, ok := err.(CloseError); ok {
+				if ce.Code == CloseNoStatusReceived {
+					_ = c.w.WriteClose(0, "")
+				} else {
+					_ = c.w.WriteClose(ce.Code, "")
+				}
+				return Message{}, ce
+			}
+			if pe, ok := err.(protocolError); ok {
+				_ = c.w.WriteClose(pe.code, "")
+				return Message{}, pe
+			}
+			return Message{}, err
+		}
+		if msg.Type == PingMessage {
+			check c.w.WritePong(msg.Data)
+			continue
+		}
+		if msg.Type == PongMessage {
+			continue
+		}
+		return msg, nil
+	}
+}
+
+// WriteMessage writes a TextMessage, BinaryMessage, PingMessage, or PongMessage frame.
+func (c *Conn) WriteMessage(msgType int, data string) error {
+	return c.w.WriteMessage(msgType, data)
+}
+
+// WriteText sends a UTF-8 text message.
+func (c *Conn) WriteText(s string) error {
+	return c.w.WriteText(s)
+}
+
+// WriteBinary sends a binary message.
+func (c *Conn) WriteBinary(data string) error {
+	return c.w.WriteBinary(data)
+}
+
+// WritePing sends a Ping control frame.
+func (c *Conn) WritePing(payload string) error {
+	return c.w.WritePing(payload)
+}
+
+// WritePong sends a Pong control frame.
+func (c *Conn) WritePong(payload string) error {
+	return c.w.WritePong(payload)
+}
+
+// Close sends a WebSocket Close frame (at most once). The caller still closes the underlying
+// transport stream.
+func (c *Conn) Close(code int, reason string) error {
+	return c.w.WriteClose(code, reason)
+}

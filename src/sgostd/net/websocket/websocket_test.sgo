@@ -1,0 +1,136 @@
+// Copyright 2026 The S-Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package websocket
+
+import (
+	"sgo"
+	"std/errors"
+	"std/io"
+	"std/net/http"
+)
+
+type memStream struct {
+	in  string
+	out string
+}
+
+func (m *memStream) Read(limit int) (string, error) {
+	if len(m.in) == 0 {
+		return "", io.EOF()
+	}
+	n := limit
+	if n > len(m.in) {
+		n = len(m.in)
+	}
+	s := m.in[:n]
+	m.in = m.in[n:]
+	return s, nil
+}
+
+func (m *memStream) Write(s string) (int, error) {
+	m.out = m.out + s
+	return len(s), nil
+}
+
+func TestHandshakeValidation(t *sgo.T) error {
+	// RFC 6455 section 4.2.2 example vector.
+	if got := ComputeAcceptKey("dGhlIHNhbXBsZSBub25jZQ=="); got != "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=" {
+		return errors.New("ComputeAcceptKey mismatch: " + got)
+	}
+	h := http.Header{}
+	h.Set("Connection", "keep-alive, Upgrade")
+	h.Set("Upgrade", "WebSocket")
+	h.Set("Sec-WebSocket-Version", "13")
+	h.Set("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==")
+	if !IsUpgradeRequest("GET", h) {
+		return errors.New("IsUpgradeRequest returned false")
+	}
+	acc := check ValidateUpgradeRequest("GET", h)
+	if acc != "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=" {
+		return errors.New("ValidateUpgradeRequest mismatch: " + acc)
+	}
+	h.Set("Sec-WebSocket-Key", "c2hvcnQ=") // 5 bytes, not 16
+	if _, err := ValidateUpgradeRequest("GET", h); err == nil {
+		return errors.New("accepted non-16-byte Sec-WebSocket-Key")
+	}
+	return nil
+}
+
+func TestFragmentedInterleavedPingAndClose(t *sgo.T) error {
+	// Server receives:
+	// 1. Masked Text fragment 1 ("hel", FIN=0)
+	// 2. Masked Ping ("hi", FIN=1)
+	// 3. Masked Continuation fragment 2 ("lo😀", FIN=1)
+	// 4. Masked Close (1000, "bye")
+	mask := [4]byte{0x12, 0x34, 0x56, 0x78}
+	mkFrame := func(b0 byte, payload string) string {
+		buf := make([]byte, 0, 6+len(payload))
+		buf = append(buf, b0, byte(0x80|len(payload)), mask[0], mask[1], mask[2], mask[3])
+		for i := 0; i < len(payload); i++ {
+			buf = append(buf, payload[i]^mask[i&3])
+		}
+		return string(buf)
+	}
+	wire := mkFrame(0x01, "hel") +
+		mkFrame(0x89, "hi") +
+		mkFrame(0x80, "lo\U0001F600") +
+		mkFrame(0x88, "\x03\xe8bye")
+	m := &memStream{in: wire, out: ""}
+	conn := NewServerConn(m, DefaultConfig())
+	msg := check conn.ReadMessage()
+	if msg.Type != TextMessage || msg.Data != "hello\U0001F600" {
+		return errors.New("reassembled message mismatch: " + msg.Data)
+	}
+	// Automatic Pong should have been written for "hi": 0x8a 0x02 'h' 'i'.
+	if m.out != "\x8a\x02hi" {
+		return errors.New("expected automatic Pong frame")
+	}
+	_, cerr := conn.ReadMessage()
+	ce, ok := cerr.(CloseError)
+	if !ok || ce.Code != CloseNormalClosure || ce.Text != "bye" {
+		return errors.New("expected CloseError 1000 bye")
+	}
+	// Automatic Close echo should have been appended: 0x88 0x02 0x03 0xe8.
+	if m.out != "\x8a\x02hi\x88\x02\x03\xe8" {
+		return errors.New("expected automatic Close echo")
+	}
+	return nil
+}
+
+func TestProtocolRejections(t *sgo.T) error {
+	// Unmasked client frame rejected by server.
+	m1 := &memStream{in: "\x81\x02hi", out: ""}
+	if _, err := NewServerConn(m1, DefaultConfig()).ReadMessage(); err == nil {
+		return errors.New("server accepted unmasked frame")
+	}
+	// Masked server frame rejected by client.
+	m2 := &memStream{in: "\x81\x80\x00\x00\x00\x00", out: ""}
+	if _, err := NewReader(m2, "", true, DefaultConfig()).ReadMessage(); err == nil {
+		return errors.New("client accepted masked frame")
+	}
+	// Non-zero RSV bits rejected.
+	m3 := &memStream{in: "\xc1\x00", out: ""}
+	if _, err := NewReader(m3, "", true, DefaultConfig()).ReadMessage(); err == nil {
+		return errors.New("accepted non-zero RSV")
+	}
+	// Invalid UTF-8 in text message rejected.
+	m4 := &memStream{in: "\x81\x02\xff\xfe", out: ""}
+	if _, err := NewReader(m4, "", true, DefaultConfig()).ReadMessage(); err == nil {
+		return errors.New("accepted invalid UTF-8 text")
+	}
+	// Invalid close status 1005 on wire rejected.
+	m5 := &memStream{in: "\x88\x02\x03\xed", out: ""}
+	if _, err := NewReader(m5, "", true, DefaultConfig()).ReadMessage(); err == nil {
+		return errors.New("accepted forbidden close code 1005")
+	}
+	// Oversized message rejected before allocation.
+	cfg := DefaultConfig()
+	cfg.MaxMessageBytes = 4
+	m6 := &memStream{in: "\x82\x05hello", out: ""}
+	if _, err := NewReader(m6, "", true, cfg).ReadMessage(); err == nil {
+		return errors.New("accepted oversized message")
+	}
+	return nil
+}

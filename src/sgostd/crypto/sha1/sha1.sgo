@@ -1,0 +1,178 @@
+// Copyright 2026 The S-Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+// Package sha1 implements the SHA-1 hash algorithm as defined in RFC 3174 and FIPS 180-4
+// (SGO-STD-038, D208), matching Go's crypto/sha1.
+//
+// SHA-1 is cryptographically broken and must not be used for collision-resistant security
+// applications; it is provided for legacy protocol interoperability (such as RFC 6455
+// WebSocket handshakes). The computation has no data-dependent branches or table lookups.
+package sha1
+
+import (
+	"sgo"
+	"std/bits"
+	"std/encoding/binary"
+	"std/hash"
+)
+
+// The size of a SHA-1 checksum and the block size, in bytes.
+const (
+	Size      = 20
+	BlockSize = 64
+)
+
+const (
+	m32   = 0xffffffff
+	init0 = 0x67452301
+	init1 = 0xEFCDAB89
+	init2 = 0x98BADCFE
+	init3 = 0x10325476
+	init4 = 0xC3D2E1F0
+	k0    = 0x5A827999
+	k1    = 0x6ED9EBA1
+	k2    = 0x8F1BBCDC
+	k3    = 0xCA62C1D6
+)
+
+var initH = sgo.Freeze([]uint32{init0, init1, init2, init3, init4})
+
+// digest is a running SHA-1 computation; New returns it as a hash.Hash.
+type digest struct {
+	h   [5]uint32
+	x   [BlockSize]byte
+	nx  int
+	len int
+}
+
+func newDigest() *digest {
+	d := &digest{}
+	d.Reset()
+	return d
+}
+
+// New returns a new hash.Hash computing the SHA-1 checksum.
+func New() hash.Hash {
+	return newDigest()
+}
+
+// Reset resets the digest to its initial state.
+func (d *digest) Reset() {
+	for i := 0; i < 5; i++ {
+		d.h[i] = initH.Get()[i]
+	}
+	d.nx = 0
+	d.len = 0
+}
+
+// Size returns the checksum length, 20.
+func (d *digest) Size() int {
+	return Size
+}
+
+// BlockSize returns the block size, 64.
+func (d *digest) BlockSize() int {
+	return BlockSize
+}
+
+// Write adds p to the running hash. It never fails.
+func (d *digest) Write(p []byte) (int, error) {
+	n := len(p)
+	d.len = d.len + n
+	i := 0
+	if d.nx > 0 {
+		for i < n && d.nx < BlockSize {
+			d.x[d.nx] = p[i]
+			d.nx++
+			i++
+		}
+		if d.nx == BlockSize {
+			block(&d.h, d.x[:])
+			d.nx = 0
+		}
+	}
+	for n-i >= BlockSize {
+		block(&d.h, p[i:i+BlockSize])
+		i = i + BlockSize
+	}
+	for i < n {
+		d.x[d.nx] = p[i]
+		d.nx++
+		i++
+	}
+	return n, nil
+}
+
+// Sum appends the current checksum to b; d is unchanged.
+func (d *digest) Sum(b []byte) []byte {
+	c := *d
+	sum := c.finish()
+	return append(b, sum[:]...)
+}
+
+// finish pads and processes the final blocks and returns the 20-byte digest.
+func (d *digest) finish() [Size]byte {
+	n := d.len
+	pad := [BlockSize + 8]byte{}
+	pad[0] = 0x80
+	k := 55 - n%64
+	if k < 0 {
+		k = k + 64
+	}
+	bitLen := uint64(n) << 3
+	binary.BigEndian.PutUint64(pad[1+k:9+k], bitLen)
+	_, _ = d.Write(pad[:9+k])
+	out := [Size]byte{}
+	for i := 0; i < 5; i++ {
+		binary.BigEndian.PutUint32(out[4*i:4*i+4], d.h[i])
+	}
+	return out
+}
+
+// Sum returns the SHA-1 checksum of data.
+func Sum(data []byte) [Size]byte {
+	d := newDigest()
+	_, _ = d.Write(data)
+	return d.finish()
+}
+
+// block processes one 64-byte block p into the state h.
+func block(h *[5]uint32, p []byte) {
+	w := [80]uint32{}
+	for i := 0; i < 16; i++ {
+		w[i] = binary.BigEndian.Uint32(p[4*i : 4*i+4])
+	}
+	for i := 16; i < 80; i++ {
+		w[i] = bits.RotateLeft32(w[i-3]^w[i-8]^w[i-14]^w[i-16], 1)
+	}
+	a, b, c, dd, e := h[0], h[1], h[2], h[3], h[4]
+	for i := 0; i < 80; i++ {
+		var f uint32 = 0
+		var k uint32 = 0
+		if i < 20 {
+			f = (b & c) | (^b & dd)
+			k = k0
+		} else if i < 40 {
+			f = b ^ c ^ dd
+			k = k1
+		} else if i < 60 {
+			f = (b & c) | (b & dd) | (c & dd)
+			k = k2
+		} else {
+			f = b ^ c ^ dd
+			k = k3
+		}
+		tmp := uint32((uint64(bits.RotateLeft32(a, 5)) + uint64(f) + uint64(e) + uint64(k) + uint64(w[i])) & m32)
+		e = dd
+		dd = c
+		c = bits.RotateLeft32(b, 30)
+		b = a
+		a = tmp
+	}
+	h[0] = uint32((uint64(h[0]) + uint64(a)) & m32)
+	h[1] = uint32((uint64(h[1]) + uint64(b)) & m32)
+	h[2] = uint32((uint64(h[2]) + uint64(c)) & m32)
+	h[3] = uint32((uint64(h[3]) + uint64(dd)) & m32)
+	h[4] = uint32((uint64(h[4]) + uint64(e)) & m32)
+}

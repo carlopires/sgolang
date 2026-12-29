@@ -9,6 +9,7 @@ package http
 import (
 	"sgo"
 	"std/bufio"
+	"std/io"
 	"std/strings"
 )
 
@@ -95,29 +96,37 @@ func readRequestHead(r *bufio.Reader, lim Limits) (*Request, framing, error) {
 // ReadResponse reads one response from r to a request with the given method, as Go's
 // http.ReadResponse does; trailers of a chunked body are read and dropped.
 func ReadResponse(r *bufio.Reader, method string, lim Limits) (*Response, error) {
+	resp, f := check readResponseHead(r, method, lim)
+	resp.Body = check readBody(r, f, lim.BodyBytes, "http: response body too large")
+	return resp, nil
+}
+
+// readResponseHead reads a response up to its body and returns the body's framing.
+func readResponseHead(r *bufio.Reader, method string, lim Limits) (*Response, framing, error) {
+	none := framing{chunked: false, length: 0}
 	tooBig := sgo.NewError("net/http: server response headers exceeded " + itoa(lim.HeaderBytes) + " bytes; aborted")
 	lr := &lineReader{r: r, budget: lim.HeaderBytes, tooBig: tooBig}
 	line, err := lr.line()
 	if err != nil {
-		return nil, eofInside(err)
+		return nil, none, eofInside(err)
 	}
 	proto, status, ok := strings.Cut(line, " ")
 	if !ok {
-		return nil, badStringError("malformed HTTP response", line)
+		return nil, none, badStringError("malformed HTTP response", line)
 	}
 	status = strings.TrimLeft(status, " ")
 	code, cok := statusLineCode(status)
 	if !cok {
 		c, _, _ := strings.Cut(status, " ")
-		return nil, badStringError("malformed HTTP status code", c)
+		return nil, none, badStringError("malformed HTTP status code", c)
 	}
 	major, minor, vok := ParseHTTPVersion(proto)
 	if !vok {
-		return nil, badStringError("malformed HTTP version", proto)
+		return nil, none, badStringError("malformed HTTP version", proto)
 	}
 	h, herr := lr.header()
 	if herr != nil {
-		return nil, eofInside(herr)
+		return nil, none, eofInside(herr)
 	}
 	fixPragmaCacheControl(h)
 	f := check readFraming(h, major, minor, true, code, method)
@@ -125,16 +134,15 @@ func ReadResponse(r *bufio.Reader, method string, lim Limits) (*Response, error)
 	if f.length == -1 && !f.chunked {
 		closing = true
 	}
-	body := check readBody(r, f, lim.BodyBytes, "http: response body too large")
 	resp := &Response{
 		StatusCode: code,
 		Status:     status,
 		Proto:      proto,
 		Header:     h,
-		Body:       body,
+		Body:       "",
 		Close:      closing,
 	}
-	return resp, nil
+	return resp, f, nil
 }
 
 // readFraming is Go's readTransfer up to the body: Transfer-Encoding (only "chunked", HTTP/1.1
@@ -293,7 +301,7 @@ func readBody(r *bufio.Reader, f framing, limit int, tooLarge string) (string, e
 	for {
 		s, err := r.Read(chunkRead)
 		if err != nil {
-			if sgo.IsEOF(err) {
+			if io.IsEOF(err) {
 				return body, nil
 			}
 			return "", err

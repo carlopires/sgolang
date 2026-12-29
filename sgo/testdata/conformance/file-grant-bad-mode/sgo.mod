@@ -1,4 +1,4 @@
 module example.com/file-grant-bad-mode
 
-sgo 0.27.0
+sgo 0.28.0
 grant dir data data rx

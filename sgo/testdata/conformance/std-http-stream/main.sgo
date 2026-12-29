@@ -1,0 +1,76 @@
+// Copyright 2026 The S-Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package main
+
+import (
+	"sgo"
+	"std/bufio"
+	"std/fmt"
+	"std/io"
+	"std/net/http"
+)
+
+type memRW struct {
+	in  string
+	out string
+}
+
+func (m *memRW) Read(limit int) (string, error) {
+	if len(m.in) == 0 {
+		return "", io.EOF()
+	}
+	n := limit
+	if n > len(m.in) {
+		n = len(m.in)
+	}
+	s := m.in[:n]
+	m.in = m.in[n:]
+	return s, nil
+}
+
+func (m *memRW) Write(s string) (int, error) {
+	m.out = m.out + s
+	return len(s), nil
+}
+
+type handler struct{}
+
+func (handler) ServeHTTPStream(task *sgo.Context, w *http.ResponseWriter, req *http.StreamRequest) error {
+	if req.Target == "/up" {
+		w.Header().Set("Connection", "Upgrade")
+		w.Header().Set("Upgrade", "raw")
+		check w.WriteHeader(http.StatusSwitchingProtocols)
+		rw := check w.Hijack()
+		got := check rw.Read(16)
+		check io.WriteString(rw, "ok:"+got)
+		return nil
+	}
+	body := check req.Body.ReadAll()
+	w.Header().Set("Content-Type", "text/event-stream")
+	check w.WriteHeader(http.StatusOK)
+	check io.WriteString(w, "ev1:"+body+"\n")
+	check io.WriteString(w, "ev2\n")
+	return nil
+}
+
+func main(root *sgo.Context) error {
+	wire := "POST /sse HTTP/1.1\r\nHost: ex\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nhi\r\n0\r\n\r\n" +
+		"GET /up HTTP/1.1\r\nHost: ex\r\nConnection: Upgrade\r\nUpgrade: raw\r\n\r\nTAIL"
+	m := &memRW{in: wire, out: ""}
+	check http.ServeConnStream(root, m, handler{}, http.DefaultLimits())
+
+	// Parse both responses back via ReadResponseHead + ClientConn.DoStream + Hijack.
+	br := bufio.NewReader(&memRW{in: m.out, out: ""})
+	r1 := check http.ReadResponseHead(br, "POST", http.DefaultLimits())
+	b1 := check r1.Body.ReadAll()
+	_, eof1 := r1.Body.Read(8)
+	r2 := check http.ReadResponseHead(br, "GET", http.DefaultLimits())
+	tail := check br.ReadN(br.Buffered())
+	check fmt.Fprintf(root.Stdout(), "s1=%d eof=%t body=%q\ns2=%d up=%s tail=%s\n", []any{
+		r1.StatusCode, io.IsEOF(eof1), b1,
+		r2.StatusCode, r2.Header.Get("Upgrade"), tail,
+	})
+	return nil
+}

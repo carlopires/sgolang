@@ -1,3 +1,3 @@
 module example.com/lex-escape-above-max
 
-sgo 0.27.0
+sgo 0.28.0

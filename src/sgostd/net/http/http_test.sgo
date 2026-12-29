@@ -8,6 +8,8 @@ import (
 	"sgo"
 	"std/bufio"
 	"std/errors"
+	"std/io"
+	"std/strings"
 )
 
 // readReq reads msg as a request from a file, so the stream ends as a real one does.
@@ -77,4 +79,82 @@ func TestEndBeforeRequest(t *sgo.T) error {
 	}
 	_, err = readReq(t, "GET / HTTP/1.1\r\nHost: a\r\n", DefaultLimits())
 	return wantStatus(err, StatusBadRequest, "unexpected EOF")
+}
+
+type memRW struct {
+	in  string
+	out string
+}
+
+func (m *memRW) Read(limit int) (string, error) {
+	if len(m.in) == 0 {
+		return "", io.EOF()
+	}
+	n := limit
+	if n > len(m.in) {
+		n = len(m.in)
+	}
+	s := m.in[:n]
+	m.in = m.in[n:]
+	return s, nil
+}
+
+func (m *memRW) Write(s string) (int, error) {
+	m.out = m.out + s
+	return len(s), nil
+}
+
+type streamTestHandler struct{}
+
+func (streamTestHandler) ServeHTTPStream(task *sgo.Context, w *ResponseWriter, req *StreamRequest) error {
+	if req.Target == "/upgrade" {
+		w.Header().Set("Connection", "Upgrade")
+		w.Header().Set("Upgrade", "echo")
+		check w.WriteHeader(StatusSwitchingProtocols)
+		rw := check w.Hijack()
+		got := check rw.Read(16)
+		check io.WriteString(rw, "HIJACK:"+got)
+		return nil
+	}
+	body := check req.Body.ReadAll()
+	w.Header().Set("Content-Type", "text/event-stream")
+	check w.WriteHeader(StatusOK)
+	check io.WriteString(w, "a:"+body+"|")
+	check io.WriteString(w, "b")
+	return nil
+}
+
+func TestStreamAndHijack(t *sgo.T) error {
+	// Chunked upload + chunked streaming response (keep-alive) + 101 hijack with read-ahead bytes.
+	raw := "POST /sse HTTP/1.1\r\nHost: example.com\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nhey\r\n0\r\n\r\n" +
+		"GET /upgrade HTTP/1.1\r\nHost: example.com\r\nConnection: Upgrade\r\nUpgrade: echo\r\n\r\nPING"
+	m := &memRW{in: raw, out: ""}
+	check ServeConnStream(t.Context(), m, streamTestHandler{}, DefaultLimits())
+	if !strings.Contains(m.out, "Transfer-Encoding: chunked\r\n") || !strings.Contains(m.out, "6\r\na:hey|\r\n1\r\nb\r\n0\r\n\r\n") {
+		return errors.New("unexpected chunked response: " + m.out)
+	}
+	if !strings.Contains(m.out, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: echo\r\n\r\nHIJACK:PING") {
+		return errors.New("unexpected hijack output: " + m.out)
+	}
+	// ClientConn.DoStream + Hijack preserving read-ahead bytes.
+	respWire := "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: echo\r\n\r\nSERVER-FRAME"
+	cm := &memRW{in: respWire, out: ""}
+	cc := NewClientConn(cm, DefaultLimits())
+	req := &Request{Method: "GET", Target: "/upgrade", Proto: "HTTP/1.1", Host: "example.com", Header: Header{"Connection": []string{"Upgrade"}, "Upgrade": []string{"echo"}}, Body: "", Close: false}
+	sr := check cc.DoStream(t.Context(), req)
+	if sr.StatusCode != StatusSwitchingProtocols {
+		return errors.New("expected 101")
+	}
+	if !strings.Contains(cm.out, "Connection: Upgrade\r\n") {
+		return errors.New("client dropped Connection: Upgrade: " + cm.out)
+	}
+	rw := check cc.Hijack()
+	frame := check rw.Read(32)
+	if frame != "SERVER-FRAME" {
+		return errors.New("hijack lost buffered bytes: " + frame)
+	}
+	if _, herr := cc.Hijack(); herr == nil {
+		return errors.New("second Hijack succeeded")
+	}
+	return nil
 }

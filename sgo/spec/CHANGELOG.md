@@ -2,6 +2,22 @@
 
 Amendments of frozen clauses and version changes of the specification (status rules in `README.md`). Each entry names the clauses whose version changed and why.
 
+## 0.28.0 — 2026-12-29
+
+HTTP/1.1 streaming bodies and `101 Switching Protocols` hijack, `std/crypto/sha1`, and RFC 6455 `std/net/websocket` (W33; D208–D210). Every program valid under 0.27.0 keeps its meaning: the release adds standard packages and non-breaking streaming/upgrade surfaces.
+
+Amended clauses:
+
+- SGO-STD-008 (v2) — `std/io`: adds shareable `EOF() error` sentinel and `IsEOF(err error) bool` matching both runtime `sgo.IsEOF` and `io.EOF()`.
+- SGO-STD-034 (v2) — `std/net/http`: preserves caller `Connection` headers when `!Close`; adds `BodyReader` (incremental `Content-Length`, chunked with 16 KiB overhead and trailer checks, read-to-close, deferred `Expect: 100-continue`), `ChunkedWriter`, `StreamRequest`, `StreamResponse`, `ReadRequestHead`, `ReadResponseHead`, `ResponseWriter` (immediate-flush chunked SSE streaming and `Hijack() (io.ReadWriter, error)` preserving buffered read-ahead bytes), `StreamHandler`, `ServeStream`, `ServeConnStream` (`HandlerTimeoutMs <= 0` for long-lived streams), and `ClientConn.DoStream` + `ClientConn.Hijack`.
+
+New clauses:
+
+- SGO-STD-038 — `std/crypto/sha1`: pure S-Go FIPS 180-4 SHA-1 (`Size`, `BlockSize`, `New`, `Sum`) for legacy protocol interoperability (such as RFC 6455 WebSocket handshakes), with no data-dependent branches or tables.
+- SGO-STD-039 — `std/net/websocket`: pure S-Go RFC 6455 WebSocket client and server (`Handshake`, `Accept`, `ValidateUpgradeRequest`, `IsUpgradeRequest`, `ComputeAcceptKey`, unified `Conn`, and split full-duplex `Reader` + `NewClientWriter`/`NewServerWriter` for concurrent 2-task `*sgo.Conn` servers/clients), with shareable `Message` and `CloseError` values, SHA-256-CTR per-frame client masking seeded from `*sgo.Entropy`, fragmentation with interleaved control frames, UTF-8/close-code validation, and pre-allocation `MaxMessageBytes` enforcement.
+
+Checked against Go's `crypto/sha1`, `net/http`, and a live Go RFC 6455 peer over plain TCP (`ws://`) and TLS 1.3 (`wss://`) (`sgo/scripts/test-std-ws.py`, `sgo/scripts/test-std-crypto.py`).
+
 ## 0.27.0 — 2026-12-29
 
 Reflection-free JSON in the standard library (W32; D207). Every program valid under 0.26.0 keeps its meaning: the release adds a standard package.

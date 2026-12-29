@@ -1,6 +1,6 @@
 module example.com/net-dialer-race
 
-sgo 0.27.0
+sgo 0.28.0
 
 grant listen 127.0.0.1:47950
 grant connect 127.0.0.1:47950

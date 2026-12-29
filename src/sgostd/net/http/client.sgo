@@ -2,9 +2,11 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-// The client, in the S-Go shape (D203): one exchange at a time on a stream the program dialed
-// (plain or through tls.Client), each in a deadline scope. Several requests at once are several
-// connections in the program's own nursery.
+// The client, in the S-Go shape (D203, D209): one exchange at a time on a stream the program
+// dialed (plain or through tls.Client), each in a deadline scope. Supports buffered exchanges
+// (Do), incremental streaming response bodies (DoStream), and 101 Switching Protocols upgrade
+// takeover (Hijack). Several requests at once are several connections in the program's own
+// nursery.
 
 package http
 
@@ -15,48 +17,121 @@ import (
 )
 
 // ClientConn sends requests on one stream and reads their responses, keeping the stream open
-// between exchanges unless either side asks to close it.
+// between exchanges unless either side asks to close it or upgrades the protocol.
 type ClientConn struct {
-	rw     io.ReadWriter
-	r      *bufio.Reader
-	lim    Limits
-	closed bool
+	rw       io.ReadWriter
+	r        *bufio.Reader
+	lim      Limits
+	closed   bool
+	upgraded bool
+	active   *BodyReader
 }
 
 // NewClientConn returns a ClientConn over rw. The caller owns rw and closes it.
 func NewClientConn(rw io.ReadWriter, lim Limits) *ClientConn {
-	return &ClientConn{rw: rw, r: bufio.NewReader(rw), lim: lim, closed: false}
+	return &ClientConn{rw: rw, r: bufio.NewReader(rw), lim: lim, closed: false, upgraded: false, active: nil}
 }
 
-// Do writes req and reads its response within Limits.TimeoutMs; the deadline passing is a
+// Do writes req and reads its whole response within Limits.TimeoutMs; the deadline passing is a
 // cancellation of the exchange. Informational (1xx) responses other than 101 are skipped. After
-// an error, or a request or response with Close, the ClientConn refuses further requests: the
-// state of the stream is not known, or it is closing.
+// 101 Switching Protocols, further HTTP requests are refused and Hijack may be called once to
+// take over the buffered stream. After an error, or a request or response with Close, the
+// ClientConn refuses further requests.
 func (cc *ClientConn) Do(task *sgo.Context, req *Request) (*Response, error) {
-	if cc.closed {
+	if cc.closed || cc.upgraded || (cc.active != nil && !cc.active.done) {
 		return nil, sgo.NewError("http: connection closed")
 	}
 	cc.closed = true // until this exchange completes
 	resp := check cc.exchange(req)
+	if resp.StatusCode == StatusSwitchingProtocols {
+		cc.upgraded = true
+		cc.closed = true
+		return resp, nil
+	}
 	cc.closed = req.Close || resp.Close
 	return resp, nil
 }
 
-// exchange is one request and its response, in a scope of Limits.TimeoutMs.
+// DoStream writes req and reads its response head within Limits.TimeoutMs, returning a
+// StreamResponse whose Body reads the response incrementally without buffering it whole.
+// Keep-alive reuse requires draining resp.Body to io.IsEOF before the next Do or DoStream.
+// After 101 Switching Protocols, Hijack may be called once to take over the buffered stream.
+func (cc *ClientConn) DoStream(task *sgo.Context, req *Request) (*StreamResponse, error) {
+	if cc.closed || cc.upgraded || (cc.active != nil && !cc.active.done) {
+		return nil, sgo.NewError("http: connection closed")
+	}
+	cc.closed = true // until the response head is read
+	resp := check cc.exchangeStream(req)
+	if resp.StatusCode == StatusSwitchingProtocols {
+		cc.upgraded = true
+		cc.closed = true
+		return resp, nil
+	}
+	cc.active = resp.Body
+	cc.closed = req.Close || resp.Close
+	return resp, nil
+}
+
+// Hijack takes over the buffered stream after a 101 Switching Protocols response from Do or
+// DoStream, preserving any bytes already buffered by the HTTP reader. It may be called at most
+// once; the caller still owns the underlying connection and closes it.
+func (cc *ClientConn) Hijack() (io.ReadWriter, error) {
+	if !cc.upgraded {
+		return nil, sgo.NewError("http: connection not upgraded")
+	}
+	cc.upgraded = false
+	cc.closed = true
+	return &bufferedRW{r: cc.r, w: cc.rw}, nil
+}
+
+// exchange is one buffered request and response, in a scope of Limits.TimeoutMs.
 func (cc *ClientConn) exchange(req *Request) (*Response, error) {
 	method := req.Method
 	if method == "" {
 		method = "GET"
 	}
+	if cc.lim.TimeoutMs <= 0 {
+		return cc.exchangeOnce(req, method)
+	}
 	nursery (s) {
 		s.CancelAfter(cc.lim.TimeoutMs)
-		check req.Write(cc.rw)
-		for i := 0; i < 5; i++ {
-			resp := check ReadResponse(cc.r, method, cc.lim)
-			if resp.StatusCode < 100 || resp.StatusCode > 199 || resp.StatusCode == StatusSwitchingProtocols {
-				return resp, nil
-			}
-		}
-		return nil, sgo.NewError("net/http: too many 1xx informational responses")
+		return cc.exchangeOnce(req, method)
 	}
+}
+
+func (cc *ClientConn) exchangeOnce(req *Request, method string) (*Response, error) {
+	check req.Write(cc.rw)
+	for i := 0; i < 5; i++ {
+		resp := check ReadResponse(cc.r, method, cc.lim)
+		if resp.StatusCode < 100 || resp.StatusCode > 199 || resp.StatusCode == StatusSwitchingProtocols {
+			return resp, nil
+		}
+	}
+	return nil, sgo.NewError("net/http: too many 1xx informational responses")
+}
+
+// exchangeStream writes req and reads the response head, in a scope of Limits.TimeoutMs.
+func (cc *ClientConn) exchangeStream(req *Request) (*StreamResponse, error) {
+	method := req.Method
+	if method == "" {
+		method = "GET"
+	}
+	if cc.lim.TimeoutMs <= 0 {
+		return cc.exchangeStreamOnce(req, method)
+	}
+	nursery (s) {
+		s.CancelAfter(cc.lim.TimeoutMs)
+		return cc.exchangeStreamOnce(req, method)
+	}
+}
+
+func (cc *ClientConn) exchangeStreamOnce(req *Request, method string) (*StreamResponse, error) {
+	check req.Write(cc.rw)
+	for i := 0; i < 5; i++ {
+		resp := check ReadResponseHead(cc.r, method, cc.lim)
+		if resp.StatusCode < 100 || resp.StatusCode > 199 || resp.StatusCode == StatusSwitchingProtocols {
+			return resp, nil
+		}
+	}
+	return nil, sgo.NewError("net/http: too many 1xx informational responses")
 }

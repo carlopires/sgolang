@@ -46,7 +46,7 @@ func (req *Request) Write(w io.Writer) error {
 	if len(req.Body) > 0 || method == "POST" || method == "PUT" || method == "PATCH" {
 		b = b + "Content-Length: " + strconv.Itoa(len(req.Body)) + "\r\n"
 	}
-	fields := check writeFields(req.Header, true)
+	fields := check writeFields(req.Header, true, req.Close)
 	b = b + fields
 	b = b + "\r\n"
 	b = b + req.Body
@@ -92,7 +92,7 @@ func (resp *Response) write(w io.Writer, omitBody bool) error {
 	if allowed {
 		b = b + "Content-Length: " + strconv.Itoa(len(resp.Body)) + "\r\n"
 	}
-	fields := check writeFields(resp.Header, false)
+	fields := check writeFields(resp.Header, false, resp.Close)
 	b = b + fields
 	b = b + "\r\n"
 	if !omitBody {
@@ -103,13 +103,18 @@ func (resp *Response) write(w io.Writer, omitBody bool) error {
 
 // writeFields writes h in sorted key order as Go's Header.WriteSubset: the framing fields the
 // writer sets itself are left out, CR and LF in values become spaces, values are trimmed, and an
-// invalid field name is an error.
-func writeFields(h Header, isRequest bool) (string, error) {
+// invalid field name is skipped. When skipConn is false, Connection headers (such as Upgrade)
+// are preserved on the wire.
+func writeFields(h Header, isRequest, skipConn bool) (string, error) {
 	b := ""
 	for _, k := range h.Keys() {
 		switch k {
-		case "Content-Length", "Transfer-Encoding", "Trailer", "Connection":
+		case "Content-Length", "Transfer-Encoding", "Trailer":
 			continue
+		case "Connection":
+			if skipConn {
+				continue
+			}
 		case "Host", "User-Agent":
 			if isRequest && k == "Host" {
 				continue

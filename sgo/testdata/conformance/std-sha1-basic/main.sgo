@@ -1,0 +1,28 @@
+// Copyright 2026 The S-Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package main
+
+import (
+	"sgo"
+	"std/crypto/sha1"
+	"std/encoding/base64"
+	"std/encoding/hex"
+	"std/fmt"
+)
+
+func main(root *sgo.Context) error {
+	s0 := sha1.Sum([]byte(""))
+	s1 := sha1.Sum([]byte("abc"))
+	h := sha1.New()
+	_, _ = h.Write([]byte("dGhlIHNhbXBsZSBub25jZQ=="))
+	_, _ = h.Write([]byte("258EAFA5-E914-47DA-95CA-C5AB0DC85B11"))
+	acc := base64.StdEncoding.EncodeToString(h.Sum([]byte{}))
+	check fmt.Fprintf(root.Stdout(), "empty=%s\nabc=%s\nws=%s\n", []any{
+		hex.EncodeToString(s0[:]),
+		hex.EncodeToString(s1[:]),
+		acc,
+	})
+	return nil
+}

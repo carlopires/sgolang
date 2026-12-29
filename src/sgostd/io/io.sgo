@@ -48,3 +48,26 @@ func WriteString(w Writer, s string) error {
 	}
 	return nil
 }
+
+type eofError struct{}
+
+func (eofError) Error() string { return "EOF" }
+
+// EOF returns the end-of-stream error for pure S-Go io.Reader implementations.
+// Callers should check end-of-stream with IsEOF, which matches both sgo.IsEOF and io.EOF.
+func EOF() error {
+	return eofError{}
+}
+
+// IsEOF reports whether err indicates end of stream, matching both sgo.IsEOF
+// (runtime file and connection EOF) and io.EOF().
+func IsEOF(err error) bool {
+	if err == nil {
+		return false
+	}
+	if sgo.IsEOF(err) {
+		return true
+	}
+	_, ok := err.(eofError)
+	return ok
+}

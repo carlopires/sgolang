@@ -1,5 +1,5 @@
 module example.com/net-unix-echo
 
-sgo 0.27.0
+sgo 0.28.0
 grant listen unix:echo.sock
 grant connect unix:echo.sock

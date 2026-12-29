@@ -38,3 +38,24 @@ func TestWriteStringShort(t *sgo.T) error {
 	}
 	return nil
 }
+
+func TestEOF(t *sgo.T) error {
+	if IsEOF(nil) {
+		return sgo.NewError("IsEOF(nil) was true")
+	}
+	if IsEOF(sgo.NewError("EOF")) {
+		return sgo.NewError("IsEOF matched arbitrary error text")
+	}
+	e := EOF()
+	if e.Error() != "EOF" || !IsEOF(e) {
+		return sgo.NewError("IsEOF did not match io.EOF()")
+	}
+	d := t.TempDir()
+	check d.WriteFile("empty", "")
+	f := check d.Open(t.Context(), "empty")
+	_, rerr := f.Read(8)
+	if !IsEOF(rerr) {
+		return sgo.NewError("IsEOF did not match runtime sgo.IsEOF")
+	}
+	return nil
+}

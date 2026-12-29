@@ -1,0 +1,8 @@
+{
+ "kind": "run",
+ "clauses": [
+  "SGO-STD-039"
+ ],
+ "exit": 0,
+ "stdout": "status=101 proto=json m1=1:json:hello\ud83d\ude00 m2=2:8 close=1000\n"
+}

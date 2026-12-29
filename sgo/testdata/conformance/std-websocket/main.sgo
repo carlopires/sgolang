@@ -1,0 +1,87 @@
+// Copyright 2026 The S-Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package main
+
+import (
+	"sgo"
+	"std/fmt"
+	"std/io"
+	"std/net/http"
+	"std/net/websocket"
+)
+
+type pipeEnd struct {
+	rch chan string
+	wch chan string
+	rem string
+}
+
+func (p *pipeEnd) Read(limit int) (string, error) {
+	if len(p.rem) == 0 {
+		s, ok := <-p.rch
+		if !ok {
+			return "", io.EOF()
+		}
+		p.rem = s
+	}
+	n := limit
+	if n > len(p.rem) {
+		n = len(p.rem)
+	}
+	out := p.rem[:n]
+	p.rem = p.rem[n:]
+	return out, nil
+}
+
+func (p *pipeEnd) Write(s string) (int, error) {
+	p.wch <- s
+	return len(s), nil
+}
+
+type wsEchoHandler struct{}
+
+func (wsEchoHandler) ServeHTTPStream(task *sgo.Context, w *http.ResponseWriter, req *http.StreamRequest) error {
+	cfg := websocket.DefaultConfig()
+	cfg.Subprotocols = []string{"chat", "json"}
+	ws := check websocket.Accept(w, req, cfg)
+	for {
+		msg, err := ws.ReadMessage()
+		if err != nil {
+			return nil
+		}
+		check ws.WriteMessage(msg.Type, ws.Subprotocol()+":"+msg.Data)
+	}
+}
+
+func main(root *sgo.Context) error {
+	c2s := make(chan string, 16)
+	s2c := make(chan string, 16)
+	ent := root.Entropy()
+
+	nursery (n) {
+		n.Spawn(func(t *sgo.Context) error {
+			srv := &pipeEnd{rch: c2s, wch: s2c}
+			err := http.ServeConnStream(t, srv, wsEchoHandler{}, http.DefaultLimits())
+			close(s2c)
+			return err
+		})
+		cli := &pipeEnd{rch: s2c, wch: c2s}
+		cfg := websocket.DefaultConfig()
+		cfg.Subprotocols = []string{"json"}
+		ws, resp := check websocket.Handshake(cli, ent, "example.com", "/ws", nil, cfg, http.DefaultLimits())
+		check ws.WriteText("hello\U0001F600")
+		m1 := check ws.ReadMessage()
+		check ws.WriteBinary("\x00\xff\x01")
+		m2 := check ws.ReadMessage()
+		check ws.Close(websocket.CloseNormalClosure, "done")
+		_, cerr := ws.ReadMessage()
+		close(c2s)
+		ce, _ := cerr.(websocket.CloseError)
+		check fmt.Fprintf(root.Stdout(), "status=%d proto=%s m1=%d:%s m2=%d:%d close=%d\n", []any{
+			resp.StatusCode, ws.Subprotocol(), m1.Type, m1.Data, m2.Type, len(m2.Data), ce.Code,
+		})
+	}
+	return nil
+}

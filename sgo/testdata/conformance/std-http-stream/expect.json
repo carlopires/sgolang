@@ -1,0 +1,9 @@
+{
+ "kind": "run",
+ "clauses": [
+  "SGO-STD-008",
+  "SGO-STD-034"
+ ],
+ "exit": 0,
+ "stdout": "s1=200 eof=true body=\"ev1:hi\\nev2\\n\"\ns2=101 up=raw tail=ok:TAIL\n"
+}

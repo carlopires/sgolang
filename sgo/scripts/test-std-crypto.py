@@ -281,6 +281,69 @@ def gen_encoding(rnd):
     return gosrc, sgosrc
 
 
+def gen_sha1(rnd):
+    msgs = [bytes(rnd.randrange(256) for _ in range(n)) for n in list(range(0, 130)) + [rnd.randrange(130, 3000) for _ in range(130)]]
+    lit = ', '.join('{' + ', '.join(str(b) for b in m) + '}' for m in msgs)
+    chunks = [1, 3, 63, 64, 65, 1000]
+    body = '''
+    	for _, m := range msgs {
+    		a := sha1.Sum(m)
+    		out = append(out, hx(a[:]))
+    		for _, c := range chunks {
+    			d := sha1.New()
+    			for i := 0; i < len(m); i = i + c {
+    				j := i + c
+    				if j > len(m) {
+    					j = len(m)
+    				}
+    				_, _ = d.Write(m[i:j])
+    			}
+    			s1 := d.Sum([]byte{})
+    			_, _ = d.Write(m)
+    			s2 := d.Sum([]byte{7})
+    			out = append(out, hx(s1)+" "+hx(s2))
+    		}
+    	}
+    '''
+    gosrc = '''package main
+
+    import (
+    	"crypto/sha1"
+    	"encoding/hex"
+    	"fmt"
+    	"strings"
+    )
+
+    func hx(b []byte) string { return hex.EncodeToString(b) }
+
+    func main() {
+    	out := []string{}
+    	msgs := [][]byte{%s}
+    	chunks := []int{%s}
+    %s	fmt.Print(strings.Join(out, "\\n") + "\\n")
+    }
+    ''' % (lit, ', '.join(map(str, chunks)), body)
+    sgosrc = '''package main
+
+    import (
+    	"std/crypto/sha1"
+    	"sgo"
+    	"std/encoding/hex"
+    	"std/strings"
+    )
+
+    func hx(b []byte) string { return hex.EncodeToString(b) }
+
+    func main(root *sgo.Context) error {
+    	out := []string{}
+    	msgs := [][]byte{%s}
+    	chunks := []int{%s}
+    %s	return root.Stdout().WriteString(strings.Join(out, "\\n") + "\\n")
+    }
+    ''' % (lit, ', '.join(map(str, chunks)), body)
+    return gosrc, sgosrc
+
+
 def gen_sha256(rnd):
     pass
     msgs = [bytes(rnd.randrange(256) for _ in range(n)) for n in list(range(0, 130)) + [rnd.randrange(130, 3000) for _ in range(130)]]
@@ -1628,7 +1691,7 @@ def main():
     if "--seed" in sys.argv:
         seed = int(sys.argv[sys.argv.index("--seed") + 1])
     failed = False
-    for name, gen in (("bits", gen_bits), ("encoding", gen_encoding), ("sha256", gen_sha256), ("sha512", gen_sha512), ("ed25519", gen_ed25519), ("bigmod", gen_bigmod), ("aes", gen_aes), ("asn1", gen_asn1)):
+    for name, gen in (("bits", gen_bits), ("encoding", gen_encoding), ("sha1", gen_sha1), ("sha256", gen_sha256), ("sha512", gen_sha512), ("ed25519", gen_ed25519), ("bigmod", gen_bigmod), ("aes", gen_aes), ("asn1", gen_asn1)):
         gosrc, sgosrc = gen(random.Random(seed))
         g, s = run_go(gosrc), run_sgo(sgosrc)
         if g.returncode or s.returncode:

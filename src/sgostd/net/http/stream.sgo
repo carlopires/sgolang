@@ -1,0 +1,592 @@
+// Copyright 2026 The S-Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+// Streaming HTTP/1.1 request and response bodies, immediate-flush chunked response writing,
+// and 101 Switching Protocols hijack (SGO-STD-034 v2, D209).
+
+package http
+
+import (
+	"sgo"
+	"std/bufio"
+	"std/io"
+	"std/strconv"
+	"std/strings"
+)
+
+// bufferedRW pairs a *bufio.Reader (draining any already-buffered bytes first) with an
+// io.Writer so a hijacked HTTP stream never loses read-ahead bytes.
+type bufferedRW struct {
+	r *bufio.Reader
+	w io.Writer
+}
+
+func (b *bufferedRW) Read(limit int) (string, error) {
+	return b.r.Read(limit)
+}
+
+func (b *bufferedRW) Write(s string) (int, error) {
+	return b.w.Write(s)
+}
+
+// StreamRequest is an HTTP/1.x request whose body is read incrementally from Body.
+type StreamRequest struct {
+	Method string
+	Target string
+	Proto  string
+	Host   string
+	Header Header
+	Body   *BodyReader
+	Close  bool
+}
+
+// StreamResponse is an HTTP/1.x response whose body is read incrementally from Body.
+type StreamResponse struct {
+	StatusCode int
+	Status     string
+	Proto      string
+	Header     Header
+	Body       *BodyReader
+	Close      bool
+}
+
+// BodyReader streams the decoded body of an HTTP/1.x request or response (Content-Length,
+// chunked transfer coding with trailer checks, or read-to-close) and implements std/io.Reader.
+// End of body is reported by io.EOF() (test with io.IsEOF).
+type BodyReader struct {
+	r            *bufio.Reader
+	continueW    io.Writer
+	needContinue bool
+	chunked      bool
+	length       int // >= 0 for Content-Length; -1 for chunked or read-to-close
+	rem          int // remaining bytes in Content-Length body or current chunk
+	inChunk      bool
+	excess       int
+	total        int
+	limit        int // >= 0 enforces a byte cap; < 0 allows unlimited streaming
+	tooLarge     string
+	done         bool
+	err          error
+}
+
+func newBodyReader(r *bufio.Reader, f framing, limit int, tooLarge string, continueW io.Writer) *BodyReader {
+	done := !f.chunked && f.length == 0
+	rem := 0
+	if !f.chunked && f.length > 0 {
+		rem = f.length
+	}
+	return &BodyReader{
+		r:            r,
+		continueW:    continueW,
+		needContinue: continueW != nil,
+		chunked:      f.chunked,
+		length:       f.length,
+		rem:          rem,
+		inChunk:      false,
+		excess:       0,
+		total:        0,
+		limit:        limit,
+		tooLarge:     tooLarge,
+		done:         done,
+		err:          nil,
+	}
+}
+
+// Remaining returns the number of unread bytes for a Content-Length body, 0 when the body is
+// finished, or -1 when the remaining length is unknown (chunked or read-to-close).
+func (b *BodyReader) Remaining() int {
+	if b.done {
+		return 0
+	}
+	if !b.chunked && b.length >= 0 {
+		return b.rem
+	}
+	return -1
+}
+
+// Read returns at most limit decoded body bytes (limit >= 1), or io.EOF() at end of body.
+func (b *BodyReader) Read(limit int) (string, error) {
+	if limit < 1 {
+		return "", sgo.NewError("http: BodyReader.Read limit must be positive")
+	}
+	if b.err != nil {
+		return "", b.err
+	}
+	if b.done {
+		return "", io.EOF()
+	}
+	if b.needContinue {
+		b.needContinue = false
+		if werr := io.WriteString(b.continueW, "HTTP/1.1 100 Continue\r\n\r\n"); werr != nil {
+			b.err = werr
+			return "", werr
+		}
+	}
+	if b.chunked {
+		return b.readChunkedPart(limit)
+	}
+	if b.length >= 0 {
+		if b.rem == 0 {
+			b.done = true
+			return "", io.EOF()
+		}
+		want := limit
+		if want > b.rem {
+			want = b.rem
+		}
+		s, rerr := b.r.Read(want)
+		if rerr != nil {
+			e := eofInside(rerr)
+			b.err = e
+			return "", e
+		}
+		b.rem -= len(s)
+		b.total += len(s)
+		if b.rem == 0 {
+			b.done = true
+		}
+		return s, nil
+	}
+	s, rerr := b.r.Read(limit)
+	if rerr != nil {
+		if io.IsEOF(rerr) {
+			b.done = true
+			return "", io.EOF()
+		}
+		b.err = rerr
+		return "", rerr
+	}
+	if b.limit >= 0 && len(s) > b.limit-b.total {
+		e := ProtocolError{StatusCode: StatusRequestEntityTooLarge, Text: b.tooLarge}
+		b.err = e
+		return "", e
+	}
+	b.total += len(s)
+	return s, nil
+}
+
+func (b *BodyReader) readChunkedPart(limit int) (string, error) {
+	if !b.inChunk {
+		line, lerr := readChunkLine(b.r)
+		if lerr != nil {
+			b.err = lerr
+			return "", lerr
+		}
+		b.excess += len(line) + 2
+		line = strings.TrimRight(line, " \t")
+		line, _, _ = strings.Cut(line, ";")
+		n, perr := parseHexUint(line)
+		if perr != nil {
+			b.err = perr
+			return "", perr
+		}
+		b.excess -= 16 + 2*n
+		if b.excess < 0 {
+			b.excess = 0
+		}
+		if b.excess > 16*1024 {
+			e := chunkError("chunked encoding contains too much non-data")
+			b.err = e
+			return "", e
+		}
+		if n == 0 {
+			if terr := readTrailer(b.r); terr != nil {
+				b.err = terr
+				return "", terr
+			}
+			b.done = true
+			return "", io.EOF()
+		}
+		if b.limit >= 0 && n > b.limit-b.total {
+			e := ProtocolError{StatusCode: StatusRequestEntityTooLarge, Text: b.tooLarge}
+			b.err = e
+			return "", e
+		}
+		b.rem = n
+		b.inChunk = true
+	}
+	want := limit
+	if want > b.rem {
+		want = b.rem
+	}
+	s, rerr := b.r.Read(want)
+	if rerr != nil {
+		e := eofInside(rerr)
+		b.err = e
+		return "", e
+	}
+	b.rem -= len(s)
+	b.total += len(s)
+	if b.rem == 0 {
+		crlf, cerr := b.r.ReadN(2)
+		if cerr != nil {
+			e := eofInside(cerr)
+			b.err = e
+			return "", e
+		}
+		if crlf != "\r\n" {
+			e := chunkError("malformed chunked encoding")
+			b.err = e
+			return "", e
+		}
+		b.inChunk = false
+	}
+	return s, nil
+}
+
+// ReadAll reads and returns all remaining bytes from b.
+func (b *BodyReader) ReadAll() (string, error) {
+	sb := strings.Builder{}
+	for {
+		s, err := b.Read(chunkRead)
+		if err != nil {
+			if io.IsEOF(err) {
+				return sb.String(), nil
+			}
+			return "", err
+		}
+		_, _ = sb.WriteString(s)
+	}
+}
+
+// ReadRequestHead reads an HTTP/1.x request head from r and returns a StreamRequest whose Body
+// reads the body incrementally under lim.BodyBytes (< 0 for unlimited streaming).
+func ReadRequestHead(r *bufio.Reader, lim Limits) (*StreamRequest, error) {
+	req, f := check readRequestHead(r, lim)
+	if !f.chunked && f.length > 0 && lim.BodyBytes >= 0 && f.length > lim.BodyBytes {
+		return nil, ProtocolError{StatusCode: StatusRequestEntityTooLarge, Text: "http: request body too large"}
+	}
+	return &StreamRequest{
+		Method: req.Method,
+		Target: req.Target,
+		Proto:  req.Proto,
+		Host:   req.Host,
+		Header: req.Header,
+		Body:   newBodyReader(r, f, lim.BodyBytes, "http: request body too large", nil),
+		Close:  req.Close,
+	}, nil
+}
+
+// ReadResponseHead reads an HTTP/1.x response head from r for a request with the given method
+// and returns a StreamResponse whose Body reads the body incrementally under lim.BodyBytes
+// (< 0 for unlimited streaming).
+func ReadResponseHead(r *bufio.Reader, method string, lim Limits) (*StreamResponse, error) {
+	resp, f := check readResponseHead(r, method, lim)
+	if !f.chunked && f.length > 0 && lim.BodyBytes >= 0 && f.length > lim.BodyBytes {
+		return nil, ProtocolError{StatusCode: StatusRequestEntityTooLarge, Text: "http: response body too large"}
+	}
+	return &StreamResponse{
+		StatusCode: resp.StatusCode,
+		Status:     resp.Status,
+		Proto:      resp.Proto,
+		Header:     resp.Header,
+		Body:       newBodyReader(r, f, lim.BodyBytes, "http: response body too large", nil),
+		Close:      resp.Close,
+	}, nil
+}
+
+// ChunkedWriter encodes each non-empty Write as an HTTP/1.1 chunk immediately onto w and
+// writes the terminating zero chunk on Close. It implements std/io.Writer.
+type ChunkedWriter struct {
+	w      io.Writer
+	closed bool
+}
+
+// NewChunkedWriter returns a ChunkedWriter writing HTTP/1.1 chunks directly to w.
+func NewChunkedWriter(w io.Writer) *ChunkedWriter {
+	return &ChunkedWriter{w: w, closed: false}
+}
+
+// Write encodes s as a single HTTP/1.1 chunk and writes it immediately to the underlying writer.
+func (cw *ChunkedWriter) Write(s string) (int, error) {
+	if cw.closed {
+		return 0, sgo.NewError("http: write on closed ChunkedWriter")
+	}
+	if len(s) == 0 {
+		return 0, nil
+	}
+	check io.WriteString(cw.w, strconv.FormatInt(len(s), 16)+"\r\n"+s+"\r\n")
+	return len(s), nil
+}
+
+// Close writes the terminating zero-length chunk once. Subsequent calls are no-ops.
+func (cw *ChunkedWriter) Close() error {
+	if cw.closed {
+		return nil
+	}
+	cw.closed = true
+	return io.WriteString(cw.w, "0\r\n\r\n")
+}
+
+// ResponseWriter streams an HTTP/1.1 response onto a connection and supports 101 Switching
+// Protocols connection takeover via Hijack. It implements std/io.Writer; each Write flushes
+// immediately on the wire (suitable for Server-Sent Events and streaming responses).
+type ResponseWriter struct {
+	rw          io.ReadWriter
+	r           *bufio.Reader
+	header      Header
+	reqProto    string
+	reqMethod   string
+	closeConn   bool
+	wroteHeader bool
+	statusCode  int
+	chunked     bool
+	cw          *ChunkedWriter
+	fixedLen    int
+	written     int
+	hijacked    bool
+	finished    bool
+}
+
+// connBuf pairs rw and its bufio.Reader as a single resource value so internal helpers keep
+// one resource tie under SGO-RES-006.
+type connBuf struct {
+	rw io.ReadWriter
+	r  *bufio.Reader
+}
+
+func newResponseWriter(cb *connBuf, reqProto, reqMethod string, closeConn bool) *ResponseWriter {
+	return &ResponseWriter{
+		rw:          cb.rw,
+		r:           cb.r,
+		header:      Header{},
+		reqProto:    reqProto,
+		reqMethod:   reqMethod,
+		closeConn:   closeConn,
+		wroteHeader: false,
+		statusCode:  0,
+		chunked:     false,
+		cw:          nil,
+		fixedLen:    -1,
+		written:     0,
+		hijacked:    false,
+		finished:    false,
+	}
+}
+
+// Header returns the response header map to populate before calling WriteHeader or Write.
+func (w *ResponseWriter) Header() Header {
+	return w.header
+}
+
+// WriteHeader writes the HTTP/1.1 status line and headers to the underlying stream.
+// For 101 Switching Protocols, no Content-Length or Transfer-Encoding is emitted and caller
+// Connection/Upgrade headers are preserved. For body-allowing statuses without an explicit
+// Content-Length on HTTP/1.1, Transfer-Encoding: chunked is used so each Write flushes at once.
+func (w *ResponseWriter) WriteHeader(statusCode int) error {
+	if w.hijacked {
+		return sgo.NewError("http: connection has been hijacked")
+	}
+	if w.wroteHeader {
+		return sgo.NewError("http: superfluous WriteHeader call")
+	}
+	if statusCode < 100 || statusCode > 999 {
+		return sgo.NewError("http: invalid status code " + strconv.Itoa(statusCode))
+	}
+	text := StatusText(statusCode)
+	if text == "" {
+		text = "status code " + strconv.Itoa(statusCode)
+	}
+	b := "HTTP/1.1 " + strconv.Itoa(statusCode) + " " + text + "\r\n"
+	if statusCode == StatusSwitchingProtocols {
+		w.closeConn = true
+		fields := check writeFields(w.header, false, false)
+		b = b + fields + "\r\n"
+		w.wroteHeader = true
+		w.statusCode = statusCode
+		return io.WriteString(w.rw, b)
+	}
+	if headerValuesContainsToken(w.header["Connection"], "close") {
+		w.closeConn = true
+	}
+	allowed := bodyAllowedForStatus(statusCode)
+	if allowed {
+		if cl := w.header.Get("Content-Length"); cl != "" {
+			n := check parseContentLength(cl)
+			w.fixedLen = n
+			b = b + "Content-Length: " + strconv.Itoa(n) + "\r\n"
+		} else if w.reqProto == "HTTP/1.1" {
+			w.chunked = true
+			w.cw = NewChunkedWriter(w.rw)
+			b = b + "Transfer-Encoding: chunked\r\n"
+		} else {
+			w.closeConn = true
+		}
+	}
+	if w.closeConn {
+		b = b + "Connection: close\r\n"
+	}
+	fields := check writeFields(w.header, false, w.closeConn)
+	b = b + fields + "\r\n"
+	w.wroteHeader = true
+	w.statusCode = statusCode
+	return io.WriteString(w.rw, b)
+}
+
+// Write writes body bytes to the response, implicitly calling WriteHeader(StatusOK) if needed.
+// Under chunked transfer encoding each Write emits one chunk immediately onto the stream.
+func (w *ResponseWriter) Write(s string) (int, error) {
+	if w.hijacked {
+		return 0, sgo.NewError("http: connection has been hijacked")
+	}
+	if !w.wroteHeader {
+		check w.WriteHeader(StatusOK)
+	}
+	if !bodyAllowedForStatus(w.statusCode) {
+		return 0, sgo.NewError("http: status " + strconv.Itoa(w.statusCode) + " does not allow a body")
+	}
+	if w.reqMethod == "HEAD" {
+		return len(s), nil
+	}
+	if w.chunked {
+		return w.cw.Write(s)
+	}
+	if w.fixedLen >= 0 {
+		if w.written+len(s) > w.fixedLen {
+			return 0, sgo.NewError("http: wrote more than the declared Content-Length")
+		}
+		check io.WriteString(w.rw, s)
+		w.written += len(s)
+		return len(s), nil
+	}
+	check io.WriteString(w.rw, s)
+	w.written += len(s)
+	return len(s), nil
+}
+
+// Hijack takes over the underlying buffered connection for an upgraded protocol (such as
+// WebSocket after WriteHeader(StatusSwitchingProtocols) or before WriteHeader). Any bytes
+// already read ahead by the HTTP reader are preserved in the returned io.ReadWriter.
+func (w *ResponseWriter) Hijack() (io.ReadWriter, error) {
+	if w.hijacked {
+		return nil, sgo.NewError("http: connection already hijacked")
+	}
+	if w.wroteHeader && w.statusCode != StatusSwitchingProtocols {
+		return nil, sgo.NewError("http: cannot hijack after response header")
+	}
+	w.hijacked = true
+	w.closeConn = true
+	return &bufferedRW{r: w.r, w: w.rw}, nil
+}
+
+func (w *ResponseWriter) finish() error {
+	if w.hijacked || w.finished {
+		return nil
+	}
+	w.finished = true
+	if !w.wroteHeader {
+		check w.WriteHeader(StatusOK)
+	}
+	if w.chunked && w.reqMethod != "HEAD" {
+		check w.cw.Close()
+	}
+	if w.fixedLen >= 0 && w.reqMethod != "HEAD" && w.written < w.fixedLen {
+		w.closeConn = true
+	}
+	return nil
+}
+
+// StreamHandler answers one streaming or upgradeable HTTP/1.1 request.
+// ServeStream gives each connection its own sgo.Copy of h.
+type StreamHandler interface {
+	ServeHTTPStream(task *sgo.Context, w *ResponseWriter, req *StreamRequest) error
+}
+
+// ServeStream accepts connections from l into its nursery and serves each with ServeConnStream
+// in its own task, until task is cancelled or l fails. Every connection closes before ServeStream
+// returns.
+func ServeStream(task *sgo.Context, l *sgo.Listener, h StreamHandler, lim Limits) error {
+	nursery (m) {
+		for {
+			c := check l.Accept(m)
+			handoff := make(chan StreamHandler, 1)
+			handoff <- sgo.Copy(h)
+			m.Spawn(func(w *sgo.Context) error {
+				serr := ServeConnStream(w, c, <-handoff, lim)
+				_ = c.Close()
+				return serr
+			})
+		}
+	}
+}
+
+// ServeConnStream serves streaming or upgradeable requests on one stream (keep-alive unless
+// closed, hijacked, errored, or request body not fully drained). Reading each request head is
+// bounded by Limits.ReadTimeoutMs (when > 0); each handler call is bounded by
+// Limits.HandlerTimeoutMs when > 0, or runs unbounded for long-lived streams (SSE, WebSocket)
+// when HandlerTimeoutMs <= 0 (cancelled when task is cancelled).
+func ServeConnStream(task *sgo.Context, rw io.ReadWriter, h StreamHandler, lim Limits) error {
+	cb := &connBuf{rw: rw, r: bufio.NewReader(rw)}
+	for {
+		req, err := readHeadWithin(cb, lim)
+		if err != nil {
+			refuse(rw, err)
+			return nil
+		}
+		w := newResponseWriter(cb, req.Proto, req.Method, req.Close || req.Proto != "HTTP/1.1")
+		herr := handleStream(task, h, w, req, lim)
+		if herr != nil {
+			if !w.wroteHeader && !w.hijacked {
+				resp := failed(herr)
+				resp.Proto = "HTTP/1.1"
+				resp.Close = true
+				_ = resp.write(rw, req.Method == "HEAD")
+			} else if w.wroteHeader && !w.hijacked {
+				_ = w.finish()
+			}
+			return nil
+		}
+		if ferr := w.finish(); ferr != nil {
+			return nil
+		}
+		if w.hijacked || w.closeConn || !req.Body.done {
+			return nil
+		}
+	}
+}
+
+func readHeadWithin(cb *connBuf, lim Limits) (*StreamRequest, error) {
+	if lim.ReadTimeoutMs <= 0 {
+		return readStreamRequestHead(cb, lim)
+	}
+	nursery (s) {
+		s.CancelAfter(lim.ReadTimeoutMs)
+		return readStreamRequestHead(cb, lim)
+	}
+}
+
+func readStreamRequestHead(cb *connBuf, lim Limits) (*StreamRequest, error) {
+	req, f := check readRequestHead(cb.r, lim)
+	var contW io.Writer = nil
+	if e := req.Header.Get("Expect"); e != "" {
+		if !strings.EqualFoldASCII(e, "100-continue") {
+			return nil, ProtocolError{StatusCode: StatusExpectationFailed, Text: "http: unsupported Expect " + quote(e)}
+		}
+		if req.Proto == "HTTP/1.1" && (f.chunked || f.length > 0) {
+			contW = cb.rw
+		}
+	}
+	if !f.chunked && f.length > 0 && lim.BodyBytes >= 0 && f.length > lim.BodyBytes {
+		return nil, ProtocolError{StatusCode: StatusRequestEntityTooLarge, Text: "http: request body too large"}
+	}
+	return &StreamRequest{
+		Method: req.Method,
+		Target: req.Target,
+		Proto:  req.Proto,
+		Host:   req.Host,
+		Header: req.Header,
+		Body:   newBodyReader(cb.r, f, lim.BodyBytes, "http: request body too large", contW),
+		Close:  req.Close,
+	}, nil
+}
+
+func handleStream(task *sgo.Context, h StreamHandler, w *ResponseWriter, req *StreamRequest, lim Limits) error {
+	if lim.HandlerTimeoutMs <= 0 {
+		return h.ServeHTTPStream(task, w, req)
+	}
+	nursery (s) {
+		s.CancelAfter(lim.HandlerTimeoutMs)
+		return h.ServeHTTPStream(task, w, req)
+	}
+}

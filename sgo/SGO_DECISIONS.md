@@ -1589,3 +1589,31 @@ zero package state, zero reflection, idiomatic `check` error propagation):
   with value receiver `Error() string` (SGO-COMP-004).
 - Checked differentially against Go's `encoding/json` (`sgo/scripts/test-std-json.py`), and frozen as
   spec `0.27.0`.
+
+## D208 — `std/crypto/sha1`: SHA-1 for legacy protocol interoperability · APPROVED 2026-12-29 (user)
+
+Context: RFC 6455 WebSocket handshake (`Sec-WebSocket-Accept`) requires SHA-1 (`Base64(SHA-1(key || GUID))`), and existing legacy protocols/identifiers also reference SHA-1. SHA-1 is cryptographically broken for collision resistance and must not be used for new signatures or integrity proofs, but protocol interoperability requires an exact FIPS 180-4 implementation.
+
+**Decision.** W33 adds `std/crypto/sha1` (`SGO-STD-038`) as pure S-Go source following the shape of `std/crypto/sha256` (`SGO-STD-015`): `const Size = 20`, `const BlockSize = 64`, `func New() hash.Hash`, `func Sum(data []byte) [Size]byte`, with no data-dependent branches or table lookups, checked differentially against Go's `crypto/sha1`.
+
+## D209 — `std/io` EOF sentinel and `std/net/http` streaming bodies & `101` hijack · APPROVED 2026-12-29 (user)
+
+Context: `std/net/http` (W30, D203) buffers whole request and response bodies in memory, drops `Connection` headers on write unless `Close` is set, and offers no connection hijack for `101 Switching Protocols`. Real-world servers (SSE `text/event-stream`, large uploads/downloads, reverse proxies, WebSockets) need incremental body streaming and protocol upgrade hijack without breaking existing `Handler`/`Serve`/`ClientConn.Do` programs. Furthermore, `sgo.IsEOF` only matches runtime I/O errors, so pure-S-Go `io.Reader` implementations (such as `http.BodyReader`) need a standard shareable EOF sentinel.
+
+**Decision.** W33 amends `std/io` (`SGO-STD-008` v2) and `std/net/http` (`SGO-STD-034` v2):
+- `std/io`: add `EOF() error` (returns a shareable value error `"EOF"`) and `IsEOF(err error) bool` (true for both `sgo.IsEOF(err)` and `io.EOF()`).
+- `std/net/http`:
+  - Preserve caller-supplied `Connection` headers when `Close == false` in `Request.Write` and `Response.Write` (enabling `Connection: Upgrade`), while continuing to emit `Connection: close` when `Close == true`.
+  - Add `BodyReader` (implements `io.Reader`, handles `Content-Length`, `Transfer-Encoding: chunked` with 16 KiB overhead check & trailer validation, read-to-close responses, deferred `Expect: 100-continue`, `BodyBytes` enforcement, returning `io.EOF()` at end of body), `ChunkedWriter` (implements `io.Writer`, immediate chunk flush), `StreamRequest`, `StreamResponse`, `ReadRequestHead`, `ReadResponseHead`.
+  - Add server streaming & hijack: `ResponseWriter` (implements `io.Writer`, `Header`, `WriteHeader`, `Write` with immediate chunked flush for SSE, `Hijack() (io.ReadWriter, error)` preserving buffered read-ahead bytes), `StreamHandler`, `ServeStream`, `ServeConnStream` (`HandlerTimeoutMs <= 0` permits long-lived SSE/WebSocket streams bounded by server nursery cancellation; `ReadTimeoutMs > 0` continues to bound request-head parsing).
+  - Add client streaming & hijack on `*ClientConn`: `DoStream(task, req) (*StreamResponse, error)` and `Hijack() (io.ReadWriter, error)` after `101 Switching Protocols` (preserving buffered read-ahead bytes).
+
+## D210 — `std/net/websocket`: RFC 6455 WebSocket client & server · APPROVED 2026-12-29 (user)
+
+Context: Real-time web applications and reverse proxies (such as `unweb`) need RFC 6455 WebSocket client and server support over plain TCP, TLS (`wss://`), and lab connections, including full-duplex concurrent read/write under S-Go's task-local data-race freedom (`SGO-COMP-004`) and scoped resource rules (`SGO-RES-006`).
+
+**Decision.** W33 adds `std/net/websocket` (`SGO-STD-039`) as pure S-Go source over `std/io`, `std/net/http`, `std/crypto/sha1`, `std/encoding/base64`, `std/encoding/binary`, and `std/utf8`:
+- Immutable, shareable `Message{Type int; Data string}` (sendable directly across channels between tasks without `sgo.Copy`) and shareable value-receiver `CloseError{Code int; Text string}`.
+- Full RFC 6455 framing: mandatory client masking using caller-supplied `*sgo.Entropy` (deterministic in `sgo lab`), 7/16/64-bit payload lengths (MSB zero check), multi-frame fragmentation with interleaved control frames, RSV/reserved-opcode rejection, UTF-8 validation for text and close reasons, RFC 6455 §7.4.1 close status validation, and `MaxMessageBytes` enforced before allocation.
+- Both unified `*Conn` (with `Handshake` client upgrade, `Accept` server upgrade over `*http.ResponseWriter`, `NewClientConn`, `NewServerConn`, automatic Ping→Pong and Close echo) AND split `*Reader` / `*Writer` (`NewReader(r, leftover, isClient, cfg)` and `NewWriter(w, ent, isClient)`) so callers holding a shared `*sgo.Conn` can run concurrent reader and writer tasks inside a `nursery`.
+- Checked against live Go HTTP/1.1 & RFC 6455 peers (`sgo/scripts/test-std-ws.py`) and frozen as spec `0.28.0`.

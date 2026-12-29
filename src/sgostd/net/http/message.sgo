@@ -7,8 +7,8 @@
 package http
 
 import (
-	"sgo"
 	"std/bufio"
+	"std/io"
 	"std/strconv"
 	"std/strings"
 )
@@ -175,7 +175,7 @@ func (lr *lineReader) header() (Header, error) {
 
 // eofInside turns the end of the stream inside a message into "unexpected EOF".
 func eofInside(err error) error {
-	if sgo.IsEOF(err) {
+	if io.IsEOF(err) {
 		return unexpectedEOF()
 	}
 	return err
