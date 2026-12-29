@@ -1,3 +1,5 @@
-# lab sweep failure traces and their sidecars (sgo lab sweep); a committed trace is named explicitly
+# lab sweep traces and their sidecars (sgo lab sweep); a committed trace is named explicitly
 *.lab-fail.jsonl
 *.lab-fail.jsonl.host.json
+*.lab.jsonl
+*.lab.jsonl.host.json

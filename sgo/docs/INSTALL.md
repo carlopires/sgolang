@@ -2,9 +2,10 @@
 
 An S-Go release is one archive per target: `sgo-<spec>-<os>-<arch>.tar.gz` for darwin/arm64,
 linux/amd64, and linux/arm64. It holds the `sgo` command, the compiler, assembler, and linker it
-runs, the trusted runtime sources (`src/`, exactly the files of `sgo/TARGET_TCB.json`), the
-specification registry, the examples, and Go's `LICENSE` and `PATENTS`. There is no `go` command
-and no standard library outside the trusted runtime: nothing else is needed or used.
+runs, the trusted runtime sources (`src/`, exactly the files of `sgo/TARGET_TCB.json`), the S-Go
+standard library (`src/sgostd/` with its `MANIFEST`), the specification registry, the examples,
+and Go's `LICENSE` and `PATENTS`. There is no `go` command and no Go standard library: nothing
+else is needed or used.
 
 ## Install
 
@@ -24,6 +25,7 @@ and no standard library outside the trusted runtime: nothing else is needed or u
 3. Check the installation:
 
        sgo version          # sgo <toolchain> spec <spec> admission <digest> upstream <commit>
+       sgo version -m BIN   # prints the build metadata and certificate trust recorded in BIN
 
 ## Try the examples
 
@@ -43,6 +45,21 @@ From the installation directory:
     sgo lab replay buggy.trace.jsonl ./fixed                 # refused: SGO_E_LAB_DIVERGENCE
     sgo lab sweep -seeds 0..63 -expect expected.txt ./fixed  # every schedule passes
 
+    cd ../httpserver
+    sgo run . | diff - expected.txt
+    sgo test ./...
+
+    cd ../cli
+    sgo run . | diff - expected.txt
+    sgo test ./...
+
+    cd ../happyeyeballs
+    sgo run .
+    sgo lab sweep -seeds 0..63 ./lab/silent-v6
+
+    cd ../https
+    sgo test ./...                                           # sgo run . fetches https://example.com/
+
 `examples/replay/buggy.trace.jsonl` was recorded by the toolchain in this archive, so it replays
 with it; a trace recorded by another build is refused rather than misread.
 
@@ -54,5 +71,6 @@ A module is a directory with an `sgo.mod`:
 
     sgo <spec>
 
-and `.sgo` files. `sgo build`, `sgo run`, `sgo check`, `sgo test`, `sgo fmt`, and `sgo lab` are the
-commands (SGO-TOOL-001); the specification is in the source repository under `sgo/spec`.
+and `.sgo` files. `sgo build`, `sgo run`, `sgo check`, `sgo test`, `sgo fmt`, `sgo mod`, `sgo lab`,
+and `sgo version` are the commands (SGO-TOOL-001); the specification is in the source repository
+under `sgo/spec`.
