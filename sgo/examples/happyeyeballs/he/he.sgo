@@ -44,7 +44,6 @@ type attempt struct {
 // error.
 func Connect(task *sgo.Context, d *sgo.Dialer, host string, log Logger) (Result, error) {
 	res := Result{}
-	var failure error = nil // an error that ends the race early (a failed log or move)
 	nursery (n) {
 		aaaa := sgo.Go(n, func(t *sgo.Context) (sgo.Frozen[[]string], error) { return lookup(d, host, "ip6") }).Result()
 		a := sgo.Go(n, func(t *sgo.Context) (sgo.Frozen[[]string], error) { return lookup(d, host, "ip4") }).Result()
@@ -58,7 +57,7 @@ func Connect(task *sgo.Context, d *sgo.Dialer, host string, log Logger) (Result,
 		mayStart, lastV6 := true, false // §5: may start an attempt now; §4: last family tried
 		latest := ""                    // the address of the latest attempt
 	race:
-		for failure == nil {
+		for {
 			// §3: start once the AAAA answer is in, or the A answer and the resolution delay.
 			ready := done6 || (done4 && waited)
 			if ready && mayStart && len(v6)+len(v4) > 0 {
@@ -72,9 +71,7 @@ func Connect(task *sgo.Context, d *sgo.Dialer, host string, log Logger) (Result,
 				addr, seq := pick, started
 				latest = pick
 				next.Reset(AttemptDelay)
-				if failure = say(log, "attempt "+addr); failure != nil {
-					break race
-				}
+				check say(log, "attempt "+addr)
 				// The attempt dials into the race nursery: the connection is a candidate the body
 				// may keep, and the nursery releases it otherwise.
 				attempts.Go(task, func(t *sgo.Context) (attempt, error) {
@@ -83,28 +80,28 @@ func Connect(task *sgo.Context, d *sgo.Dialer, host string, log Logger) (Result,
 				})
 			}
 			if ready && inflight == 0 && done6 && done4 && len(v6)+len(v4) == 0 {
-				break race // every address failed
+				return Result{}, sgo.NewError("happy eyeballs: no address of " + host + " accepted a connection")
 			}
 			select {
 			case r := <-aaaa:
 				done6, v6 = true, appendAll(v6, r)
-				failure = say(log, "AAAA answer in")
+				check say(log, "AAAA answer in")
 			case r := <-a:
 				done4, v4 = true, appendAll(v4, r)
 				if !done6 {
 					resolution.Reset(ResolutionDelay)
 				}
-				failure = say(log, "A answer in")
+				check say(log, "A answer in")
 			case <-resolution.C():
 				waited = true
 				if !done6 {
-					failure = say(log, "resolution delay passed without an AAAA answer")
+					check say(log, "resolution delay passed without an AAAA answer")
 				}
 			case <-next.C():
 				// The latest attempt is still running after AttemptDelay: the next one may start
 				// beside it, now or as soon as an address arrives.
 				mayStart = true
-				failure = say(log, "no answer from "+latest+" after "+itoa(AttemptDelay)+"ms")
+				check say(log, "no answer from "+latest+" after "+itoa(AttemptDelay)+"ms")
 			case r := <-attempts.Next():
 				inflight--
 				if r.Err != nil {
@@ -112,27 +109,19 @@ func Connect(task *sgo.Context, d *sgo.Dialer, host string, log Logger) (Result,
 						mayStart = true // the latest attempt failed: fall back at once
 						next.Stop()
 					}
-					failure = say(log, "failed "+r.Value.addr)
+					check say(log, "failed "+r.Value.addr)
 					continue race
 				}
-				if failure = say(log, "connected "+r.Value.addr); failure == nil {
-					// The winner leaves the race for the caller's scope; the race keeps the rest.
-					c := r.Value.conn
-					if failure = c.MoveTo(task); failure == nil {
-						res = Result{Addr: r.Value.addr, Conn: c}
-					}
-				}
+				check say(log, "connected "+r.Value.addr)
+				// The winner leaves the race for the caller's scope; the race keeps the rest.
+				c := r.Value.conn
+				check c.MoveTo(task)
+				res = Result{Addr: r.Value.addr, Conn: c}
 				break race
 			}
 		}
-		n.Cancel() // the race is decided or abandoned: end every query, timer, and attempt
+		n.Cancel() // a winner was chosen: end every remaining query, timer, and attempt
 	} // the nursery joins its children, then releases every connection that lost
-	if failure != nil {
-		return Result{}, failure
-	}
-	if res.Addr == "" {
-		return res, sgo.NewError("happy eyeballs: no address of " + host + " accepted a connection")
-	}
 	return res, nil
 }
 

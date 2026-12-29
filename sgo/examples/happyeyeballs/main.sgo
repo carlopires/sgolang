@@ -30,10 +30,7 @@ func main(root *sgo.Context) error {
 			check s.Write("hello over the winning family\n")
 			return nil // the accepted connection is a resource of this task: released here
 		})
-		if err := client(root, d); err != nil {
-			n.Cancel() // the server may still wait in Accept: stop it before the nursery joins
-			return err
-		}
+		check client(root, d) // an error exit cancels n before joining, stopping a waiting Accept
 	}
 	return nil // root's body ends: the connection, the dialer, and the listener are released
 }

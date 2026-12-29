@@ -32,15 +32,17 @@ refused address, a failed query) are results the body handles, not errors of the
    race.
 3. An attempt's result carries a reference to its candidate; receiving it transfers nothing.
 4. The body moves exactly one connection out, the winner, with `c.MoveTo(task)`.
-5. Every exit from the race goes through one `n.Cancel()`: the remaining queries and attempts
-   stop; the nursery joins them, disarms its timers, and releases every candidate still in it.
+5. Every error exit from the race (`check` or a non-nil error `return`) cancels `n` automatically
+   before joining (SGO-CTL-004); the winning path cancels `n` explicitly before leaving the
+   nursery. Either way, the remaining queries and attempts stop, the nursery joins them, disarms
+   its timers, and releases every candidate still in it.
 
 So two attempts that both connect are safe: only the selected one leaves the race, and the other
 stays a resource of the race nursery, even if its result is never received. A child never waits to
 publish its result (the group queues results), so an unread result cannot hold up the join. A
-child waiting on a blackholed connection does wait until it is cancelled, which is why every exit
-of the body, including a failed log write, cancels before it leaves the nursery, and why `main`
-cancels its waiting server when the client fails.
+child waiting on a blackholed connection waits until it is cancelled, which is why error exits
+(`check` on a failed log write or move, `check client(root, d)` in `main`) cancel the nursery they
+cross before joining it.
 
 ### What S-Go guarantees here, and Go does not
 
