@@ -1,3 +1,3 @@
 module example.com/timer-in-loop
 
-sgo 0.26.0
+sgo 0.27.0

@@ -1,0 +1,8 @@
+{
+ "kind": "run",
+ "clauses": [
+  "SGO-STD-037"
+ ],
+ "exit": 0,
+ "stdout": "kind=object len=8 keys=a,b,dup,f,i,n,neg,s\ni=9223372036854775807 neg=-9223372036854775808 dup=2 s=hi\ud83d\ude00<>&\nenc={\"a\":\"\\u003ca\\u003e\\u0026\",\"z\":[null,false,42,0.25]}\nvalid=true compact={\"a\":\"\\u003ca\\u003e\\u0026\",\"z\":[null,false,42,0.25]}\nsyn=invalid character ']' looking for beginning of value @11\nnan=json: unsupported value: NaN num=json: invalid number literal \"01\"\n"
+}

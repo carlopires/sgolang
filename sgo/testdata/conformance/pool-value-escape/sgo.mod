@@ -1,3 +1,3 @@
 module example.com/pool-value-escape
 
-sgo 0.26.0
+sgo 0.27.0

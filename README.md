@@ -45,13 +45,14 @@ This program is the conformance case
 
 ## Status
 
-Spec **0.26.0** (the current version is in [`sgo/spec/VERSION`](sgo/spec/VERSION)). The toolchain
+Spec **0.27.0** (the current version is in [`sgo/spec/VERSION`](sgo/spec/VERSION)). The toolchain
 (`sgo build`, `run`, `check`, `test`, `fmt`, `mod`, `lab`, `version`) works on darwin/arm64,
-linux/amd64, and linux/arm64. Work packages W00–W31 are complete (W11, fixed stacks, was
-investigated and not adopted); W26–W31 added checked `uint32`/`uint64`, pure-S-Go cryptography and
+linux/amd64, and linux/arm64. Work packages W00–W32 are complete (W11, fixed stacks, was
+investigated and not adopted); W26–W32 added checked `uint32`/`uint64`, pure-S-Go cryptography and
 X.509 verification, a TLS 1.3 client with pinned Mozilla roots, seeded lab entropy, `std/bufio`,
 `std/net/http`, crash-safe confined file rename/sync (`Dir.Rename`, `Dir.Sync`, `File.Sync`),
-`Conn.PeerAddr`, `std/net/netip`, `std/time` UTC/RFC 3339, and `std/net/url`. The language is still evolving: each spec version is frozen, and changes are
+`Conn.PeerAddr`, `std/net/netip`, `std/time` UTC/RFC 3339, `std/net/url`, and reflection-free
+`std/encoding/json`. The language is still evolving: each spec version is frozen, and changes are
 recorded in [`sgo/spec/CHANGELOG.md`](sgo/spec/CHANGELOG.md).
 
 ## Getting started

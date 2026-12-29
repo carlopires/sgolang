@@ -1,5 +1,5 @@
 module example.com/auth-grant-duplicate
 
-sgo 0.26.0
+sgo 0.27.0
 grant clock
 grant clock

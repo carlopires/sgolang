@@ -1,0 +1,116 @@
+// Copyright 2026 The S-Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package json
+
+import (
+	"sgo"
+	"std/math"
+)
+
+func TestParseAndAccessors(t *sgo.T) error {
+	raw := `{"b":true,"n":null,"i":9223372036854775807,"neg":-9223372036854775808,"f":1.5,"s":"hi\uD83D\uDE00<>&","a":[1,"two",false]}`
+	v := check ParseString(raw)
+	if v.Kind() != Object || v.Len() != 7 {
+		return sgo.NewError("object kind/len")
+	}
+	iv, ok := v.Get("i")
+	if !ok {
+		return sgo.NewError("missing i")
+	}
+	n, ok := iv.Int()
+	if !ok || n != 9223372036854775807 {
+		return sgo.NewError("maxint precision lost")
+	}
+	negv, ok := v.Get("neg")
+	if !ok {
+		return sgo.NewError("missing neg")
+	}
+	neg, ok := negv.Int()
+	if !ok || neg != -9223372036854775807-1 {
+		return sgo.NewError("minint precision lost")
+	}
+	fv, _ := v.Get("f")
+	if _, isInt := fv.Int(); isInt {
+		return sgo.NewError("float treated as int")
+	}
+	f, ok := fv.Float()
+	if !ok || f != 1.5 {
+		return sgo.NewError("float")
+	}
+	sv, _ := v.Get("s")
+	s, ok := sv.Str()
+	if !ok || s != "hi\U0001F600<>&" {
+		return sgo.NewError("surrogate pair decode")
+	}
+	av, _ := v.Get("a")
+	elem, ok := av.Index(1)
+	if !ok {
+		return sgo.NewError("array index")
+	}
+	es, ok := elem.Str()
+	if !ok || es != "two" {
+		return sgo.NewError("array elem")
+	}
+	if _, found := av.Index(9); found {
+		return sgo.NewError("oob index")
+	}
+	out := check MarshalString(v)
+	reparsed := check ParseString(out)
+	out2 := check MarshalString(reparsed)
+	if out != out2 {
+		return sgo.NewError("roundtrip mismatch")
+	}
+	return nil
+}
+
+func TestEdgeCasesAndErrors(t *sgo.T) error {
+	if !NullValue().IsNull() || !(Value{}).IsNull() {
+		return sgo.NewError("zero value must be null")
+	}
+	if _, err := Marshal(FloatValue(math.NaN())); err == nil {
+		return sgo.NewError("NaN accepted")
+	}
+	if _, err := Marshal(FloatValue(math.Inf(1))); err == nil {
+		return sgo.NewError("+Inf accepted")
+	}
+	if _, err := Marshal(FloatValue(math.Inf(-1))); err == nil {
+		return sgo.NewError("-Inf accepted")
+	}
+	if _, err := NumberValue("01"); err == nil {
+		return sgo.NewError("leading zero number accepted")
+	}
+	if _, err := ParseString(`{"a":1,"a":2}`); err != nil {
+		return sgo.NewError("duplicate keys rejected")
+	}
+	v := check ParseString(`{"a":1,"a":2}`)
+	av, _ := v.Get("a")
+	if n, ok := av.Int(); !ok || n != 2 {
+		return sgo.NewError("duplicate key last wins")
+	}
+	// Deep nesting over maxNestingDepth (10000) must return SyntaxError.
+	deep := make([]byte, 0, 20002)
+	for i := 0; i < 10001; i++ {
+		deep = append(deep, '[')
+	}
+	for i := 0; i < 10001; i++ {
+		deep = append(deep, ']')
+	}
+	if Valid(deep) {
+		return sgo.NewError("max depth exceeded accepted")
+	}
+	if _, err := Parse(deep); err == nil {
+		return sgo.NewError("max depth parse succeeded")
+	}
+	// Compact, Indent, HTMLEscape.
+	c := check Compact([]byte(" { \"a\" : [ 1 , 2 ] } "))
+	if string(c) != `{"a":[1,2]}` {
+		return sgo.NewError("compact: " + string(c))
+	}
+	esc := HTMLEscape([]byte(`"<a>&"`))
+	if string(esc) != `"\u003ca\u003e\u0026"` {
+		return sgo.NewError("htmlescape: " + string(esc))
+	}
+	return nil
+}

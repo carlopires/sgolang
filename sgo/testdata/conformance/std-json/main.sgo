@@ -1,0 +1,48 @@
+// Copyright 2026 The S-Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package main
+
+import (
+	"sgo"
+	"std/encoding/json"
+	"std/fmt"
+	"std/math"
+	"std/strings"
+)
+
+func main(root *sgo.Context) error {
+	raw := `{"b":true,"n":null,"i":9223372036854775807,"neg":-9223372036854775808,"f":1.5,"s":"hi\uD83D\uDE00<>&","a":[1,"two",false],"dup":1,"dup":2}`
+	v := check json.ParseString(raw)
+	iv, _ := v.Get("i")
+	n, _ := iv.Int()
+	negv, _ := v.Get("neg")
+	neg, _ := negv.Int()
+	sv, _ := v.Get("s")
+	s, _ := sv.Str()
+	dv, _ := v.Get("dup")
+	dup, _ := dv.Int()
+	check fmt.Fprintf(root.Stdout(), "kind=%s len=%d keys=%s\n", []any{v.Kind().String(), v.Len(), strings.Join(v.Keys(), ",")})
+	check fmt.Fprintf(root.Stdout(), "i=%d neg=%d dup=%d s=%s\n", []any{n, neg, dup, s})
+
+	built := json.ObjectValue(map[string]json.Value{
+		"z": json.ArrayValue([]json.Value{json.NullValue(), json.BoolValue(false), json.IntValue(42), json.FloatValue(0.25)}),
+		"a": json.StringValue("<a>&"),
+	})
+	enc := check json.MarshalString(built)
+	check fmt.Fprintf(root.Stdout(), "enc=%s\n", []any{enc})
+
+	ind := check json.MarshalIndent(built, "", "  ")
+	comp := check json.Compact(ind)
+	check fmt.Fprintf(root.Stdout(), "valid=%t compact=%s\n", []any{json.Valid(ind), string(comp)})
+
+	_, synErr := json.ParseString(`{"a": [1, ]}`)
+	if se, ok := synErr.(json.SyntaxError); ok {
+		check fmt.Fprintf(root.Stdout(), "syn=%s @%d\n", []any{se.Error(), se.Offset})
+	}
+	_, nanErr := json.Marshal(json.FloatValue(math.NaN()))
+	_, numErr := json.NumberValue("01")
+	check fmt.Fprintf(root.Stdout(), "nan=%s num=%s\n", []any{nanErr.Error(), numErr.Error()})
+	return nil
+}

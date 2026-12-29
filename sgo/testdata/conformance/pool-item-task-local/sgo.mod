@@ -1,3 +1,3 @@
 module example.com/pool-item-task-local
 
-sgo 0.26.0
+sgo 0.27.0

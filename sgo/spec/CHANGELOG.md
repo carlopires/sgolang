@@ -2,6 +2,16 @@
 
 Amendments of frozen clauses and version changes of the specification (status rules in `README.md`). Each entry names the clauses whose version changed and why.
 
+## 0.27.0 — 2026-12-29
+
+Reflection-free JSON in the standard library (W32; D207). Every program valid under 0.26.0 keeps its meaning: the release adds a standard package.
+
+New clauses:
+
+- SGO-STD-037 — `std/encoding/json`: reflection-free RFC 8259 JSON parsing, canonical marshaling, validation, and formatting (`Kind`, `Value`, `SyntaxError`, `Parse`, `ParseString`, `Marshal`, `MarshalString`, `MarshalIndent`, `Valid`, `Compact`, `Indent`, `HTMLEscape`, `QuoteString`), preserving exact 64-bit integers and matching Go 1.27's `encoding/json` syntax scanner, float formatting, HTML-safe string escaping, and sorted object keys.
+
+Checked against Go's `encoding/json` on 748 cases per seed (`sgo/scripts/test-std-json.py`).
+
 ## 0.26.0 — 2026-12-29
 
 Server and network I/O foundations plus standard IP, UTC RFC 3339, and URL packages (W31; D204–D206). Every program valid under 0.25.0 keeps its meaning: the release adds methods and standard packages.

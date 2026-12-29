@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "plan_version": "2.0",
-  "spec_version": "0.26.0",
+  "spec_version": "0.27.0",
   "status": "admitted_0.7.0",
   "warning": "Spec 0.7.0 admits every row marked 'admitted': its clauses are frozen, the toolchain implements and enforces them, and its acceptance cases have executed evidence (constitution §6, D83). Rows marked 'denied' stay rejected. Admission does not widen any row beyond its clauses; everything the clauses do not name is rejected.",
   "default_decision": "reject",
@@ -1835,9 +1835,10 @@
         "SGO-STD-033",
         "SGO-STD-034",
         "SGO-STD-035",
-        "SGO-STD-036"
+        "SGO-STD-036",
+        "SGO-STD-037"
       ],
-      "normative_text_digest": "07f6130b89565b3eecf7edfb4b79057f5a1db0aeda40b28389cce0dd1d678966",
+      "normative_text_digest": "d634ba51413698adbdb594e41331e9b36b45426a06a48cae7de80aaadbb33df2",
       "admitted_in": [
         "0.13.0"
       ],
@@ -1882,7 +1883,8 @@
         "SGO-STD-033": "eba048af690d0703a19e4fbcf262c52fc41f950c9d32c389e77d73d1916984d3",
         "SGO-STD-034": "5b4fe99e21c261488ae6177d408cea0da121de7225e41321bc1a221295bc9559",
         "SGO-STD-035": "1d03659a30628a83656ae22389ac095a8ef132ac76085fd625913c17902295ca",
-        "SGO-STD-036": "a5a80b867aaf0904aaa4c3f4e8b5f1d38dc86292bc5f30744a05cb8f5ab36e52"
+        "SGO-STD-036": "a5a80b867aaf0904aaa4c3f4e8b5f1d38dc86292bc5f30744a05cb8f5ab36e52",
+        "SGO-STD-037": "00d80900a2b53c3b77e2e08456109bb5931f6afd9b9208888d9bc3e9f50de06b"
       },
       "clause_status": {
         "SGO-STD-001": "frozen",
@@ -1920,7 +1922,8 @@
         "SGO-STD-033": "frozen",
         "SGO-STD-034": "frozen",
         "SGO-STD-035": "frozen",
-        "SGO-STD-036": "frozen"
+        "SGO-STD-036": "frozen",
+        "SGO-STD-037": "frozen"
       },
       "clause_versions": {
         "SGO-STD-001": 2,
@@ -1958,10 +1961,11 @@
         "SGO-STD-033": 1,
         "SGO-STD-034": 1,
         "SGO-STD-035": 1,
-        "SGO-STD-036": 1
+        "SGO-STD-036": 1,
+        "SGO-STD-037": 1
       }
     }
   ],
   "subset0_definition": "SGO_DECISIONS.md (D01-D21 approved 2026-10-30) and SGO_SPEC_SUBSET0.md. 'partial' means only the constructs listed in SGO_SPEC_SUBSET0.md are candidates for admission; everything else in the family is denied. The subset0 field records the 0.1.0 scope; admission is the row status (0.7.0).",
-  "rows_digest": "432f8e0a65621f0ba1e3c65b04926be60823c2fc081957a4f6173df4e422d970"
+  "rows_digest": "fd8fef452d32c7f9372848379c1927370af61ed9c4e029514058f508f0879002"
 }

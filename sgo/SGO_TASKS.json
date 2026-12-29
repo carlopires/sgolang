@@ -1202,6 +1202,28 @@
       "blockers": [],
       "commit": "w31",
       "completion_note": "Frozen at spec 0.26.0 (D204-D206): Conn.PeerAddr (SGO-NET-002 v5), Dir.Rename and Dir.Sync (SGO-FILE-002 v6), File.Sync (SGO-FILE-003 v4), std/net/netip (SGO-STD-035; std/net/http refactored onto it), std/time UTC and RFC 3339 (SGO-STD-010 v2), std/net/url (SGO-STD-036), and compiler fix for dense-switch lookup-table conversion checks (ConvExpr.SGoChecked). Verified locally on darwin/arm64 (823/823 conformance, 36 std packages / 83 tests, 8,349 netip / 441 url / 12,091 std-diff / 97 http differential checks with 0 diffs, runtime lane + -race, examples, lab, all spec/TCB/API/guarantee/license gates, and 3-target cross-compile); Linux CI runs on merge to main."
+    },
+    {
+      "id": "W32",
+      "title": "Reflection-free JSON in the standard library (std/encoding/json)",
+      "depends_on": [
+        "W31"
+      ],
+      "risk": "low",
+      "status": "passed",
+      "plan_section": "sgo/docs/w32-plan.md (D207)",
+      "deliverables": [
+        "std/encoding/json (SGO-STD-037, D207): Kind, Value, SyntaxError, Parse, ParseString, Marshal, MarshalString, MarshalIndent, Valid, Compact, Indent, HTMLEscape, QuoteString",
+        "test-std-json.py: differential tests against Go encoding/json",
+        "a spec minor version (0.27.0)"
+      ],
+      "acceptance_case_ids": [],
+      "evidence": [
+        "sgo/evidence/w32/README.md"
+      ],
+      "blockers": [],
+      "commit": "w32",
+      "completion_note": "Frozen at spec 0.27.0 (D207): reflection-free std/encoding/json (SGO-STD-037) providing Kind, Value (exact 64-bit integer preservation, task-local array/object containers), shareable value-receiver SyntaxError{Msg, Offset}, iterative Parse/ParseString with UTF-16 surrogate pair decoding and invalid UTF-8 coercion, canonical sorted-key HTML-safe Marshal/MarshalString/MarshalIndent/QuoteString, and RFC 8259 Valid/Compact/Indent/HTMLEscape with max nesting depth 10,000. Verified via EC2 linux/amd64 spot full gate (824/824 conformance, 37 std packages / 85 tests, 748 differential checks per seed against Go encoding/json with 0 diffs, all spec/TCB/API/guarantee/license/lowering/runtime/cross-compile gates)."
     }
   ],
   "language_policy": "One specification-defined S-Go language; no Go compatibility path. Bare go rejected; explicit nursery capabilities; missing contracts rejected transitively. Host/reference tools are external build dependencies.",

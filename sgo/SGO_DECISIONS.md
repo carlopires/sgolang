@@ -1564,3 +1564,28 @@ rules, zero capabilities, zero package state, idiomatic `check` error propagatio
   `UserPassword`, and Go's methods (`String`, `RequestURI`, `Hostname`, `Port`, `EscapedPath`,
   `EscapedFragment`, `Query`, `ResolveReference`, `Values.Get/Set/Add/Del/Has/Encode`). Checked
   differentially against Go's `net/url`.
+
+## D207 — `std/encoding/json`: reflection-free JSON value DOM, scanner, and formatter · APPROVED 2026-12-29 (user)
+
+Context: S-Go permanently denies reflection (`SGO-REFLECT-001`), so Go's reflection-based struct
+marshaling cannot exist in `std/encoding/json`. Applications (web servers, ACME clients, REST APIs,
+structured logging, configuration tools) still need RFC 8259 JSON parsing, canonical serialization,
+validation, compaction, indentation, and HTML-safe escaping.
+
+**Decision.** W32 adds `std/encoding/json` (`SGO-STD-037`) as pure S-Go source (zero capabilities,
+zero package state, zero reflection, idiomatic `check` error propagation):
+- Explicit value representation: `Kind` (`Null`, `Bool`, `Number`, `String`, `Array`, `Object`) and
+  `Value` (unexported fields; zero `Value{}` is JSON `null`), with constructors (`NullValue`,
+  `BoolValue`, `IntValue`, `FloatValue`, `NumberValue`, `StringValue`, `ArrayValue`, `ObjectValue`)
+  and safe accessors (`Kind`, `IsNull`, `Bool`, `Int`, `Float`, `Number`, `Str`, `Array`, `Object`,
+  `Len`, `Index`, `Get`, `Keys`). Numbers retain exact canonical decimal text so 64-bit `int`
+  values never lose precision through `float64`.
+- Operations: `Parse`, `ParseString`, `Marshal`, `MarshalString`, `MarshalIndent`, `Valid`,
+  `Compact`, `Indent`, `HTMLEscape`, and `QuoteString`.
+- Semantics match Go's `encoding/json` on RFC 8259 syntax, max nesting depth (10,000), UTF-16
+  surrogate pair decoding, invalid UTF-8 coercion to U+FFFD, string HTML escaping (`<`, `>`, `&`,
+  `U+2028`, `U+2029`), ES6/Go float64 formatting, and lexicographically sorted object keys in
+  `Marshal`/`MarshalIndent`. `SyntaxError` is a shareable value struct (`Msg string`, `Offset int`)
+  with value receiver `Error() string` (SGO-COMP-004).
+- Checked differentially against Go's `encoding/json` (`sgo/scripts/test-std-json.py`), and frozen as
+  spec `0.27.0`.

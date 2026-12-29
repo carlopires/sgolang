@@ -513,6 +513,7 @@ run_step "test-std"         sgo/scripts/test-std.py
 run_step "test-std-diff"    sgo/scripts/test-std-diff.py --seed 1
 run_step "test-std-netip"   sgo/scripts/test-std-netip.py --seed 1
 run_step "test-std-url"     sgo/scripts/test-std-url.py --seed 1
+run_step "test-std-json"    sgo/scripts/test-std-json.py --seed 1
 run_step "test-std-http"    sgo/scripts/test-std-http.py
 run_step "test-http-live"   sgo/scripts/test-http-live.py
 run_step "test-examples"    sgo/scripts/test-examples.py --sgo "\$SGO"
@@ -573,7 +574,7 @@ on_signal() {
 }
 
 cmd_gate() {
-  local fast=0 image=0 a sha out tries t ok=0 lost n said script log_file
+  local fast=0 image=0 a sha out tries t ok=0 lost n said script log_file st
   keep=0
   for a in "$@"; do
     case $a in
@@ -618,7 +619,17 @@ cmd_gate() {
           fi
         else
           n=$((n + 1))
-          [ "$n" -lt 40 ] || break
+          if [ -f "$STATE/id" ]; then
+            st=$(aws_ ec2 describe-instances --instance-ids "$(cat "$STATE/id")" \
+              --query 'Reservations[0].Instances[0].State.Name' 2>/dev/null || true)
+            case $st in
+              shutting-down | terminated | stopping | stopped)
+                echo "ec2.sh: instance $(cat "$STATE/id") is $st" >&2
+                break
+                ;;
+            esac
+          fi
+          [ "$n" -lt 12 ] || break
         fi
       done
       [ "$ok" = 1 ] && break

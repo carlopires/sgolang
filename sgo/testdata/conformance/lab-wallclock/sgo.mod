@@ -1,4 +1,4 @@
 module example.com/lab-wallclock
 
-sgo 0.26.0
+sgo 0.27.0
 grant wallclock

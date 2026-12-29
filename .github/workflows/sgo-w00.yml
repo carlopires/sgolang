@@ -135,6 +135,8 @@ jobs:
         run: sgo/scripts/test-std-netip.py --seed 1 && sgo/scripts/test-std-netip.py --seed 2
       - name: std/net/url against Go net/url (SGO-STD-036)
         run: sgo/scripts/test-std-url.py --seed 1 && sgo/scripts/test-std-url.py --seed 2
+      - name: std/encoding/json against Go encoding/json (SGO-STD-037)
+        run: sgo/scripts/test-std-json.py --seed 1 && sgo/scripts/test-std-json.py --seed 2
       - name: std/net/http messages against Go net/http (SGO-STD-034)
         run: sgo/scripts/test-std-http.py
       - name: std/net/http client and server against Go net/http, HTTP and HTTPS (SGO-STD-034)
