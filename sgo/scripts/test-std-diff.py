@@ -239,6 +239,62 @@ def snippets(rng, strs):
     for t in ["0", "", "5", ".", ".s", "1.s", ".5s", "9223372036854775807ns", "9223372036854775808ns",
               "2562047h47m16.854775807s", "2562047h47m16.854775808s", "-0", "+0", "1h-1m"]:
         both(f"d, err := time.ParseDuration({lit(t.encode())}); ln(Q(d.String()) + E(err))")
+    # std/time UTC / RFC 3339 (SGO-STD-010 v2, D206): FormatRFC3339, FormatRFC3339Millis,
+    # ParseRFC3339, ParseRFC3339Millis, UnixDate, DateUnix.
+    epochs = [
+        0, 1, -1, 86399, 86400, -86400, -86401,
+        -62135596800, -62135596801, -62167219200, -62167219201,  # 0001-01-01, 0000-01-01, -0001-12-31
+        -2208988800, -2203977600,  # 1900-01-01, 1900-02-28
+        951782400, 951868800,      # 2000-02-29, 2000-03-01
+        4107542400,                # 2100-03-01
+        253402300799, 253402300800,  # 9999-12-31T23:59:59Z, 10000-01-01T00:00:00Z
+    ] + [rng.randint(-62167219200, 253402300799) for _ in range(120)]
+    for ep in epochs:
+        T.append((
+            f"t := time.Unix({ep}, 0).UTC(); ln(Q(t.Format(time.RFC3339)) + I(t.Year()) + I(int(t.Month())) + I(t.Day()) + I(t.Hour()) + I(t.Minute()) + I(t.Second()) + I(int(t.Weekday())))",
+            f"y, mo, d, h, mi, s, wd := time.UnixDate({ep}); ln(Q(time.FormatRFC3339({ep})) + I(y) + I(mo) + I(d) + I(h) + I(mi) + I(s) + I(wd))",
+        ))
+        ms = ep * 1000 + rng.choice([-1, 0, 1, 42, 500, 999])
+        T.append((
+            f"ln(Q(time.UnixMilli({ms}).UTC().Format(\"2006-01-02T15:04:05.000Z07:00\")))",
+            f"ln(Q(time.FormatRFC3339Millis({ms})))",
+        ))
+    for _ in range(80):
+        y = rng.choice([-5, 0, 1, 1900, 1969, 1970, 2000, 2024, 2100, 9999, rng.randint(1900, 2200)])
+        mo = rng.choice([-1, 0, 1, 2, 12, 13, 25, rng.randint(1, 12)])
+        d = rng.choice([-2, 0, 1, 28, 29, 30, 31, 32, rng.randint(1, 31)])
+        h = rng.choice([-1, 0, 12, 23, 24, 25])
+        mi = rng.choice([-1, 0, 30, 59, 60])
+        s = rng.choice([-1, 0, 30, 59, 60])
+        T.append((
+            f"ln(I(int(time.Date({y}, time.Month({mo}), {d}, {h}, {mi}, {s}, 0, time.UTC).Unix())))",
+            f"ln(I(time.DateUnix({y}, {mo}, {d}, {h}, {mi}, {s})))",
+        ))
+    rfc_valid = [
+        "1970-01-01T00:00:00Z", "1969-12-31T23:59:59Z", "1969-12-31T23:59:59.5Z",
+        "1969-12-31T23:59:59.05Z", "1969-12-31T23:59:59.999999Z",
+        "0000-01-01T00:00:00Z", "9999-12-31T23:59:59Z", "9999-12-31T23:59:59.999Z",
+        "2000-02-29T12:34:56Z", "2024-02-29T23:59:59.123456789+05:30",
+        "2026-12-29T16:07:15-03:00", "2026-01-01T00:00:00+00:00",
+        "2026-01-01T00:00:00-00:00", "2026-06-15T08:09:10.001+23:59",
+        "2026-06-15T08:09:10.7-23:59", "2026-06-15T08:09:10.123456789012Z",
+    ]
+    rfc_invalid = [
+        "", "2026-01-01", "2026-01-01T00:00:00", "2026-01-01 00:00:00Z",
+        "2026-01-01t00:00:00Z", "2026-01-01T00:00:00z",
+        "1900-02-29T00:00:00Z", "2026-02-29T00:00:00Z", "2100-02-29T00:00:00Z",
+        "2026-00-01T00:00:00Z", "2026-13-01T00:00:00Z", "2026-04-31T00:00:00Z",
+        "2026-01-00T00:00:00Z", "2026-01-01T24:00:00Z", "2026-01-01T00:60:00Z",
+        "2026-01-01T00:00:60Z", "2026-01-01T00:00:00.Z",
+        "2026-01-01T00:00:00+05", "2026-01-01T00:00:00Zextra",
+        "-0001-01-01T00:00:00Z", "10000-01-01T00:00:00Z",
+    ]
+    for s in rfc_valid + rfc_invalid:
+        q = lit(s.encode())
+        T.append((
+            f"t, err := time.Parse(time.RFC3339Nano, {q}); if err != nil {{ ln(\"err\") }} else {{ ln(I(int(t.Unix())) + I(int(t.UnixMilli()))) }}",
+            f"s1, err1 := time.ParseRFC3339({q}); s2, err2 := time.ParseRFC3339Millis({q}); if err1 != nil || err2 != nil {{ if (err1 == nil) != (err2 == nil) {{ ln(\"mismatch\") }} else {{ ln(\"err\") }} }} else {{ ln(I(s1) + I(s2)) }}",
+        ))
     return T
 
 

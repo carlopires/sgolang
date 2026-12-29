@@ -1,0 +1,9 @@
+{
+ "kind": "run",
+ "clauses": [
+  "SGO-NET-002"
+ ],
+ "exit": 0,
+ "stdout": "tcp ok\nunix unsupported\n",
+ "note": "D204: Conn.PeerAddr returns canonical IP:PORT on TCP and Unsupported on Unix sockets."
+}

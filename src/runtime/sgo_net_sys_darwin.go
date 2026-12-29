@@ -138,6 +138,19 @@ func sgoLocalPort(fd int32) (uint16, int32) {
 	return uint16(b[2])<<8 | uint16(b[3]), r
 }
 
+// sgoPeerAddr returns the peer IP:PORT of TCP socket fd.
+func sgoPeerAddr(fd int32) (sgoNetGrant, uint16, int32) {
+	var b [28]byte
+	n := uint32(len(b))
+	r := sgoLibc(abi.FuncPCABI0(sgo_getpeername_trampoline), uintptr(fd), uintptr(unsafe.Pointer(&b)), uintptr(unsafe.Pointer(&n)))
+	KeepAlive(&b)
+	KeepAlive(&n)
+	if r < 0 {
+		return sgoNetGrant{}, 0, r
+	}
+	return sgoDecodePeerSockaddr(b[1], &b, n)
+}
+
 func sgo_socket_trampoline()
 func sgo_connect_trampoline()
 func sgo_bind_trampoline()
@@ -146,6 +159,7 @@ func sgo_accept_trampoline()
 func sgo_setsockopt_trampoline()
 func sgo_getsockopt_trampoline()
 func sgo_getsockname_trampoline()
+func sgo_getpeername_trampoline()
 func sgo_getpeereid_trampoline()
 
 // sgoPeerUID is the user ID of the process at the other end of Unix socket fd (getpeereid).
@@ -171,6 +185,7 @@ func sgoStatMode(b *sgoStatBuf) uint32 { return uint32(*(*uint16)(unsafe.Pointer
 //go:cgo_import_dynamic libc_setsockopt setsockopt "/usr/lib/libSystem.B.dylib"
 //go:cgo_import_dynamic libc_getsockopt getsockopt "/usr/lib/libSystem.B.dylib"
 //go:cgo_import_dynamic libc_getsockname getsockname "/usr/lib/libSystem.B.dylib"
+//go:cgo_import_dynamic libc_getpeername getpeername "/usr/lib/libSystem.B.dylib"
 //go:cgo_import_dynamic libc_getpeereid getpeereid "/usr/lib/libSystem.B.dylib"
 
 // sgoReadDirNames returns the names in directory fd (closing fd), without "." and "..", or a

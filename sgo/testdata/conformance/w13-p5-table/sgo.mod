@@ -1,3 +1,3 @@
 module example.com/w13-p5-table
 
-sgo 0.25.0
+sgo 0.26.0

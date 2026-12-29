@@ -383,3 +383,58 @@ func TestSGoReadLineClose(t *testing.T) {
 		}
 	})
 }
+
+// TestSGoDirRenameAndSync: Dir.Rename, Dir.Sync, File.Sync, and Rename race detection (D205).
+func TestSGoDirRenameAndSync(t *testing.T) {
+	root(t, func() {
+		dir := t.TempDir()
+		d := runtime.SGoDirOpen(dir, false)
+		f, k := runtime.SGoDirFile(d, "tmp", true)
+		if k != "" {
+			t.Fatalf("create: %s", k)
+		}
+		if _, k := runtime.SGoFileWrite(f, "durable"); k != "" {
+			t.Fatalf("write: %s", k)
+		}
+		if k := runtime.SGoFileSync(f); k != "" {
+			t.Fatalf("file sync: %s", k)
+		}
+		if k := runtime.SGoHandleClose(f); k != "" {
+			t.Fatalf("close: %s", k)
+		}
+		if k, _ := runtime.SGoDirRenameHook(dir, "tmp", "final", nil); k != "" {
+			t.Fatalf("rename: %s", k)
+		}
+		if k := runtime.SGoDirSync(dir, ""); k != "" {
+			t.Fatalf("dir sync: %s", k)
+		}
+		if data, err := os.ReadFile(filepath.Join(dir, "final")); err != nil || string(data) != "durable" {
+			t.Fatalf("after rename: %q %v", data, err)
+		}
+		runtime.SGoHandleClose(d)
+
+		// Race: parent moved outside grant before renameat -> PathRaced with NoEffect false.
+		base := t.TempDir()
+		grant, outside := filepath.Join(base, "grant"), filepath.Join(base, "outside")
+		for _, p := range []string{filepath.Join(grant, "a", "b"), outside} {
+			if err := os.MkdirAll(p, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.WriteFile(filepath.Join(grant, "a", "b", "src"), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		moved := false
+		kind, noEffect := runtime.SGoDirRenameHook(grant, "a/b/src", "a/b/dst", func(site string) {
+			if site == "effect" && !moved {
+				moved = true
+				if err := os.Rename(filepath.Join(grant, "a"), filepath.Join(outside, "a")); err != nil {
+					t.Error(err)
+				}
+			}
+		})
+		if kind != "PathRaced" || noEffect {
+			t.Errorf("rename with parent moved out: kind %q, NoEffect %v; want PathRaced, false", kind, noEffect)
+		}
+	})
+}

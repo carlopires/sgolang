@@ -1,0 +1,75 @@
+// Copyright 2026 The S-Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package url
+
+import "sgo"
+
+func TestParseAndResolve(t *sgo.T) error {
+	u := check Parse("https://alice:s%3Aecret@[2001:db8::1]:8443/a/b%2Fc?k=1&k=2&z=hello+world#sec")
+	if !u.IsAbs() || u.Scheme != "https" || u.Hostname() != "2001:db8::1" || u.Port() != "8443" {
+		return sgo.NewError("host/port")
+	}
+	if u.User.Username() != "alice" {
+		return sgo.NewError("username")
+	}
+	pw, ok := u.User.Password()
+	if !ok || pw != "s:ecret" {
+		return sgo.NewError("password")
+	}
+	if u.Path != "/a/b/c" || u.EscapedPath() != "/a/b%2Fc" {
+		return sgo.NewError("path")
+	}
+	q := u.Query()
+	if q.Get("k") != "1" || q.Get("z") != "hello world" || !q.Has("z") || q.Has("missing") {
+		return sgo.NewError("query")
+	}
+	if u.Redacted() != "https://alice:xxxxx@[2001:db8::1]:8443/a/b%2Fc?k=1&k=2&z=hello+world#sec" {
+		return sgo.NewError("redacted: " + u.Redacted())
+	}
+	rel := check u.Parse("../d?x=9")
+	if rel.String() != "https://alice:s%3Aecret@[2001:db8::1]:8443/d?x=9" {
+		return sgo.NewError("resolve: " + rel.String())
+	}
+	return nil
+}
+
+func TestValuesAndEscaping(t *sgo.T) error {
+	v := Values{}
+	v.Add("b", "2")
+	v.Add("a", "hello world")
+	v.Add("a", "x+y/z")
+	if v.Encode() != "a=hello+world&a=x%2By%2Fz&b=2" {
+		return sgo.NewError("encode: " + v.Encode())
+	}
+	v.Set("a", "one")
+	v.Del("b")
+	if v.Encode() != "a=one" {
+		return sgo.NewError("set/del: " + v.Encode())
+	}
+	pe := PathEscape("a/b?c d+e")
+	if pe != "a%2Fb%3Fc%20d+e" {
+		return sgo.NewError("PathEscape: " + pe)
+	}
+	pu := check PathUnescape(pe)
+	if pu != "a/b?c d+e" {
+		return sgo.NewError("PathUnescape: " + pu)
+	}
+	vc := v.Clone()
+	vc.Set("a", "changed")
+	if v.Get("a") != "one" || vc.Get("a") != "changed" {
+		return sgo.NewError("Values.Clone aliasing")
+	}
+	// Go 1.27 OmitHost + "//" path escaping prevents re-parsing path as authority.
+	om := &URL{Scheme: "http", OmitHost: true, Path: "//host/p"}
+	if om.String() != "http:%2F/host/p" {
+		return sgo.NewError("OmitHost // escape: " + om.String())
+	}
+	omc := om.Clone()
+	omc.Path = "/other"
+	if om.Path != "//host/p" {
+		return sgo.NewError("URL.Clone aliasing")
+	}
+	return nil
+}

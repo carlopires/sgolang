@@ -2834,6 +2834,7 @@ func (r *reader) expr() (res ir.Node) {
 
 	case exprConvert:
 		implicit := r.Bool()
+		sgoChecked := r.Bool()
 		typ := r.typ()
 		pos := r.pos()
 		typeWord, srcRType := r.convRTTI(pos)
@@ -2862,6 +2863,7 @@ func (r *reader) expr() (res ir.Node) {
 
 		ce := ir.NewConvExpr(pos, ir.OCONV, typ, x)
 		ce.TypeWord, ce.SrcRType = typeWord, srcRType
+		ce.SGoChecked = sgoChecked
 		if implicit {
 			ce.SetImplicit(true)
 		}

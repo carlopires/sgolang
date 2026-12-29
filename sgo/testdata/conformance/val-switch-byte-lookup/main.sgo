@@ -1,0 +1,27 @@
+// Copyright 2026 The S-Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package main
+
+import (
+	"sgo"
+	"std/fmt"
+)
+
+// Dense constant-returning switch on byte triggers the compiler's lookup-table lowering
+// (uint(int(c) - minVal)), which must not fire S-Go's checked conversion guard when c < minVal.
+func isSpecial(c byte) bool {
+	switch c {
+	case '!', '(', ')', '*':
+		return false
+	}
+	return true
+}
+
+func main(root *sgo.Context) error {
+	check fmt.Fprintf(root.Stdout(), "%t %t %t %t %t %t\n", []any{
+		isSpecial(0), isSpecial(' '), isSpecial('!'), isSpecial(')'), isSpecial('~'), isSpecial(255),
+	})
+	return nil
+}

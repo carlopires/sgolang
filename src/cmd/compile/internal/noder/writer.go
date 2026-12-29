@@ -2635,6 +2635,7 @@ func (w *writer) convertExpr(dst types2.Type, expr syntax.Expr, implicit bool) {
 
 	w.Code(exprConvert)
 	w.Bool(implicit)
+	w.Bool(sgoMode)
 	w.typ(dst)
 	w.pos(expr)
 	w.convRTTI(src, dst)

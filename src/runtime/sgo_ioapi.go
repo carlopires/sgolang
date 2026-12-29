@@ -76,6 +76,16 @@ func sgo_dirRemove(g int, path string) error {
 	return sgoIOResult(sgoDirRemove(g, path), "Dir.Remove")
 }
 
+//go:linkname sgo_dirRename sgo.runtime_dirRename
+func sgo_dirRename(g int, oldpath, newpath string) error {
+	return sgoIOResult(sgoDirRename(g, oldpath, newpath), "Dir.Rename")
+}
+
+//go:linkname sgo_dirSync sgo.runtime_dirSync
+func sgo_dirSync(g int, path string) error {
+	return sgoIOResult(sgoDirSync(g, path), "Dir.Sync")
+}
+
 //go:linkname sgo_dirOpen sgo.runtime_dirOpen
 func sgo_dirOpen(task, nurs unsafe.Pointer, g int, path string, write bool) (unsafe.Pointer, error) {
 	op := "Dir.Open"
@@ -161,6 +171,11 @@ func sgo_fileSize(h unsafe.Pointer) (int, error) {
 	return n, sgoIOResult(e, "File.Size")
 }
 
+//go:linkname sgo_fileSync sgo.runtime_fileSync
+func sgo_fileSync(h unsafe.Pointer) error {
+	return sgoIOResult(sgoFileSync((*sgoHandle)(h)), "File.Sync")
+}
+
 //go:linkname sgo_close sgo.runtime_close
 func sgo_close(h unsafe.Pointer, op string) error {
 	return sgoIOResult(sgoHandleClose((*sgoHandle)(h)), op)
@@ -241,4 +256,10 @@ func sgo_dirList(g int, path string) ([]string, error) {
 func sgo_peerUID(h unsafe.Pointer) (int, error) {
 	uid, e := sgoNetPeerUID((*sgoHandle)(h))
 	return uid, sgoIOResult(e, "Conn.PeerUID")
+}
+
+//go:linkname sgo_peerAddr sgo.runtime_peerAddr
+func sgo_peerAddr(h unsafe.Pointer) (string, error) {
+	addr, e := sgoNetPeerAddr((*sgoHandle)(h))
+	return addr, sgoIOResult(e, "Conn.PeerAddr")
 }

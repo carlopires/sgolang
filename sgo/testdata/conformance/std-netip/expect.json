@@ -1,0 +1,8 @@
+{
+ "kind": "run",
+ "clauses": [
+  "SGO-STD-035"
+ ],
+ "exit": 0,
+ "stdout": "192.0.2.1 true false\n192.0.2.1 true\nfe80::1%eth0 eth0 true\nmap=3\n[2001:db8::1]:443 443\n10.0.0.0/8 true true\ninvalid=ParseAddr(\"256.0.0.1\"): IPv4 field has value >255\n"
+}

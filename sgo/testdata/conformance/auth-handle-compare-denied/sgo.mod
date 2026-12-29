@@ -1,4 +1,4 @@
 module example.com/auth-handle-compare-denied
 
-sgo 0.25.0
+sgo 0.26.0
 grant clock

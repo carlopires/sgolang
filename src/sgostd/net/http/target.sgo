@@ -13,6 +13,7 @@ package http
 
 import (
 	"sgo"
+	"std/net/netip"
 	"std/strings"
 )
 
@@ -161,11 +162,11 @@ func parseHost(scheme, host string) (string, string) {
 			}
 			name = hn
 		}
-		is4, areason := parseAddr(name)
-		if areason != "" {
-			return "", "invalid host: " + areason
+		addr, aerr := netip.ParseAddr(name)
+		if aerr != nil {
+			return "", "invalid host: " + aerr.Error()
 		}
-		if is4 {
+		if addr.Is4() {
 			return "", "invalid IP-literal"
 		}
 		return "[" + name + "]" + port, ""

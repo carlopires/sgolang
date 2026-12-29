@@ -1,0 +1,10 @@
+{
+ "kind": "run",
+ "clauses": [
+  "SGO-FILE-002",
+  "SGO-FILE-003"
+ ],
+ "exit": 0,
+ "stdout": "v1=v1\nv2=v2\nsub=sub-a\nrefusals ok\n",
+ "note": "D205: atomic write-sync-rename-sync pattern, Sub confinement, and path/missing/cycle refusals."
+}

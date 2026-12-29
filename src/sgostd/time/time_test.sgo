@@ -7,8 +7,8 @@ package time
 import "sgo"
 
 func TestParseDuration(t *sgo.T) error {
-	d, err := ParseDuration("-1.5h")
-	if err != nil || d != -90*Minute || d.String() != "-1h30m0s" {
+	d := check ParseDuration("-1.5h")
+	if d != -90*Minute || d.String() != "-1h30m0s" {
 		return sgo.NewError("-1.5h")
 	}
 	if _, err2 := ParseDuration("5"); err2 == nil {
@@ -16,6 +16,43 @@ func TestParseDuration(t *sgo.T) error {
 	}
 	if Duration(1500).String() != "1.5µs" || Duration(0).String() != "0s" || (2*Second).Milliseconds() != 2000 {
 		return sgo.NewError("String")
+	}
+	return nil
+}
+
+func TestRFC3339AndUTC(t *sgo.T) error {
+	if FormatRFC3339(0) != "1970-01-01T00:00:00Z" {
+		return sgo.NewError("epoch")
+	}
+	if FormatRFC3339Millis(-1) != "1969-12-31T23:59:59.999Z" {
+		return sgo.NewError("neg ms")
+	}
+	sec := check ParseRFC3339("2000-02-29T12:34:56+02:30")
+	if FormatRFC3339(sec) != "2000-02-29T10:04:56Z" {
+		return sgo.NewError("leap + offset")
+	}
+	ms := check ParseRFC3339Millis("1969-12-31T23:59:59.5Z")
+	if ms != -500 || FormatRFC3339Millis(ms) != "1969-12-31T23:59:59.500Z" {
+		return sgo.NewError("neg frac")
+	}
+	y, mo, d, h, mi, s, wd := UnixDate(0)
+	if y != 1970 || mo != 1 || d != 1 || h != 0 || mi != 0 || s != 0 || wd != 4 {
+		return sgo.NewError("UnixDate epoch")
+	}
+	want := check ParseRFC3339("2026-12-29T16:07:15Z")
+	if DateUnix(2026, 12, 29, 16, 7, 15) != want {
+		return sgo.NewError("DateUnix mismatch")
+	}
+	for _, bad := range []string{
+		"", "1900-02-29T00:00:00Z", "2026-02-29T00:00:00Z",
+		"2026-01-01t00:00:00Z", "2026-01-01T00:00:00z",
+		"2026-01-01T24:00:00Z", "2026-01-01T00:00:60Z",
+		"2026-01-01T00:00:00.Z", "2026-01-01T00:00:00+24:00",
+		"2026-01-01T00:00:00+00:60", "2026-01-01T00:00:00Z ",
+	} {
+		if _, err := ParseRFC3339(bad); err == nil {
+			return sgo.NewError("accepted invalid: " + bad)
+		}
 	}
 	return nil
 }

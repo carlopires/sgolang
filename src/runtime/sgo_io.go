@@ -244,6 +244,28 @@ func sgoFileSize(h *sgoHandle) (int, *sgoIOErr) {
 	return int(sgoStatSize(&st)), nil
 }
 
+// sgoFileSync flushes file h to storage (D205).
+func sgoFileSync(h *sgoHandle) *sgoIOErr {
+	if e := sgoHandleBegin(h, "File.Sync"); e != nil {
+		return e
+	}
+	defer sgoHandleEnd(h)
+	if h.fake != nil {
+		sgoLabPoint()
+		return nil
+	}
+	for {
+		r := sgoFsync(h.fd)
+		if r == -sgoEINTR {
+			continue
+		}
+		if r < 0 {
+			return &sgoIOErr{"IOError", 0}
+		}
+		return nil
+	}
+}
+
 // sgoDirOpenFile opens path in directory h: for reading, or (write) created or truncated. Only
 // regular files are opened (W12 R4): the last component is opened with O_NONBLOCK, so a FIFO or
 // device cannot block the open, and anything that is not a regular file is closed again and

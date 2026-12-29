@@ -1,3 +1,3 @@
 module example.com/ready-child-fails-first
 
-sgo 0.25.0
+sgo 0.26.0

@@ -2,6 +2,24 @@
 
 Amendments of frozen clauses and version changes of the specification (status rules in `README.md`). Each entry names the clauses whose version changed and why.
 
+## 0.26.0 — 2026-12-29
+
+Server and network I/O foundations plus standard IP, UTC RFC 3339, and URL packages (W31; D204–D206). Every program valid under 0.25.0 keeps its meaning: the release adds methods and standard packages.
+
+Amended clauses:
+
+- SGO-NET-002 (v5) — `(*sgo.Conn).PeerAddr() (string, error)`: canonical remote `IP:PORT` on TCP connections (IPv4-mapped IPv6 unwrapped to IPv4; deterministic loopback client endpoints in the lab; `Unsupported` on Unix).
+- SGO-FILE-002 (v6) — `(*sgo.Dir).Rename(oldpath, newpath string) error` and `(*sgo.Dir).Sync() error`: confined atomic rename (`renameat` with parent re-verification against concurrent rename races, refused on read-only handles) and directory durability flush (`fsync`), with matching lab fake semantics.
+- SGO-FILE-003 (v4) — `(*sgo.File).Sync() error`: file durability flush (`fsync` in production; choice point in the lab).
+- SGO-STD-010 (v2) — `std/time`: adds pure UTC civil-calendar and strict RFC 3339 functions (`UnixDate`, `DateUnix`, `FormatRFC3339`, `FormatRFC3339Millis`, `ParseRFC3339`, `ParseRFC3339Millis`), with zero ambient clock.
+
+New clauses:
+
+- SGO-STD-035 — `std/net/netip`: immutable, comparable, shareable `Addr`, `AddrPort`, and `Prefix` value types (valid map keys) matching Go's `net/netip` (`Port() int`, `Bits() int`); `std/net/http` uses `std/net/netip` directly.
+- SGO-STD-036 — `std/net/url`: URL parsing, RFC 3986 reference resolution, RFC 6874 IPv6 zone validation, and query/path escaping matching Go's `net/url`.
+
+Compiler bug fix: marked user-written conversions (`ConvExpr.SGoChecked`) in unified IR so compiler-synthesized conversions from `walk` (such as Go 1.27's dense-switch lookup table `uint(int(c) - minVal)`) do not trigger S-Go's checked conversion guard (`fixture:val-switch-byte-lookup`).
+
 ## 0.25.0 — 2026-12-15
 
 HTTP/1.1 in the standard library (W30; D203). Every program valid under 0.24.0 keeps its meaning: the release adds packages.

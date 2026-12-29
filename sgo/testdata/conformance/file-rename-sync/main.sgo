@@ -1,0 +1,58 @@
+package main
+
+import (
+	"sgo"
+	"std/strings"
+)
+
+func main(root *sgo.Context) error {
+	out := root.Stdout()
+	d := root.Dir("data")
+	// Atomic write pattern: Create temp, Write, File.Sync, Close, Dir.Rename, Dir.Sync.
+	nursery (w) {
+		f := check d.Create(w, "state.tmp")
+		check f.Write("v1")
+		check f.Sync()
+	}
+	check d.Rename("state.tmp", "state.json")
+	check d.Sync()
+	got := check d.ReadFile("state.json")
+	check out.WriteString("v1=" + got + "\n")
+
+	// Atomic replace over existing file.
+	nursery (w) {
+		f := check d.Create(w, "state.tmp")
+		check f.Write("v2")
+		check f.Sync()
+	}
+	check d.Rename("state.tmp", "state.json")
+	check d.Sync()
+	got2 := check d.ReadFile("state.json")
+	check out.WriteString("v2=" + got2 + "\n")
+
+	// Confined Sub directory rename + sync.
+	check d.Mkdir("sub")
+	sub := check d.Sub("sub")
+	check sub.WriteFile("a.txt", "sub-a")
+	check sub.Rename("a.txt", "b.txt")
+	check sub.Sync()
+	gotSub := check sub.ReadFile("b.txt")
+	check out.WriteString("sub=" + gotSub + "\n")
+
+	// Traversal rejected.
+	if err := d.Rename("state.json", "../escape"); err == nil || !strings.HasPrefix(err.Error(), "PathRejected:") {
+		return sgo.NewError("expected PathRejected")
+	}
+	if err := d.Rename("missing", "x"); err == nil || !strings.HasPrefix(err.Error(), "NotFound:") {
+		return sgo.NewError("expected NotFound")
+	}
+	if err := d.Rename("sub", "sub/inside"); err == nil || !strings.HasPrefix(err.Error(), "PathRejected:") {
+		return sgo.NewError("expected PathRejected on cycle")
+	}
+	check out.WriteString("refusals ok\n")
+	// Clean up fixture directory for repeated runs.
+	check sub.Remove("b.txt")
+	check d.Remove("sub")
+	check d.Remove("state.json")
+	return nil
+}

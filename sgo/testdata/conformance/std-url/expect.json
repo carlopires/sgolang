@@ -1,0 +1,8 @@
+{
+ "kind": "run",
+ "clauses": [
+  "SGO-STD-036"
+ ],
+ "exit": 0,
+ "stdout": "https 2001:db8::1 8443 /a/b%2Fc hello world\nhttps://alice:xxxxx@[2001:db8::1]:8443/a/b%2Fc?k=hello+world#sec\nhttps://alice:s%3Aecret@[2001:db8::1]:8443/d?x=1\na=1+2&b=c%2Fd\nbad=parse \"http://[::1/\": missing ']' in host\n"
+}

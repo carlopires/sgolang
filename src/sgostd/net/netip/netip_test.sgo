@@ -1,0 +1,64 @@
+// Copyright 2026 The S-Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package netip
+
+import "sgo"
+
+func TestAddrAndMapKeys(t *sgo.T) error {
+	a := check ParseAddr("192.0.2.1")
+	if !a.IsValid() || !a.Is4() || a.Is6() || a.String() != "192.0.2.1" {
+		return sgo.NewError("parse v4")
+	}
+	b := check ParseAddr("::ffff:192.0.2.1")
+	if !b.Is6() || !b.Is4In6() || b.Unmap() != a {
+		return sgo.NewError("4-in-6 unmap")
+	}
+	z := check ParseAddr("fe80::1%eth0")
+	if z.Zone() != "eth0" || !z.IsLinkLocalUnicast() || z.String() != "fe80::1%eth0" {
+		return sgo.NewError("zone")
+	}
+	// Value types are comparable and valid map keys.
+	counts := map[Addr]int{}
+	counts[a] = 1
+	counts[b] = 2
+	counts[z] = 3
+	if counts[AddrFrom4([4]byte{192, 0, 2, 1})] != 1 || counts[b] != 2 || counts[z] != 3 {
+		return sgo.NewError("map[Addr]int")
+	}
+	ap := check ParseAddrPort("[2001:db8::1]:443")
+	if !ap.IsValid() || ap.Port() != 443 || ap.String() != "[2001:db8::1]:443" {
+		return sgo.NewError("addrport")
+	}
+	if AddrPortFrom(a, -1).IsValid() || AddrPortFrom(a, 65536).IsValid() {
+		return sgo.NewError("out of range port should be invalid")
+	}
+	p := check ParsePrefix("10.1.2.3/8")
+	if !p.IsValid() || p.Masked().String() != "10.0.0.0/8" || !p.Contains(AddrFrom4([4]byte{10, 255, 0, 1})) {
+		return sgo.NewError("prefix")
+	}
+	p2 := check ParsePrefix("10.2.0.0/16")
+	if !p.Overlaps(p2) {
+		return sgo.NewError("overlaps")
+	}
+	return nil
+}
+
+func TestNextPrevBoundaries(t *sgo.T) error {
+	max4 := AddrFrom4([4]byte{255, 255, 255, 255})
+	if max4.Next().IsValid() || IPv4Unspecified().Prev().IsValid() {
+		return sgo.NewError("v4 boundary")
+	}
+	if IPv4Unspecified().Next().String() != "0.0.0.1" {
+		return sgo.NewError("v4 next")
+	}
+	max6 := check ParseAddr("ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff")
+	if max6.Next().IsValid() || IPv6Unspecified().Prev().IsValid() {
+		return sgo.NewError("v6 boundary")
+	}
+	if IPv6Unspecified().Next() != IPv6Loopback() || IPv6Loopback().Prev() != IPv6Unspecified() {
+		return sgo.NewError("v6 next/prev")
+	}
+	return nil
+}

@@ -17,10 +17,13 @@ const (
 	sgoSYS_setsockopt  = 54
 	sgoSYS_getsockopt  = 55
 	sgoSYS_getsockname = 51
+	sgoSYS_getpeername = 52
 	sgoSYS_openat      = 257
 	sgoSYS_fstatat     = 262 // newfstatat
 	sgoSYS_mkdirat     = 258
 	sgoSYS_unlinkat    = 263
+	sgoSYS_renameat    = 264
+	sgoSYS_fsync       = 74
 	sgoSYS_ftruncate   = 77
 	sgoSYS_openat2     = 437
 

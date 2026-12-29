@@ -1,3 +1,3 @@
 module example.com/task-error-is-data
 
-sgo 0.25.0
+sgo 0.26.0

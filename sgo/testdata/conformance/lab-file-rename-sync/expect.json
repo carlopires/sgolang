@@ -1,0 +1,16 @@
+{
+ "kind": "lab",
+ "clauses": [
+  "SGO-FILE-002",
+  "SGO-FILE-003",
+  "SGO-LAB-002"
+ ],
+ "exit": 0,
+ "sweep": {
+  "seeds": "0..15",
+  "outcomes": [
+   "v1=v1\nv2=v2\nsub=sub-a\nrefusals ok\n"
+  ]
+ },
+ "note": "D205: Dir.Rename, Dir.Sync, and File.Sync in the lab fake filesystem under 16 schedules."
+}

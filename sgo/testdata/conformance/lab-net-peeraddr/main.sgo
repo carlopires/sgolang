@@ -1,0 +1,39 @@
+package main
+
+import (
+	"sgo"
+	"std/strings"
+)
+
+func main(root *sgo.Context) error {
+	out := root.Stdout()
+	nursery (n) {
+		l := check n.Listen("127.0.0.1:47941")
+		srv := sgo.Go(n, func(task *sgo.Context) (string, error) {
+			c := check l.Accept(task)
+			return c.PeerAddr()
+		})
+		c := check n.Dial("127.0.0.1:47941")
+		cp := check c.PeerAddr()
+		sp := check srv.Wait(root)
+		check out.WriteString("client=" + cp + " server=" + sp + "\n")
+	}
+	nursery (u) {
+		ul := check u.Listen("unix:peeraddr.sock")
+		u.Spawn(func(task *sgo.Context) error {
+			c := check ul.Accept(task)
+			_, err := c.PeerAddr()
+			if err == nil || !strings.HasPrefix(err.Error(), "Unsupported:") {
+				return sgo.NewError("expected Unsupported on unix")
+			}
+			return nil
+		})
+		uc := check u.Dial("unix:peeraddr.sock")
+		_, uerr := uc.PeerAddr()
+		if uerr == nil || !strings.HasPrefix(uerr.Error(), "Unsupported:") {
+			return sgo.NewError("expected Unsupported on unix dial")
+		}
+		check out.WriteString("unix unsupported\n")
+	}
+	return nil
+}

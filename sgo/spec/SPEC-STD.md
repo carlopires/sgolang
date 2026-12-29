@@ -201,26 +201,26 @@ The packages of `std` (SGO-IMP-004): their exported API and behavior. Derived fr
 - **executed_evidence:** conformance fixture std-fmt-basic (darwin/arm64, linux/amd64, linux/arm64); `sgo/scripts/test-std-diff.py` (seeds 1 and 7, identical to Go's); `src/sgostd` package tests; `sgo/evidence/w24/README.md`; W25: `sgo/scripts/test-std-diff.py` seeds 1-6, 11698 checks identical to Go's (sgo/evidence/w25/README.md).
 - **supported_execution_configurations:** production, lab.
 
-### SGO-STD-010 — `std/time`: Durations
-- **version:** 1
+### SGO-STD-010 — `std/time`: Durations and UTC RFC 3339 timestamps
+- **version:** 2
 - **status:** frozen
-- **reference_closure:** SGO-IMP-004, SGO-STD-001, SGO-STD-004, SGO-UTYPE-001, SGO-AUTH-002; D125, D183.
-- **grammar_and_types:** The package `std/time` exports exactly: `const Hour`; `const Microsecond`; `const Millisecond`; `const Minute`; `const Nanosecond`; `const Second`; `func (Duration) Milliseconds() int`; `func (Duration) Nanoseconds() int`; `func (Duration) String() string`; `func ParseDuration(s string) (Duration, error)`; `type Duration`. `Duration` is `int`, nanoseconds; the constants are `Duration`.
+- **reference_closure:** SGO-IMP-004, SGO-STD-001, SGO-STD-004, SGO-UTYPE-001, SGO-AUTH-002; D125, D183, D206.
+- **grammar_and_types:** The package `std/time` exports exactly: `const Hour`; `const Microsecond`; `const Millisecond`; `const Minute`; `const Nanosecond`; `const Second`; `func (Duration) Milliseconds() int`; `func (Duration) Nanoseconds() int`; `func (Duration) String() string`; `func DateUnix(year, month, day, hour, minute, sec int) int`; `func FormatRFC3339(unixSec int) string`; `func FormatRFC3339Millis(unixMs int) string`; `func ParseDuration(s string) (Duration, error)`; `func ParseRFC3339(s string) (int, error)`; `func ParseRFC3339Millis(s string) (int, error)`; `func UnixDate(unixSec int) (int, int, int, int, int, int, int)`; `type Duration`. `Duration` is `int`, nanoseconds; the constants are `Duration`.
 - **preconditions:** None.
-- **evaluation_and_value_semantics:** `ParseDuration` accepts an optional sign and a sequence of decimal numbers, each with an optional fraction and a unit (`ns`, `us`, `µs`, `μs`, `ms`, `s`, `m`, `h`), as Go's does, with its error texts (`time: invalid duration "x"`, `time: missing unit in duration "x"`, `time: unknown unit "u" in duration "x"`), quoting as `strconv.QuoteToASCII`. A fraction is applied exactly in integer arithmetic (Go multiplies in float64; the results agree except where float64 rounding changes the last nanosecond), and a magnitude above 1<<63-1 nanoseconds is invalid. `String` formats as Go's (`72h3m0.5s`, `1.5µs`, `0s`). The package has no clock: the current time comes only from the clock capabilities (SGO-AUTH-002).
+- **evaluation_and_value_semantics:** `ParseDuration` accepts an optional sign and a sequence of decimal numbers, each with an optional fraction and a unit (`ns`, `us`, `µs`, `μs`, `ms`, `s`, `m`, `h`), as Go's does, with its error texts (`time: invalid duration "x"`, `time: missing unit in duration "x"`, `time: unknown unit "u" in duration "x"`), quoting as `strconv.QuoteToASCII`. A fraction is applied exactly in integer arithmetic (Go multiplies in float64; the results agree except where float64 rounding changes the last nanosecond), and a magnitude above 1<<63-1 nanoseconds is invalid. `String` formats as Go's (`72h3m0.5s`, `1.5µs`, `0s`). `UnixDate(unixSec)` returns the proleptic Gregorian UTC components `(year, month, day, hour, minute, sec, weekday)` with month 1..12, day 1..31, hour 0..23, minute/sec 0..59, weekday 0..6 (Sunday=0 .. Saturday=6). `DateUnix(year, month, day, hour, minute, sec)` returns the UTC Unix second, normalizing out-of-range fields identically to Go's `time.Date(..., time.UTC).Unix()`. `FormatRFC3339(unixSec)` formats `YYYY-MM-DDTHH:MM:SSZ`; `FormatRFC3339Millis(unixMs)` formats `YYYY-MM-DDTHH:MM:SS.sssZ` (with 3 fractional digits and negative milliseconds floored toward negative infinity, so `-1` formats as `1969-12-31T23:59:59.999Z`). `ParseRFC3339` and `ParseRFC3339Millis` parse strict RFC 3339 timestamps (`YYYY-MM-DDTHH:MM:SS[.frac](Z|+HH:MM|-HH:MM)`, uppercase `T`/`Z`, `.` fractional separator, valid Gregorian date including leap years, timezone hour 0..23 and minute 0..59) and return the UTC Unix second or millisecond (sub-second digits truncated toward negative infinity, matching Go's `t.Unix()` and `t.UnixMilli()`). The package has no clock: the current time comes only from the clock capabilities (SGO-AUTH-002).
 - **ownership_and_lifecycle:** None: values.
 - **effect_and_capability_requirements:** None.
 - **concurrency_and_memory_order:** n/a: the package has no state (D109).
 - **allowed_nondeterminism:** None.
-- **failure_and_partial_progress:** `ParseDuration` returns an error and 0 for invalid text.
+- **failure_and_partial_progress:** `ParseDuration`, `ParseRFC3339`, and `ParseRFC3339Millis` return an error and 0 for invalid text (`time: invalid RFC3339 timestamp "x"`, quoted with `strconv.QuoteToASCII`).
 - **cancellation_and_cleanup:** n/a: no waits.
 - **compile_link_checks:** `SGO_E_UNDEFINED` for a name the package does not export.
 - **runtime_guards:** As SGO-ERR-003.
 - **tcb_assumptions:** None beyond the compiler and runtime used by all S-Go code (SGO-IMP-004).
-- **positive_tests:** fixture:std-time-duration; `sgo/scripts/test-std-diff.py` (against Go's time).
-- **negative_tests:** fixture:std-time-duration (invalid texts).
+- **positive_tests:** fixture:std-time-duration, fixture:std-time-rfc3339; `sgo/scripts/test-std-diff.py` (against Go's time).
+- **negative_tests:** fixture:std-time-duration (invalid duration texts), fixture:std-time-rfc3339 (invalid RFC 3339 dates and offsets).
 - **implementation_coverage:** `src/sgostd/time/`.
-- **executed_evidence:** conformance fixture std-time-duration (darwin/arm64, linux/amd64, linux/arm64); `sgo/scripts/test-std-diff.py` (seeds 1 and 7, identical to Go's); `src/sgostd` package tests; `sgo/evidence/w24/README.md`.
+- **executed_evidence:** conformance fixtures std-time-duration and std-time-rfc3339 (darwin/arm64, linux/amd64, linux/arm64); `sgo/scripts/test-std-diff.py` (seeds 1 and 7, identical to Go's); `src/sgostd` package tests; `sgo/evidence/w24/README.md`, `sgo/evidence/w31/README.md`.
 - **supported_execution_configurations:** production, lab.
 
 ### SGO-STD-011 — `std/bits`: Modular arithmetic and bit counts
@@ -749,4 +749,48 @@ The packages of `std` (SGO-IMP-004): their exported API and behavior. Derived fr
 - **negative_tests:** fixture:std-http-messages; `test-std-http.py`'s refusals after Go's tests (`Content-Length` conflicts and syntax, transfer codings, chunk syntax and sizes, trailer keys, header bytes, `Host`, versions, status lines); the `src/sgostd/net/http` package test covers `HeaderBytes`, `BodyBytes` and the status of each kind of refusal.
 - **implementation_coverage:** `src/sgostd/net/http/`.
 - **executed_evidence:** W30: conformance (darwin/arm64; Linux at the W30 merge), the `src/sgostd/net/http` package test, `sgo/scripts/test-std-http.py` (97 messages read, 44 written and read back, identical to Go's net/http), `sgo/scripts/test-http-live.py` (against Go's net/http client and server, HTTP and HTTPS), and the `httpserver` and `https` examples (sgo/evidence/w30/README.md).
+- **supported_execution_configurations:** production, lab.
+
+### SGO-STD-035 — `std/net/netip`: IP addresses, address-ports, and CIDR prefixes
+- **version:** 1
+- **status:** frozen
+- **reference_closure:** SGO-IMP-004, SGO-STD-002, SGO-STD-004, SGO-STD-011, SGO-STD-014, SGO-TYPE-009; D109, D125, D206.
+- **grammar_and_types:** The package `std/net/netip` exports exactly: `func (Addr) AppendTo(b []byte) []byte`; `func (Addr) As16() [16]byte`; `func (Addr) As4() [4]byte`; `func (Addr) AsSlice() []byte`; `func (Addr) BitLen() int`; `func (Addr) Compare(ip2 Addr) int`; `func (Addr) Is4() bool`; `func (Addr) Is4In6() bool`; `func (Addr) Is6() bool`; `func (Addr) IsGlobalUnicast() bool`; `func (Addr) IsInterfaceLocalMulticast() bool`; `func (Addr) IsLinkLocalMulticast() bool`; `func (Addr) IsLinkLocalUnicast() bool`; `func (Addr) IsLoopback() bool`; `func (Addr) IsMulticast() bool`; `func (Addr) IsPrivate() bool`; `func (Addr) IsUnspecified() bool`; `func (Addr) IsValid() bool`; `func (Addr) Less(ip2 Addr) bool`; `func (Addr) Next() Addr`; `func (Addr) Prefix(b int) (Prefix, error)`; `func (Addr) Prev() Addr`; `func (Addr) String() string`; `func (Addr) StringExpanded() string`; `func (Addr) Unmap() Addr`; `func (Addr) WithZone(zone string) Addr`; `func (Addr) Zone() string`; `func (AddrPort) Addr() Addr`; `func (AddrPort) AppendTo(b []byte) []byte`; `func (AddrPort) Compare(p2 AddrPort) int`; `func (AddrPort) IsValid() bool`; `func (AddrPort) Port() int`; `func (AddrPort) String() string`; `func (Prefix) Addr() Addr`; `func (Prefix) AppendTo(b []byte) []byte`; `func (Prefix) Bits() int`; `func (Prefix) Compare(p2 Prefix) int`; `func (Prefix) Contains(ip Addr) bool`; `func (Prefix) IsSingleIP() bool`; `func (Prefix) IsValid() bool`; `func (Prefix) Masked() Prefix`; `func (Prefix) Overlaps(o Prefix) bool`; `func (Prefix) String() string`; `func AddrFrom16(addr [16]byte) Addr`; `func AddrFrom4(addr [4]byte) Addr`; `func AddrFromSlice(slice []byte) (Addr, bool)`; `func AddrPortFrom(ip Addr, port int) AddrPort`; `func IPv4Unspecified() Addr`; `func IPv6LinkLocalAllNodes() Addr`; `func IPv6LinkLocalAllRouters() Addr`; `func IPv6Loopback() Addr`; `func IPv6Unspecified() Addr`; `func ParseAddr(s string) (Addr, error)`; `func ParseAddrPort(s string) (AddrPort, error)`; `func ParsePrefix(s string) (Prefix, error)`; `func PrefixFrom(ip Addr, prefixBits int) Prefix`; `type Addr`; `type AddrPort`; `type Prefix`. `Addr`, `AddrPort`, and `Prefix` are immutable, comparable, shareable struct types with unexported fields only, usable as map keys.
+- **preconditions:** `Addr.As4` requires an IPv4 or IPv4-mapped IPv6 address (else it panics with Go's message).
+- **evaluation_and_value_semantics:** Each function and method follows Go's `net/netip` semantics for IPv4, IPv6, IPv4-mapped IPv6 (`::ffff:0:0/96`), IPv6 zones, `AddrPort`, and CIDR `Prefix` (`Contains`, `Overlaps`, `Masked`, `Compare`, RFC 5952 canonical formatting, expanded formatting), with two S-Go adaptations: `AddrPort.Port()` and `AddrPortFrom`'s port parameter are `int` (valid range 0..65535; ports outside that range make `AddrPort.IsValid()` false), and parse error messages quote their inputs with `strconv.QuoteToASCII` (SGO-STD-004). `Addr{}.Next()` returns the zero `Addr{}`. `std/net/http` uses `ParseAddr` directly for IP-literal validation.
+- **ownership_and_lifecycle:** None: shareable values; `AsSlice` and `AppendTo` return slices owned by the calling task.
+- **effect_and_capability_requirements:** None: the package holds no capability and has no package-level state (D109).
+- **concurrency_and_memory_order:** n/a: pure value operations, no state.
+- **allowed_nondeterminism:** None.
+- **failure_and_partial_progress:** `ParseAddr`, `ParseAddrPort`, `ParsePrefix`, and `Addr.Prefix` return the zero value and an error with Go's text (quoted via `strconv.QuoteToASCII`) on invalid input; `Addr.As4` panics on the zero `Addr` or a non-mapped IPv6 address.
+- **cancellation_and_cleanup:** n/a: no waits.
+- **compile_link_checks:** `SGO_E_UNDEFINED` for a name the package does not export.
+- **runtime_guards:** As SGO-ERR-003.
+- **tcb_assumptions:** None beyond the compiler and runtime used by all S-Go code (SGO-IMP-004).
+- **positive_tests:** fixture:std-netip; `src/sgostd/net/netip` package tests; `sgo/scripts/test-std-netip.py` (8,349 differential checks per seed against Go's `net/netip`); `sgo/scripts/test-std-http.py`.
+- **negative_tests:** fixture:std-netip (malformed IP); `sgo/scripts/test-std-netip.py` (invalid IPv4, IPv6, zones, ports, prefixes).
+- **implementation_coverage:** `src/sgostd/net/netip/`.
+- **executed_evidence:** W31: conformance (darwin/arm64; Linux at the W31 merge), `src/sgostd/net/netip` package tests, `sgo/scripts/test-std-netip.py` (seeds 1 and 7, 0 differ), `sgo/scripts/test-std-http.py` (97/97, 0 differ) (`sgo/evidence/w31/README.md`).
+- **supported_execution_configurations:** production, lab.
+
+### SGO-STD-036 — `std/net/url`: URL parsing, resolution, and query encoding
+- **version:** 1
+- **status:** frozen
+- **reference_closure:** SGO-IMP-004, SGO-STD-001, SGO-STD-002, SGO-STD-004, SGO-STD-006, SGO-STD-035; D109, D125, D206.
+- **grammar_and_types:** The package `std/net/url` exports exactly: `func (*URL) Clone() *URL`; `func (*URL) EscapedFragment() string`; `func (*URL) EscapedPath() string`; `func (*URL) Hostname() string`; `func (*URL) IsAbs() bool`; `func (*URL) Parse(ref string) (*URL, error)`; `func (*URL) Port() string`; `func (*URL) Query() Values`; `func (*URL) Redacted() string`; `func (*URL) RequestURI() string`; `func (*URL) ResolveReference(ref *URL) *URL`; `func (*URL) String() string`; `func (*Userinfo) Password() (string, bool)`; `func (*Userinfo) String() string`; `func (*Userinfo) Username() string`; `func (Error) Error() string`; `func (Error) Unwrap() error`; `func (EscapeError) Error() string`; `func (InvalidHostError) Error() string`; `func (Values) Add(key, value string)`; `func (Values) Clone() Values`; `func (Values) Del(key string)`; `func (Values) Encode() string`; `func (Values) Get(key string) string`; `func (Values) Has(key string) bool`; `func (Values) Set(key, value string)`; `func Parse(rawURL string) (*URL, error)`; `func ParseQuery(query string) (Values, error)`; `func ParseRequestURI(rawURL string) (*URL, error)`; `func PathEscape(s string) string`; `func PathUnescape(s string) (string, error)`; `func QueryEscape(s string) string`; `func QueryUnescape(s string) (string, error)`; `func User(username string) *Userinfo`; `func UserPassword(username, password string) *Userinfo`; `type Error`; `type EscapeError`; `type InvalidHostError`; `type URL`; `type Userinfo`; `type Values`. `URL` has fields `Scheme`, `Opaque`, `User *Userinfo`, `Host`, `Path`, `RawPath`, `OmitHost bool`, `ForceQuery bool`, `RawQuery`, `Fragment`, `RawFragment string`; `Userinfo` has unexported fields only; `Values` is `map[string][]string`; `Error` is a shareable value struct `{Op, URL string; Err error}`; `EscapeError` and `InvalidHostError` are `string`.
+- **preconditions:** None: every input string is accepted or refused with an error.
+- **evaluation_and_value_semantics:** Parsing, escaping, unescaping, RFC 3986 §5.2 reference resolution, RFC 6874 IPv6 zone validation (via `std/net/netip.ParseAddr`), strict colons on `http`/`https` hosts, `OmitHost` `//`-path `%2F` escaping, `ParseQuery` (rejecting unencoded semicolons and queries exceeding 10,000 parameters), and sorted `Values.Encode` follow Go 1.27's `net/url`. Deviations for S-Go: `Error` implements `error` with a value receiver so error values are shareable across tasks (SGO-COMP-004), and error messages quote inputs with `strconv.QuoteToASCII` (SGO-STD-004).
+- **ownership_and_lifecycle:** Results (`*URL`, `*Userinfo`, `Values`) are new task-local values owned by the calling task; error values (`Error`, `EscapeError`, `InvalidHostError`) are shareable.
+- **effect_and_capability_requirements:** None: the package holds no capability and has no package-level state (D109).
+- **concurrency_and_memory_order:** n/a: no package state.
+- **allowed_nondeterminism:** None (`Values.Encode` sorts keys).
+- **failure_and_partial_progress:** `Parse` and `ParseRequestURI` return `(nil, Error{Op: "parse", ...})` on invalid URLs, control bytes, bad escapes, or invalid hosts; `ParseQuery` returns a non-nil `Values` containing all valid parameters found plus the first error encountered; `QueryUnescape` and `PathUnescape` return `EscapeError` on invalid percent-escapes.
+- **cancellation_and_cleanup:** n/a: no waits.
+- **compile_link_checks:** `SGO_E_UNDEFINED` for a name the package does not export.
+- **runtime_guards:** As SGO-ERR-003.
+- **tcb_assumptions:** None beyond the compiler and runtime used by all S-Go code (SGO-IMP-004).
+- **positive_tests:** fixture:std-url; `src/sgostd/net/url` package tests; `sgo/scripts/test-std-url.py` (441 differential checks per seed against Go's `net/url`, including RFC 3986 §5.4 reference resolution).
+- **negative_tests:** fixture:std-url (invalid host); `sgo/scripts/test-std-url.py` (control bytes, bad escapes, invalid IP-literals, strict colons, semicolons in queries).
+- **implementation_coverage:** `src/sgostd/net/url/`.
+- **executed_evidence:** W31: conformance (darwin/arm64; Linux at the W31 merge), `src/sgostd/net/url` package tests, `sgo/scripts/test-std-url.py` (seeds 1 and 7, 0 differ) (`sgo/evidence/w31/README.md`).
 - **supported_execution_configurations:** production, lab.

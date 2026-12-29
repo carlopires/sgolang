@@ -1,0 +1,39 @@
+// Copyright 2026 The S-Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package main
+
+import (
+	"sgo"
+	"std/fmt"
+	"std/net/netip"
+)
+
+func main(root *sgo.Context) error {
+	a := check netip.ParseAddr("192.0.2.1")
+	check fmt.Fprintf(root.Stdout(), "%s %t %t\n", []any{a.String(), a.Is4(), a.IsPrivate()})
+
+	mapped := check netip.ParseAddr("::ffff:192.0.2.1")
+	check fmt.Fprintf(root.Stdout(), "%s %t\n", []any{mapped.Unmap().String(), mapped.Is4In6()})
+
+	z := check netip.ParseAddr("fe80::1%eth0")
+	check fmt.Fprintf(root.Stdout(), "%s %s %t\n", []any{z.String(), z.Zone(), z.IsLinkLocalUnicast()})
+
+	m := map[netip.Addr]int{}
+	m[a] = 1
+	m[mapped] = 2
+	m[z] = 3
+	check fmt.Fprintf(root.Stdout(), "map=%d\n", []any{len(m)})
+
+	ap := check netip.ParseAddrPort("[2001:db8::1]:443")
+	check fmt.Fprintf(root.Stdout(), "%s %d\n", []any{ap.String(), ap.Port()})
+
+	p := check netip.ParsePrefix("10.1.2.3/8")
+	p2 := check netip.ParsePrefix("10.2.0.0/16")
+	check fmt.Fprintf(root.Stdout(), "%s %t %t\n", []any{p.Masked().String(), p.Contains(netip.AddrFrom4([4]byte{10, 9, 8, 7})), p.Overlaps(p2)})
+
+	_, bad := netip.ParseAddr("256.0.0.1")
+	check fmt.Fprintf(root.Stdout(), "invalid=%s\n", []any{bad.Error()})
+	return nil
+}

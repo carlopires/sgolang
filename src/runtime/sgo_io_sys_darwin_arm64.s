@@ -87,6 +87,35 @@ TEXT runtime·sgo_unlinkat_trampoline(SB),NOSPLIT,$0
 noerr:
 	RET
 
+// renameat(oldfd int32 @0, oldpath @8, newfd int32 @16, newpath @24)
+TEXT runtime·sgo_renameat_trampoline(SB),NOSPLIT,$0
+	MOVD	24(R0), R3
+	MOVW	16(R0), R2
+	MOVD	8(R0), R1
+	MOVW	0(R0), R0
+	BL	libc_renameat(SB)
+	MOVD	$-1, R1
+	CMP	R0, R1
+	BNE	noerr
+	BL	libc_error(SB)
+	MOVW	(R0), R0
+	NEG	R0, R0
+noerr:
+	RET
+
+// fsync(fd int32 @0)
+TEXT runtime·sgo_fsync_trampoline(SB),NOSPLIT,$0
+	MOVW	0(R0), R0
+	BL	libc_fsync(SB)
+	MOVD	$-1, R1
+	CMP	R0, R1
+	BNE	noerr
+	BL	libc_error(SB)
+	MOVW	(R0), R0
+	NEG	R0, R0
+noerr:
+	RET
+
 // Socket functions, called through syscallN_trampoline (sgo_net_sys_darwin.go).
 TEXT runtime·sgo_socket_trampoline(SB),NOSPLIT,$0-0
 	JMP	libc_socket(SB)
@@ -104,6 +133,8 @@ TEXT runtime·sgo_getsockopt_trampoline(SB),NOSPLIT,$0-0
 	JMP	libc_getsockopt(SB)
 TEXT runtime·sgo_getsockname_trampoline(SB),NOSPLIT,$0-0
 	JMP	libc_getsockname(SB)
+TEXT runtime·sgo_getpeername_trampoline(SB),NOSPLIT,$0-0
+	JMP	libc_getpeername(SB)
 TEXT runtime·sgo_fdopendir_trampoline(SB),NOSPLIT,$0-0
 	JMP	libc_fdopendir(SB)
 TEXT runtime·sgo_readdir_r_trampoline(SB),NOSPLIT,$0-0

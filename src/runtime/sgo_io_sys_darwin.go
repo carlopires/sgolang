@@ -38,6 +38,7 @@ const (
 	sgoEEXIST    = 17
 	sgoENOTDIR   = 20
 	sgoEISDIR    = 21
+	sgoEINVAL    = 22
 	sgoELOOP     = 62
 	sgoENOTEMPTY = 66
 )
@@ -118,6 +119,28 @@ const (
 	sgoEXDEV          = 18
 )
 
+//go:nosplit
+//go:cgo_unsafe_args
+func sgoRenameat(oldfd int32, oldpath *byte, newfd int32, newpath *byte) int32 {
+	entersyscall()
+	ret := libcCall(unsafe.Pointer(abi.FuncPCABI0(sgo_renameat_trampoline)), unsafe.Pointer(&oldfd))
+	exitsyscall()
+	KeepAlive(oldpath)
+	KeepAlive(newpath)
+	return ret
+}
+func sgo_renameat_trampoline()
+
+//go:nosplit
+//go:cgo_unsafe_args
+func sgoFsync(fd int32) int32 {
+	entersyscall()
+	ret := libcCall(unsafe.Pointer(abi.FuncPCABI0(sgo_fsync_trampoline)), unsafe.Pointer(&fd))
+	exitsyscall()
+	return ret
+}
+func sgo_fsync_trampoline()
+
 // sgoFtruncate truncates fd to zero length.
 //
 //go:nosplit
@@ -151,6 +174,8 @@ func sgoCloseFD(fd int32) int32 {
 //go:cgo_import_dynamic libc_fstat fstat "/usr/lib/libSystem.B.dylib"
 //go:cgo_import_dynamic libc_mkdirat mkdirat "/usr/lib/libSystem.B.dylib"
 //go:cgo_import_dynamic libc_unlinkat unlinkat "/usr/lib/libSystem.B.dylib"
+//go:cgo_import_dynamic libc_renameat renameat "/usr/lib/libSystem.B.dylib"
+//go:cgo_import_dynamic libc_fsync fsync "/usr/lib/libSystem.B.dylib"
 //go:cgo_import_dynamic libc_ftruncate ftruncate "/usr/lib/libSystem.B.dylib"
 
 // sgoStatSize is st_size (int64 at 96: after the four timespecs).

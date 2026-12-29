@@ -42,6 +42,10 @@ func sgoFakeWalk(g int, path string) (parent *sgoFakeNode, last string, node *sg
 	if sgoTaskCancellation(sgoCurrent()) != nil {
 		return nil, "", nil, &sgoIOErr{kind: "Cancelled"}
 	}
+	return sgoFakeWalkRaw(g, path)
+}
+
+func sgoFakeWalkRaw(g int, path string) (parent *sgoFakeNode, last string, node *sgoFakeNode, e *sgoIOErr) {
 	root := sgoDirGrants[g].fake
 	if path == "" {
 		return nil, "", root, nil
@@ -105,6 +109,82 @@ func sgoFakeRemove(g int, path string) *sgoIOErr {
 			p.kids = append(p.kids[:i:i], p.kids[i+1:]...)
 			break
 		}
+	}
+	return nil
+}
+
+func sgoFakeHasNode(root, target *sgoFakeNode) bool {
+	if root == target {
+		return true
+	}
+	for _, k := range root.kids {
+		if k.node.dir && sgoFakeHasNode(k.node, target) {
+			return true
+		}
+	}
+	return false
+}
+
+func sgoFakeRename(g int, oldpath, newpath string) *sgoIOErr {
+	if sgoDirGrants[g].ro {
+		return &sgoIOErr{kind: "ReadOnly"}
+	}
+	op, _, on, e := sgoFakeWalk(g, oldpath)
+	if e != nil {
+		return e
+	}
+	if op == nil {
+		return &sgoIOErr{kind: "PathRejected"}
+	}
+	if on == nil {
+		return &sgoIOErr{kind: "NotFound"}
+	}
+	np, nlast, nn, e := sgoFakeWalkRaw(g, newpath)
+	if e != nil {
+		return e
+	}
+	if np == nil {
+		return &sgoIOErr{kind: "PathRejected"}
+	}
+	if on == nn {
+		return nil
+	}
+	if on.dir && sgoFakeHasNode(on, np) {
+		return &sgoIOErr{kind: "PathRejected"}
+	}
+	if nn != nil {
+		switch {
+		case on.dir && !nn.dir:
+			return &sgoIOErr{kind: "NotFound"}
+		case !on.dir && nn.dir:
+			return &sgoIOErr{kind: "IsDirectory"}
+		case on.dir && nn.dir && len(nn.kids) > 0:
+			return &sgoIOErr{kind: "NotEmpty"}
+		}
+		for i, k := range np.kids {
+			if k.node == nn {
+				np.kids = append(np.kids[:i:i], np.kids[i+1:]...)
+				break
+			}
+		}
+	}
+	for i, k := range op.kids {
+		if k.node == on {
+			op.kids = append(op.kids[:i:i], op.kids[i+1:]...)
+			break
+		}
+	}
+	np.kids = append(np.kids, sgoFakeEntry{nlast, on})
+	return nil
+}
+
+func sgoFakeDirSync(g int, path string) *sgoIOErr {
+	_, _, n, e := sgoFakeWalk(g, path)
+	switch {
+	case e != nil:
+		return e
+	case n == nil || !n.dir:
+		return &sgoIOErr{kind: "NotFound"}
 	}
 	return nil
 }

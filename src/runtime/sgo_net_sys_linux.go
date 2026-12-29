@@ -119,6 +119,20 @@ func sgoLocalPort(fd int32) (uint16, int32) {
 	return uint16(b[2])<<8 | uint16(b[3]), r
 }
 
+// sgoPeerAddr returns the peer IP:PORT of TCP socket fd.
+func sgoPeerAddr(fd int32) (sgoNetGrant, uint16, int32) {
+	var b [28]byte
+	n := uint32(len(b))
+	r := sgoSys(sgoSYS_getpeername, uintptr(fd), uintptr(unsafe.Pointer(&b)), uintptr(unsafe.Pointer(&n)), 0)
+	KeepAlive(&b)
+	KeepAlive(&n)
+	if r < 0 {
+		return sgoNetGrant{}, 0, r
+	}
+	af := uint16(b[0]) | uint16(b[1])<<8
+	return sgoDecodePeerSockaddr(byte(af), &b, n)
+}
+
 // sgoReadDirNames returns the names in directory fd (closing fd), without "." and "..", or a
 // negated errno: getdents64 records (d_reclen uint16 at 16, d_name NUL-terminated at 19).
 func sgoReadDirNames(fd int32) ([]string, int32) {

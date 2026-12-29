@@ -87,6 +87,13 @@ func TestSGoNet(t *testing.T) {
 		if k1 != "" || k2 != "" {
 			t.Fatalf("after a cancelled accept: %q %q", k1, k2)
 		}
+		// PeerAddr (D204): client sees listener endpoint, server sees loopback ephemeral port.
+		if pa, pk := runtime.SGoPeerAddr(cl); pk != "" || !strings.HasPrefix(pa, "127.0.0.1:") {
+			t.Errorf("client PeerAddr: %q %q", pa, pk)
+		}
+		if pa, pk := runtime.SGoPeerAddr(sv); pk != "" || !strings.HasPrefix(pa, "127.0.0.1:") {
+			t.Errorf("server PeerAddr: %q %q", pa, pk)
+		}
 
 		// Cancellation ends a Read wait and a Write wait (with its progress); the connection works
 		// afterwards.

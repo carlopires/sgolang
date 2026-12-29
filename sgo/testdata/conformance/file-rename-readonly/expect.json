@@ -1,0 +1,11 @@
+{
+ "kind": "run",
+ "clauses": [
+  "SGO-FILE-002"
+ ],
+ "exit": 2,
+ "stdout": "",
+ "stderr_kind": "MissingCapability",
+ "stderr_message": "Dir.Rename on a read-only handle",
+ "note": "D205: Dir.Rename on a read-only directory handle fails with MissingCapability."
+}

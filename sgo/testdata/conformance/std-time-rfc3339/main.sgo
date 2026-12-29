@@ -1,0 +1,30 @@
+// Copyright 2026 The S-Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package main
+
+import (
+	"sgo"
+	"std/fmt"
+	"std/time"
+)
+
+func main(root *sgo.Context) error {
+	check fmt.Fprintf(root.Stdout(), "%s\n", []any{time.FormatRFC3339(0)})
+	check fmt.Fprintf(root.Stdout(), "%s\n", []any{time.FormatRFC3339Millis(-1)})
+
+	sec := check time.ParseRFC3339("2000-02-29T12:34:56+02:30")
+	check fmt.Fprintf(root.Stdout(), "%s\n", []any{time.FormatRFC3339(sec)})
+
+	ms := check time.ParseRFC3339Millis("1969-12-31T23:59:59.5Z")
+	check fmt.Fprintf(root.Stdout(), "%d %s\n", []any{ms, time.FormatRFC3339Millis(ms)})
+
+	ep := time.DateUnix(2026, 12, 29, 16, 7, 15)
+	y, mo, d, h, mi, s, wd := time.UnixDate(ep)
+	check fmt.Fprintf(root.Stdout(), "%04d-%02d-%02d %02d:%02d:%02d wd=%d\n", []any{y, mo, d, h, mi, s, wd})
+
+	_, bad := time.ParseRFC3339("1900-02-29T00:00:00Z")
+	check fmt.Fprintf(root.Stdout(), "bad=%s\n", []any{bad.Error()})
+	return nil
+}

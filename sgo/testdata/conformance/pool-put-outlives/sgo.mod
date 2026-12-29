@@ -1,3 +1,3 @@
 module example.com/pool-put-outlives
 
-sgo 0.25.0
+sgo 0.26.0

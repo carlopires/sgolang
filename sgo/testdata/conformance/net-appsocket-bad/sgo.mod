@@ -1,4 +1,4 @@
 module example.com/net-appsocket-bad
 
-sgo 0.25.0
+sgo 0.26.0
 grant listen unix:@runtime/a/b.sock

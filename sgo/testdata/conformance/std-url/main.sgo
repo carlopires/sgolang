@@ -1,0 +1,29 @@
+// Copyright 2026 The S-Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package main
+
+import (
+	"sgo"
+	"std/fmt"
+	"std/net/url"
+)
+
+func main(root *sgo.Context) error {
+	u := check url.Parse("https://alice:s%3Aecret@[2001:db8::1]:8443/a/b%2Fc?k=hello+world#sec")
+	check fmt.Fprintf(root.Stdout(), "%s %s %s %s %s\n", []any{u.Scheme, u.Hostname(), u.Port(), u.EscapedPath(), u.Query().Get("k")})
+	check fmt.Fprintf(root.Stdout(), "%s\n", []any{u.Redacted()})
+
+	rel := check u.Parse("../d?x=1")
+	check fmt.Fprintf(root.Stdout(), "%s\n", []any{rel.String()})
+
+	v := url.Values{}
+	v.Set("b", "c/d")
+	v.Set("a", "1 2")
+	check fmt.Fprintf(root.Stdout(), "%s\n", []any{v.Encode()})
+
+	_, bad := url.Parse("http://[::1/")
+	check fmt.Fprintf(root.Stdout(), "bad=%s\n", []any{bad.Error()})
+	return nil
+}

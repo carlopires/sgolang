@@ -160,6 +160,36 @@ func SGoPeerUID(h *SGoHandle) (int, string) {
 	uid, e := sgoNetPeerUID(h)
 	return uid, sgoIOErrKind(e)
 }
+func SGoPeerAddr(h *SGoHandle) (string, string) {
+	addr, e := sgoNetPeerAddr(h)
+	return addr, sgoIOErrKind(e)
+}
+func SGoFileSync(h *SGoHandle) string {
+	return sgoIOErrKind(sgoFileSync(h))
+}
+func SGoDirRenameHook(dir, oldp, newp string, hook func(site string)) (string, bool) {
+	sgoDirGrants = append(sgoDirGrants[:0], sgoDirGrant{name: "t", fd: sgoOpenat(sgoAT_FDCWD, sgoCString(dir), sgoO_RDONLY|sgoO_DIRECTORY|sgoO_CLOEXEC, 0)})
+	sgoIORaceHook = hook
+	defer func() {
+		sgoIORaceHook = nil
+		sgoCloseFD(sgoDirGrants[0].fd)
+		sgoDirGrants = sgoDirGrants[:0]
+	}()
+	e := sgoDirRename(0, oldp, newp)
+	if e == nil {
+		return "", false
+	}
+	_, noEffect, _ := sgo_ioInfo(&sgoIOError{kind: e.kind, progress: e.progress})
+	return e.kind, noEffect
+}
+func SGoDirSync(dir, path string) string {
+	sgoDirGrants = append(sgoDirGrants[:0], sgoDirGrant{name: "t", fd: sgoOpenat(sgoAT_FDCWD, sgoCString(dir), sgoO_RDONLY|sgoO_DIRECTORY|sgoO_CLOEXEC, 0)})
+	defer func() {
+		sgoCloseFD(sgoDirGrants[0].fd)
+		sgoDirGrants = sgoDirGrants[:0]
+	}()
+	return sgoIOErrKind(sgoDirSync(0, path))
+}
 func SGoParseEndpoint(a string) bool {
 	var g sgoNetGrant
 	return sgoParseEndpoint(a, &g)

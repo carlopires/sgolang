@@ -253,6 +253,57 @@ func sgoNetUnlinkSocket(h *sgoHandle) {
 	h.sockPath = nil
 }
 
+// sgoDecodePeerSockaddr decodes a sockaddr_in or sockaddr_in6 buffer returned by getpeername,
+// unwrapping IPv4-mapped IPv6 addresses to canonical IPv4.
+func sgoDecodePeerSockaddr(af byte, b *[28]byte, n uint32) (sgoNetGrant, uint16, int32) {
+	var g sgoNetGrant
+	port := uint16(b[2])<<8 | uint16(b[3])
+	switch af {
+	case sgoAF_INET:
+		if n < 16 {
+			return g, 0, -1
+		}
+		g.ip[10], g.ip[11] = 0xff, 0xff
+		copy(g.ip[12:16], b[4:8])
+		return g, port, 0
+	case sgoAF_INET6:
+		if n < 28 {
+			return g, 0, -1
+		}
+		copy(g.ip[:], b[8:24])
+		mapped := g.ip[10] == 0xff && g.ip[11] == 0xff
+		for i := 0; i < 10 && mapped; i++ {
+			mapped = g.ip[i] == 0
+		}
+		g.v6 = !mapped
+		return g, port, 0
+	}
+	return g, 0, -1
+}
+
+// sgoNetPeerAddr is c.PeerAddr(): the peer's canonical IP:PORT on a TCP connection (D204).
+func sgoNetPeerAddr(h *sgoHandle) (string, *sgoIOErr) {
+	if e := sgoHandleBegin(h, "Conn.PeerAddr"); e != nil {
+		return "", e
+	}
+	defer sgoHandleEnd(h)
+	if h.conn != nil {
+		sgoLabPoint()
+		if h.conn.unix {
+			return "", &sgoIOErr{kind: "Unsupported"}
+		}
+		return h.conn.peer, nil
+	}
+	if h.unix {
+		return "", &sgoIOErr{kind: "Unsupported"}
+	}
+	g, port, r := sgoPeerAddr(h.fd)
+	if r < 0 {
+		return "", &sgoIOErr{sgoNetErrKind(r), 0}
+	}
+	return sgoFormatAddr(&g, port), nil
+}
+
 // sgoNetPeerUID is c.PeerUID(): the peer's user ID on a Unix connection (D60).
 func sgoNetPeerUID(h *sgoHandle) (int, *sgoIOErr) {
 	if e := sgoHandleBegin(h, "Conn.PeerUID"); e != nil {

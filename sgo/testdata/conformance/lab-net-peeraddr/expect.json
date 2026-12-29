@@ -1,0 +1,15 @@
+{
+ "kind": "lab",
+ "clauses": [
+  "SGO-NET-002",
+  "SGO-LAB-002"
+ ],
+ "exit": 0,
+ "sweep": {
+  "seeds": "0..15",
+  "outcomes": [
+   "client=127.0.0.1:47941 server=127.0.0.1:49152\nunix unsupported\n"
+  ]
+ },
+ "note": "D204: Conn.PeerAddr in lab returns the dialed endpoint on client ends, a deterministic loopback ephemeral endpoint on server ends, and Unsupported on Unix."
+}

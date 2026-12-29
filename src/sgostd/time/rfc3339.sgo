@@ -1,0 +1,264 @@
+// Copyright 2026 The S-Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package time
+
+import (
+	"std/errors"
+	"std/strconv"
+)
+
+// UnixDate converts a Unix timestamp in seconds to its proleptic Gregorian UTC components:
+// (year, month, day, hour, min, sec, weekday), where month is 1..12, day is 1..31,
+// hour is 0..23, min and sec are 0..59, and weekday is 0..6 (Sunday=0 .. Saturday=6).
+func UnixDate(unixSec int) (int, int, int, int, int, int, int) {
+	days := unixSec / 86400
+	rem := unixSec % 86400
+	if rem < 0 {
+		rem += 86400
+		days--
+	}
+	wday := (days + 4) % 7
+	if wday < 0 {
+		wday += 7
+	}
+	hour := rem / 3600
+	rem %= 3600
+	minute := rem / 60
+	sec := rem % 60
+
+	// Civil-from-days algorithm (proleptic Gregorian calendar, 400-year eras).
+	z := days + 719468
+	era := 0
+	if z >= 0 {
+		era = z / 146097
+	} else {
+		era = (z - 146096) / 146097
+	}
+	doe := z - era*146097
+	yoe := (doe - doe/1460 + doe/36524 - doe/146096) / 365
+	year := yoe + era*400
+	doy := doe - (365*yoe + yoe/4 - yoe/100)
+	mp := (5*doy + 2) / 153
+	day := doy - (153*mp+2)/5 + 1
+	month := mp + 3
+	if mp >= 10 {
+		month = mp - 9
+	}
+	if month <= 2 {
+		year++
+	}
+	return year, month, day, hour, minute, sec, wday
+}
+
+// DateUnix returns the Unix timestamp in seconds for the given UTC calendar components,
+// normalizing out-of-range values as Go's time.Date(..., time.UTC).Unix() does.
+func DateUnix(year, month, day, hour, minute, sec int) int {
+	m0 := month - 1
+	yAdj := m0 / 12
+	mRem := m0 % 12
+	if mRem < 0 {
+		mRem += 12
+		yAdj--
+	}
+	year += yAdj
+	month = mRem + 1
+
+	y := year
+	if month <= 2 {
+		y--
+	}
+	era := 0
+	if y >= 0 {
+		era = y / 400
+	} else {
+		era = (y - 399) / 400
+	}
+	yoe := y - era*400
+	mp := month - 3
+	if month <= 2 {
+		mp = month + 9
+	}
+	doy := (153*mp + 2) / 5
+	doe := yoe*365 + yoe/4 - yoe/100 + doy
+	days := era*146097 + doe - 719468 + (day - 1)
+	return days*86400 + hour*3600 + minute*60 + sec
+}
+
+func isLeapYear(year int) bool {
+	return (year%4 == 0 && year%100 != 0) || year%400 == 0
+}
+
+func daysInMonth(month, year int) int {
+	switch month {
+	case 2:
+		if isLeapYear(year) {
+			return 29
+		}
+		return 28
+	case 4, 6, 9, 11:
+		return 30
+	}
+	return 31
+}
+
+func appendZeroPad(b []byte, v, width int) []byte {
+	if v < 0 {
+		b = append(b, '-')
+		v = -v
+	}
+	s := strconv.Itoa(v)
+	for i := len(s); i < width; i++ {
+		b = append(b, '0')
+	}
+	return append(b, s...)
+}
+
+func appendRFC3339Base(b []byte, unixSec int) []byte {
+	year, month, day, hour, minute, sec, _ := UnixDate(unixSec)
+	b = appendZeroPad(b, year, 4)
+	b = append(b, '-')
+	b = appendZeroPad(b, month, 2)
+	b = append(b, '-')
+	b = appendZeroPad(b, day, 2)
+	b = append(b, 'T')
+	b = appendZeroPad(b, hour, 2)
+	b = append(b, ':')
+	b = appendZeroPad(b, minute, 2)
+	b = append(b, ':')
+	b = appendZeroPad(b, sec, 2)
+	return b
+}
+
+// FormatRFC3339 formats unixSec as a UTC RFC 3339 timestamp ("2006-01-02T15:04:05Z").
+func FormatRFC3339(unixSec int) string {
+	b := appendRFC3339Base(make([]byte, 0, 24), unixSec)
+	b = append(b, 'Z')
+	return string(b)
+}
+
+// FormatRFC3339Millis formats unixMs (milliseconds since the Unix epoch) as a UTC RFC 3339
+// timestamp with 3 fractional digits ("2006-01-02T15:04:05.000Z").
+func FormatRFC3339Millis(unixMs int) string {
+	sec := unixMs / 1000
+	ms := unixMs % 1000
+	if ms < 0 {
+		ms += 1000
+		sec--
+	}
+	b := appendRFC3339Base(make([]byte, 0, 28), sec)
+	b = append(b, '.')
+	b = appendZeroPad(b, ms, 3)
+	b = append(b, 'Z')
+	return string(b)
+}
+
+func parseFixedDigits(s string, minVal, maxVal int) (int, bool) {
+	v := 0
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c < '0' || c > '9' {
+			return 0, false
+		}
+		v = v*10 + int(c-'0')
+	}
+	if v < minVal || v > maxVal {
+		return 0, false
+	}
+	return v, true
+}
+
+func invalidRFC3339(orig string) error {
+	return errors.New("time: invalid RFC3339 timestamp " + strconv.QuoteToASCII(orig))
+}
+
+// parseRFC3339 parses a strict RFC 3339 timestamp ("YYYY-MM-DDTHH:MM:SS[.frac](Z|+HH:MM|-HH:MM)")
+// and returns (unixSec, fracMs, error), where fracMs is in 0..999 (truncated toward zero).
+func parseRFC3339(orig string) (int, int, error) {
+	if len(orig) < 20 {
+		return 0, 0, invalidRFC3339(orig)
+	}
+	if orig[4] != '-' || orig[7] != '-' || orig[10] != 'T' || orig[13] != ':' || orig[16] != ':' {
+		return 0, 0, invalidRFC3339(orig)
+	}
+	year, ok := parseFixedDigits(orig[0:4], 0, 9999)
+	if !ok {
+		return 0, 0, invalidRFC3339(orig)
+	}
+	month, ok := parseFixedDigits(orig[5:7], 1, 12)
+	if !ok {
+		return 0, 0, invalidRFC3339(orig)
+	}
+	day, ok := parseFixedDigits(orig[8:10], 1, daysInMonth(month, year))
+	if !ok {
+		return 0, 0, invalidRFC3339(orig)
+	}
+	hour, ok := parseFixedDigits(orig[11:13], 0, 23)
+	if !ok {
+		return 0, 0, invalidRFC3339(orig)
+	}
+	minute, ok := parseFixedDigits(orig[14:16], 0, 59)
+	if !ok {
+		return 0, 0, invalidRFC3339(orig)
+	}
+	sec, ok := parseFixedDigits(orig[17:19], 0, 59)
+	if !ok {
+		return 0, 0, invalidRFC3339(orig)
+	}
+
+	s := orig[19:]
+	fracMs := 0
+	if len(s) > 0 && s[0] == '.' {
+		s = s[1:]
+		n := 0
+		for n < len(s) && s[n] >= '0' && s[n] <= '9' {
+			if n == 0 {
+				fracMs += int(s[n]-'0') * 100
+			} else if n == 1 {
+				fracMs += int(s[n]-'0') * 10
+			} else if n == 2 {
+				fracMs += int(s[n] - '0')
+			}
+			n++
+		}
+		if n == 0 {
+			return 0, 0, invalidRFC3339(orig)
+		}
+		s = s[n:]
+	}
+
+	offsetSec := 0
+	if len(s) == 1 && s[0] == 'Z' {
+		offsetSec = 0
+	} else if len(s) == 6 && (s[0] == '+' || s[0] == '-') && s[3] == ':' {
+		tzH, ok1 := parseFixedDigits(s[1:3], 0, 23)
+		tzM, ok2 := parseFixedDigits(s[4:6], 0, 59)
+		if !ok1 || !ok2 {
+			return 0, 0, invalidRFC3339(orig)
+		}
+		offsetSec = (tzH*60 + tzM) * 60
+		if s[0] == '-' {
+			offsetSec = -offsetSec
+		}
+	} else {
+		return 0, 0, invalidRFC3339(orig)
+	}
+
+	unixSec := DateUnix(year, month, day, hour, minute, sec) - offsetSec
+	return unixSec, fracMs, nil
+}
+
+// ParseRFC3339 parses an RFC 3339 timestamp and returns the UTC Unix timestamp in seconds
+// (sub-second digits are accepted and truncated toward negative infinity, matching Go's t.Unix()).
+func ParseRFC3339(s string) (int, error) {
+	sec, _ := check parseRFC3339(s)
+	return sec, nil
+}
+
+// ParseRFC3339Millis parses an RFC 3339 timestamp and returns the UTC Unix timestamp in
+// milliseconds (matching Go's t.UnixMilli()).
+func ParseRFC3339Millis(s string) (int, error) {
+	sec, ms := check parseRFC3339(s)
+	return sec*1000 + ms, nil
+}

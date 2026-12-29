@@ -1,0 +1,911 @@
+// Copyright 2009 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+// Ported from Go's net/url (src/net/url/url.go) for S-Go (SGO-STD-036, D206).
+
+// Package url parses URLs and implements query and path escaping, following RFC 3986 and
+// RFC 6874 as Go's net/url does (SGO-STD-036, D206). Error messages quote their inputs with
+// strconv.QuoteToASCII (SGO-STD-004).
+package url
+
+import (
+	"std/errors"
+	"std/net/netip"
+	"std/sort"
+	"std/strconv"
+	"std/strings"
+)
+
+// Error reports an error and the operation and URL that caused it.
+type Error struct {
+	Op  string
+	URL string
+	Err error
+}
+
+// Unwrap returns the underlying error.
+func (e Error) Unwrap() error {
+	return e.Err
+}
+
+// Error formats e as `<Op> "<URL>": <Err>`.
+func (e Error) Error() string {
+	return e.Op + " " + strconv.QuoteToASCII(e.URL) + ": " + e.Err.Error()
+}
+
+// EscapeError reports an invalid percent-escape sequence.
+type EscapeError string
+
+// Error formats e as `invalid URL escape "<seq>"`.
+func (e EscapeError) Error() string {
+	return "invalid URL escape " + strconv.QuoteToASCII(string(e))
+}
+
+// InvalidHostError reports an invalid character in a URL host name.
+type InvalidHostError string
+
+// Error formats e as `invalid character "<c>" in host name`.
+func (e InvalidHostError) Error() string {
+	return "invalid character " + strconv.QuoteToASCII(string(e)) + " in host name"
+}
+
+const (
+	encodePath           = 1
+	encodePathSegment    = 2
+	encodeHost           = 3
+	encodeZone           = 4
+	encodeUserPassword   = 5
+	encodeQueryComponent = 6
+	encodeFragment       = 7
+)
+
+const upperhex = "0123456789ABCDEF"
+
+func ishex(c byte) bool {
+	return '0' <= c && c <= '9' || 'a' <= c && c <= 'f' || 'A' <= c && c <= 'F'
+}
+
+func unhex(c byte) byte {
+	switch {
+	case '0' <= c && c <= '9':
+		return c - '0'
+	case 'a' <= c && c <= 'f':
+		return c - 'a' + 10
+	case 'A' <= c && c <= 'F':
+		return c - 'A' + 10
+	}
+	return 0
+}
+
+func shouldEscape(c byte, mode int) bool {
+	if 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || '0' <= c && c <= '9' {
+		return false
+	}
+	if mode == encodeHost || mode == encodeZone {
+		switch c {
+		case '!', '$', '&', '\'', '(', ')', '*', '+', ',', ';', '=', ':', '[', ']', '<', '>', '"':
+			return false
+		}
+	}
+	switch c {
+	case '-', '_', '.', '~':
+		return false
+	case '$', '&', '+', ',', '/', ':', ';', '=', '?', '@':
+		switch mode {
+		case encodePath:
+			return c == '?'
+		case encodePathSegment:
+			return c == '/' || c == ';' || c == ',' || c == '?'
+		case encodeUserPassword:
+			return c == '@' || c == '/' || c == '?' || c == ':'
+		case encodeQueryComponent:
+			return true
+		case encodeFragment:
+			return false
+		}
+	}
+	if mode == encodeFragment {
+		switch c {
+		case '!', '(', ')', '*':
+			return false
+		}
+	}
+	return true
+}
+
+// QueryUnescape does the inverse transformation of QueryEscape, converting "%AB" to byte 0xAB
+// and '+' to space.
+func QueryUnescape(s string) (string, error) {
+	return unescape(s, encodeQueryComponent)
+}
+
+// PathUnescape does the inverse transformation of PathEscape, converting "%AB" to byte 0xAB
+// without unescaping '+'.
+func PathUnescape(s string) (string, error) {
+	return unescape(s, encodePathSegment)
+}
+
+func unescape(s string, mode int) (string, error) {
+	n := 0
+	hasPlus := false
+	for i := 0; i < len(s); {
+		switch s[i] {
+		case '%':
+			n++
+			if i+2 >= len(s) || !ishex(s[i+1]) || !ishex(s[i+2]) {
+				bad := s[i:]
+				if len(bad) > 3 {
+					bad = bad[:3]
+				}
+				return "", EscapeError(bad)
+			}
+			if mode == encodeHost && unhex(s[i+1]) < 8 && s[i:i+3] != "%25" {
+				return "", EscapeError(s[i : i+3])
+			}
+			if mode == encodeZone {
+				v := byte(int(unhex(s[i+1]))*16 + int(unhex(s[i+2])))
+				if s[i:i+3] != "%25" && v != ' ' && shouldEscape(v, encodeHost) {
+					return "", EscapeError(s[i : i+3])
+				}
+			}
+			i += 3
+		case '+':
+			hasPlus = mode == encodeQueryComponent
+			i++
+		default:
+			if (mode == encodeHost || mode == encodeZone) && s[i] < 0x80 && shouldEscape(s[i], mode) {
+				return "", InvalidHostError(s[i : i+1])
+			}
+			i++
+		}
+	}
+	if n == 0 && !hasPlus {
+		return s, nil
+	}
+	var unescapedPlusSign byte = '+'
+	if mode == encodeQueryComponent {
+		unescapedPlusSign = ' '
+	}
+	t := make([]byte, 0, len(s)-2*n)
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '%':
+			t = append(t, byte(int(unhex(s[i+1]))*16+int(unhex(s[i+2]))))
+			i += 2
+		case '+':
+			t = append(t, unescapedPlusSign)
+		default:
+			t = append(t, s[i])
+		}
+	}
+	return string(t), nil
+}
+
+// QueryEscape escapes s so it can be safely placed inside a URL query.
+func QueryEscape(s string) string {
+	return escape(s, encodeQueryComponent)
+}
+
+// PathEscape escapes s so it can be safely placed inside a URL path segment.
+func PathEscape(s string) string {
+	return escape(s, encodePathSegment)
+}
+
+func escape(s string, mode int) string {
+	spaceCount, hexCount := 0, 0
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if shouldEscape(c, mode) {
+			if c == ' ' && mode == encodeQueryComponent {
+				spaceCount++
+			} else {
+				hexCount++
+			}
+		}
+	}
+	if spaceCount == 0 && hexCount == 0 {
+		return s
+	}
+	t := make([]byte, len(s)+2*hexCount)
+	if hexCount == 0 {
+		for i := 0; i < len(s); i++ {
+			if s[i] == ' ' {
+				t[i] = '+'
+			} else {
+				t[i] = s[i]
+			}
+		}
+		return string(t)
+	}
+	j := 0
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c == ' ' && mode == encodeQueryComponent {
+			t[j] = '+'
+			j++
+		} else if shouldEscape(c, mode) {
+			t[j] = '%'
+			t[j+1] = upperhex[c>>4]
+			t[j+2] = upperhex[c&15]
+			j += 3
+		} else {
+			t[j] = c
+			j++
+		}
+	}
+	return string(t)
+}
+
+// A URL represents a parsed URL (technically, a URI reference).
+type URL struct {
+	Scheme      string
+	Opaque      string
+	User        *Userinfo
+	Host        string
+	Path        string
+	RawPath     string
+	OmitHost    bool
+	ForceQuery  bool
+	RawQuery    string
+	Fragment    string
+	RawFragment string
+}
+
+// Userinfo is an immutable encapsulation of username and optional password for a URL.
+type Userinfo struct {
+	username    string
+	password    string
+	passwordSet bool
+}
+
+// User returns a Userinfo containing username with no password set.
+func User(username string) *Userinfo {
+	return &Userinfo{username: username}
+}
+
+// UserPassword returns a Userinfo containing username and password.
+func UserPassword(username, password string) *Userinfo {
+	return &Userinfo{username: username, password: password, passwordSet: true}
+}
+
+// Username returns the username.
+func (u *Userinfo) Username() string {
+	if u == nil {
+		return ""
+	}
+	return u.username
+}
+
+// Password returns the password in case it is set, and whether it is set.
+func (u *Userinfo) Password() (string, bool) {
+	if u == nil {
+		return "", false
+	}
+	return u.password, u.passwordSet
+}
+
+// String returns the encoded userinfo in the form "username[:password]".
+func (u *Userinfo) String() string {
+	if u == nil {
+		return ""
+	}
+	s := escape(u.username, encodeUserPassword)
+	if u.passwordSet {
+		s += ":" + escape(u.password, encodeUserPassword)
+	}
+	return s
+}
+
+func getScheme(rawURL string) (string, string, error) {
+	for i := 0; i < len(rawURL); i++ {
+		c := rawURL[i]
+		switch {
+		case 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z':
+		case '0' <= c && c <= '9' || c == '+' || c == '-' || c == '.':
+			if i == 0 {
+				return "", rawURL, nil
+			}
+		case c == ':':
+			if i == 0 {
+				return "", "", errors.New("missing protocol scheme")
+			}
+			return rawURL[:i], rawURL[i+1:], nil
+		default:
+			return "", rawURL, nil
+		}
+	}
+	return "", rawURL, nil
+}
+
+// Parse parses a raw URL (relative or absolute) into a URL structure.
+func Parse(rawURL string) (*URL, error) {
+	uStr, frag, _ := strings.Cut(rawURL, "#")
+	u, err := parse(uStr, false)
+	if err != nil {
+		return nil, Error{Op: "parse", URL: uStr, Err: err}
+	}
+	if frag == "" {
+		return u, nil
+	}
+	if err2 := u.setFragment(frag); err2 != nil {
+		return nil, Error{Op: "parse", URL: rawURL, Err: err2}
+	}
+	return u, nil
+}
+
+// ParseRequestURI parses a raw URL received in an HTTP request (absolute URI or absolute path).
+func ParseRequestURI(rawURL string) (*URL, error) {
+	u, err := parse(rawURL, true)
+	if err != nil {
+		return nil, Error{Op: "parse", URL: rawURL, Err: err}
+	}
+	return u, nil
+}
+
+func parse(rawURL string, viaRequest bool) (*URL, error) {
+	if stringContainsCTLByte(rawURL) {
+		return nil, errors.New("net/url: invalid control character in URL")
+	}
+	if rawURL == "" && viaRequest {
+		return nil, errors.New("empty url")
+	}
+	u := &URL{}
+	if rawURL == "*" {
+		u.Path = "*"
+		return u, nil
+	}
+	scheme, rest := check getScheme(rawURL)
+	u.Scheme = strings.ToLowerASCII(scheme)
+
+	if strings.HasSuffix(rest, "?") && strings.Count(rest, "?") == 1 {
+		u.ForceQuery = true
+		rest = rest[:len(rest)-1]
+	} else {
+		r, q, _ := strings.Cut(rest, "?")
+		rest = r
+		u.RawQuery = q
+	}
+
+	if !strings.HasPrefix(rest, "/") {
+		if u.Scheme != "" {
+			u.Opaque = rest
+			return u, nil
+		}
+		if viaRequest {
+			return nil, errors.New("invalid URI for request")
+		}
+		if segment, _, _ := strings.Cut(rest, "/"); strings.Contains(segment, ":") {
+			return nil, errors.New("first path segment in URL cannot contain colon")
+		}
+	}
+
+	if (u.Scheme != "" || !viaRequest && !strings.HasPrefix(rest, "///")) && strings.HasPrefix(rest, "//") {
+		authority := rest[2:]
+		rest = ""
+		if i := strings.Index(authority, "/"); i >= 0 {
+			authority, rest = authority[:i], authority[i:]
+		}
+		user, host := check parseAuthority(u.Scheme, authority)
+		u.User = user
+		u.Host = host
+	} else if u.Scheme != "" && strings.HasPrefix(rest, "/") {
+		u.OmitHost = true
+	}
+
+	check u.setPath(rest)
+	return u, nil
+}
+
+func parseAuthority(scheme, authority string) (*Userinfo, string, error) {
+	i := strings.LastIndex(authority, "@")
+	hostPart := authority
+	if i >= 0 {
+		hostPart = authority[i+1:]
+	}
+	host := check parseHost(scheme, hostPart)
+	if i < 0 {
+		return nil, host, nil
+	}
+	userinfo := authority[:i]
+	if !validUserinfo(userinfo) {
+		return nil, "", errors.New("net/url: invalid userinfo")
+	}
+	if !strings.Contains(userinfo, ":") {
+		un := check unescape(userinfo, encodeUserPassword)
+		return User(un), host, nil
+	}
+	username, password, _ := strings.Cut(userinfo, ":")
+	username = check unescape(username, encodeUserPassword)
+	password = check unescape(password, encodeUserPassword)
+	return UserPassword(username, password), host, nil
+}
+
+func parseHost(scheme, host string) (string, error) {
+	if openIdx := strings.LastIndex(host, "["); openIdx > 0 {
+		return "", errors.New("invalid IP-literal")
+	} else if openIdx == 0 {
+		closeIdx := strings.LastIndex(host, "]")
+		if closeIdx < 0 {
+			return "", errors.New("missing ']' in host")
+		}
+		colonPort := host[closeIdx+1:]
+		if !validOptionalPort(colonPort) {
+			return "", errors.New("invalid port " + strconv.QuoteToASCII(colonPort) + " after host")
+		}
+		unescapedColonPort := check unescape(colonPort, encodeHost)
+
+		hostname := host[1:closeIdx]
+		unescapedHostname := ""
+		if zoneIdx := strings.Index(hostname, "%25"); zoneIdx >= 0 {
+			hostPart := check unescape(hostname[:zoneIdx], encodeHost)
+			zonePart := check unescape(hostname[zoneIdx:], encodeZone)
+			unescapedHostname = hostPart + zonePart
+		} else {
+			unescapedHostname = check unescape(hostname, encodeHost)
+		}
+
+		addr, err := netip.ParseAddr(unescapedHostname)
+		if err != nil {
+			return "", errors.New("invalid host: " + err.Error())
+		}
+		if addr.Is4() {
+			return "", errors.New("invalid IP-literal")
+		}
+		return "[" + unescapedHostname + "]" + unescapedColonPort, nil
+	} else if i := strings.Index(host, ":"); i != -1 {
+		lastColon := strings.LastIndex(host, ":")
+		if lastColon != i && scheme != "http" && scheme != "https" {
+			i = lastColon
+		}
+		colonPort := host[i:]
+		if !validOptionalPort(colonPort) {
+			return "", errors.New("invalid port " + strconv.QuoteToASCII(colonPort) + " after host")
+		}
+	}
+	out := check unescape(host, encodeHost)
+	return out, nil
+}
+
+func (u *URL) setPath(p string) error {
+	decoded := check unescape(p, encodePath)
+	u.Path = decoded
+	if escape(decoded, encodePath) == p {
+		u.RawPath = ""
+	} else {
+		u.RawPath = p
+	}
+	return nil
+}
+
+// EscapedPath returns the escaped form of u.Path, using u.RawPath when it is a valid
+// escaping of u.Path.
+func (u *URL) EscapedPath() string {
+	if u.RawPath != "" && validEncoded(u.RawPath, encodePath) {
+		p, err := unescape(u.RawPath, encodePath)
+		if err == nil && p == u.Path {
+			return u.RawPath
+		}
+	}
+	if u.Path == "*" {
+		return "*"
+	}
+	return escape(u.Path, encodePath)
+}
+
+func validEncoded(s string, mode int) bool {
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '!', '$', '&', '\'', '(', ')', '*', '+', ',', ';', '=', ':', '@', '[', ']', '%':
+		default:
+			if shouldEscape(s[i], mode) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func (u *URL) setFragment(f string) error {
+	frag := check unescape(f, encodeFragment)
+	u.Fragment = frag
+	if escape(frag, encodeFragment) == f {
+		u.RawFragment = ""
+	} else {
+		u.RawFragment = f
+	}
+	return nil
+}
+
+// EscapedFragment returns the escaped form of u.Fragment, using u.RawFragment when it is a
+// valid escaping of u.Fragment.
+func (u *URL) EscapedFragment() string {
+	if u.RawFragment != "" && validEncoded(u.RawFragment, encodeFragment) {
+		f, err := unescape(u.RawFragment, encodeFragment)
+		if err == nil && f == u.Fragment {
+			return u.RawFragment
+		}
+	}
+	return escape(u.Fragment, encodeFragment)
+}
+
+func validOptionalPort(port string) bool {
+	if port == "" {
+		return true
+	}
+	if port[0] != ':' {
+		return false
+	}
+	for i := 1; i < len(port); i++ {
+		if port[i] < '0' || port[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// String reassembles u into a valid URL string.
+func (u *URL) String() string {
+	buf := make([]byte, 0, len(u.Scheme)+len(u.Host)+len(u.Path)+len(u.RawQuery)+len(u.RawFragment)+16)
+	if u.Scheme != "" {
+		buf = append(buf, u.Scheme...)
+		buf = append(buf, ':')
+	}
+	if u.Opaque != "" {
+		buf = append(buf, u.Opaque...)
+	} else {
+		if u.Scheme != "" || u.Host != "" || u.User != nil {
+			if !(u.OmitHost && u.Host == "" && u.User == nil) {
+				if u.Host != "" || u.Path != "" || u.User != nil {
+					buf = append(buf, "//"...)
+				}
+				if ui := u.User; ui != nil {
+					buf = append(buf, ui.String()...)
+					buf = append(buf, '@')
+				}
+				if h := u.Host; h != "" {
+					buf = append(buf, escape(h, encodeHost)...)
+				}
+			}
+		}
+		p := u.EscapedPath()
+		if u.OmitHost && u.Host == "" && u.User == nil && strings.HasPrefix(p, "//") {
+			buf = append(buf, "%2F"...)
+			p = p[1:]
+		}
+		if p != "" && p[0] != '/' && u.Host != "" {
+			buf = append(buf, '/')
+		}
+		if len(buf) == 0 {
+			if segment, _, _ := strings.Cut(p, "/"); strings.Contains(segment, ":") {
+				buf = append(buf, "./"...)
+			}
+		}
+		buf = append(buf, p...)
+	}
+	if u.ForceQuery || u.RawQuery != "" {
+		buf = append(buf, '?')
+		buf = append(buf, u.RawQuery...)
+	}
+	if u.Fragment != "" {
+		buf = append(buf, '#')
+		buf = append(buf, u.EscapedFragment()...)
+	}
+	return string(buf)
+}
+
+// Redacted is like String but replaces any password in u.User with "xxxxx".
+func (u *URL) Redacted() string {
+	if u == nil {
+		return ""
+	}
+	ru := *u
+	if _, has := ru.User.Password(); has {
+		ru.User = UserPassword(ru.User.Username(), "xxxxx")
+	}
+	return ru.String()
+}
+
+// Values maps a string key to a list of values, typically query parameters or form values.
+type Values map[string][]string
+
+// Get gets the first value associated with key, or "" if none.
+func (v Values) Get(key string) string {
+	vs := v[key]
+	if len(vs) == 0 {
+		return ""
+	}
+	return vs[0]
+}
+
+// Set sets key to value, replacing any existing values.
+func (v Values) Set(key, value string) {
+	v[key] = []string{value}
+}
+
+// Add appends value to key's values.
+func (v Values) Add(key, value string) {
+	v[key] = append(v[key], value)
+}
+
+// Del deletes all values associated with key.
+func (v Values) Del(key string) {
+	delete(v, key)
+}
+
+// Has reports whether key is present in v.
+func (v Values) Has(key string) bool {
+	_, ok := v[key]
+	return ok
+}
+
+// Clone returns a deep copy of v.
+func (v Values) Clone() Values {
+	if v == nil {
+		return nil
+	}
+	out := make(Values, len(v))
+	for k, vs := range v {
+		cp := make([]string, len(vs))
+		copy(cp, vs)
+		out[k] = cp
+	}
+	return out
+}
+
+const defaultMaxParams = 10000
+
+// ParseQuery parses the URL-encoded query string and returns all valid key=value settings found,
+// along with the first decoding error encountered, if any.
+func ParseQuery(query string) (Values, error) {
+	m := Values{}
+	if strings.Count(query, "&")+1 > defaultMaxParams {
+		return m, errors.New("number of URL query parameters exceeded limit")
+	}
+	var firstErr error = nil
+	for query != "" {
+		key, rest, _ := strings.Cut(query, "&")
+		query = rest
+		if strings.Contains(key, ";") {
+			firstErr = errors.New("invalid semicolon separator in query")
+			continue
+		}
+		if key == "" {
+			continue
+		}
+		rawKey, rawVal, _ := strings.Cut(key, "=")
+		dk, err1 := QueryUnescape(rawKey)
+		if err1 != nil {
+			if firstErr == nil {
+				firstErr = err1
+			}
+			continue
+		}
+		dv, err2 := QueryUnescape(rawVal)
+		if err2 != nil {
+			if firstErr == nil {
+				firstErr = err2
+			}
+			continue
+		}
+		m[dk] = append(m[dk], dv)
+	}
+	return m, firstErr
+}
+
+// Encode encodes v into URL-encoded form ("bar=baz&foo=quux") sorted by key.
+func (v Values) Encode() string {
+	if len(v) == 0 {
+		return ""
+	}
+	keys := make([]string, 0, len(v))
+	for k := range v {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	buf := []byte{}
+	for _, k := range keys {
+		vs := v[k]
+		keyEsc := QueryEscape(k)
+		for _, val := range vs {
+			if len(buf) > 0 {
+				buf = append(buf, '&')
+			}
+			buf = append(buf, keyEsc...)
+			buf = append(buf, '=')
+			buf = append(buf, QueryEscape(val)...)
+		}
+	}
+	return string(buf)
+}
+
+func lastIndexByte(b []byte, c byte) int {
+	for i := len(b) - 1; i >= 0; i-- {
+		if b[i] == c {
+			return i
+		}
+	}
+	return -1
+}
+
+func resolvePath(base, ref string) string {
+	full := ""
+	if ref == "" {
+		full = base
+	} else if ref[0] != '/' {
+		i := strings.LastIndex(base, "/")
+		full = base[:i+1] + ref
+	} else {
+		full = ref
+	}
+	if full == "" {
+		return ""
+	}
+
+	dst := make([]byte, 0, len(full)+1)
+	dst = append(dst, '/')
+	elem := ""
+	remaining := full
+	found := true
+	first := true
+	for found {
+		elem, remaining, found = strings.Cut(remaining, "/")
+		switch elem {
+		case ".":
+			first = false
+			continue
+		case "..":
+			if i := lastIndexByte(dst[1:], '/'); i >= 0 {
+				dst = dst[:i+1]
+			} else {
+				dst = dst[:1]
+			}
+			first = len(dst) == 1
+		default:
+			if !first {
+				dst = append(dst, '/')
+			}
+			dst = append(dst, elem...)
+			first = false
+		}
+	}
+
+	if elem == "." || elem == ".." {
+		dst = append(dst, '/')
+	}
+	if len(dst) > 1 && dst[1] == '/' {
+		return string(dst[1:])
+	}
+	return string(dst)
+}
+
+// IsAbs reports whether u has a non-empty Scheme.
+func (u *URL) IsAbs() bool {
+	return u.Scheme != ""
+}
+
+// Parse parses ref in the context of receiver u and resolves it as ResolveReference.
+func (u *URL) Parse(ref string) (*URL, error) {
+	refURL := check Parse(ref)
+	return u.ResolveReference(refURL), nil
+}
+
+// ResolveReference resolves a URI reference to an absolute URI from base u per RFC 3986 §5.2.
+func (u *URL) ResolveReference(ref *URL) *URL {
+	res := *ref
+	if ref.Scheme == "" {
+		res.Scheme = u.Scheme
+	}
+	if ref.Scheme != "" || ref.Host != "" || ref.User != nil {
+		_ = res.setPath(resolvePath(ref.EscapedPath(), ""))
+		return &res
+	}
+	if ref.Opaque != "" {
+		res.User = nil
+		res.Host = ""
+		res.Path = ""
+		return &res
+	}
+	if ref.Path == "" && !ref.ForceQuery && ref.RawQuery == "" {
+		res.RawQuery = u.RawQuery
+		if ref.Fragment == "" {
+			res.Fragment = u.Fragment
+			res.RawFragment = u.RawFragment
+		}
+	}
+	if ref.Path == "" && u.Opaque != "" {
+		res.Opaque = u.Opaque
+		res.User = nil
+		res.Host = ""
+		res.Path = ""
+		return &res
+	}
+	res.Host = u.Host
+	res.User = u.User
+	_ = res.setPath(resolvePath(u.EscapedPath(), ref.EscapedPath()))
+	return &res
+}
+
+// Query parses u.RawQuery and returns the corresponding Values (silently discarding malformed pairs).
+func (u *URL) Query() Values {
+	v, _ := ParseQuery(u.RawQuery)
+	return v
+}
+
+// RequestURI returns the encoded path?query or opaque?query string for an HTTP request.
+func (u *URL) RequestURI() string {
+	result := u.Opaque
+	if result == "" {
+		result = u.EscapedPath()
+		if result == "" {
+			result = "/"
+		}
+	} else if strings.HasPrefix(result, "//") {
+		result = u.Scheme + ":" + result
+	}
+	if u.ForceQuery || u.RawQuery != "" {
+		result += "?" + u.RawQuery
+	}
+	return result
+}
+
+// Hostname returns u.Host with any valid numeric port and surrounding IPv6 brackets removed.
+func (u *URL) Hostname() string {
+	host, _ := splitHostPort(u.Host)
+	return host
+}
+
+// Port returns the numeric port part of u.Host without the leading colon, or "".
+func (u *URL) Port() string {
+	_, port := splitHostPort(u.Host)
+	return port
+}
+
+func splitHostPort(hostPort string) (string, string) {
+	host := hostPort
+	port := ""
+	colon := strings.LastIndex(host, ":")
+	if colon != -1 && validOptionalPort(host[colon:]) {
+		host, port = host[:colon], host[colon+1:]
+	}
+	if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
+		host = host[1 : len(host)-1]
+	}
+	return host, port
+}
+
+// Clone returns a deep copy of u.
+func (u *URL) Clone() *URL {
+	if u == nil {
+		return nil
+	}
+	cp := *u
+	if u.User != nil {
+		ui := *u.User
+		cp.User = &ui
+	}
+	return &cp
+}
+
+func validUserinfo(s string) bool {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if 'A' <= c && c <= 'Z' || 'a' <= c && c <= 'z' || '0' <= c && c <= '9' {
+			continue
+		}
+		switch c {
+		case '-', '.', '_', ':', '~', '!', '$', '&', '\'', '(', ')', '*', '+', ',', ';', '=', '%', '@':
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+func stringContainsCTLByte(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] < ' ' || s[i] == 0x7f {
+			return true
+		}
+	}
+	return false
+}

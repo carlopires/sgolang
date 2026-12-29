@@ -1497,3 +1497,70 @@ central, so it becomes a standard package.
 
 Not in W30: HTTP/2 (the TLS client offers only `http/1.1`), an HTTPS server (no TLS server yet),
 streaming bodies, redirects and cookies.
+
+
+## D204 — `Conn.PeerAddr`: TCP peer endpoint · APPROVED 2026-12-29 (user)
+
+Context: `Conn.PeerUID` reports the peer's user ID on a Unix domain socket and returns `Unsupported`
+on TCP (D60). Server programs (rate-limiting/admission control, access logs) need the remote IP and
+port of an accepted or dialed TCP connection, without opening general socket options or raw
+syscalls.
+
+**Decision.** Add `(*sgo.Conn).PeerAddr() (string, error)` (amending SGO-NET-002):
+- On a TCP connection, returns the peer's canonical `IP:PORT` (`1.2.3.4:12345` or `[::1]:12345`),
+  unwrapping any IPv4-mapped IPv6 address to IPv4 so the result is always canonical S-Go/netip text.
+- On a Unix domain socket, returns `Unsupported` (symmetric with `PeerUID` on TCP).
+- In the lab: returns the dialed endpoint on client ends, and a deterministic loopback client
+  address (`127.0.0.1:<ephemeral>` or `[::1]:<ephemeral>`, ephemeral port assigned monotonically
+  from 49152 per run) on accepted server ends; `Unsupported` on Unix. Every call is a lab choice
+  point.
+
+## D205 — Crash-safe confined files: `Dir.Rename`, `Dir.Sync`, `File.Sync` · APPROVED 2026-12-29 (user)
+
+Context: S-Go permanently denies `cgo` (so embedded C databases like SQLite are outside the
+language), and `Dir` has `Create`/`WriteFile`/`Remove` but no atomic rename or durability sync.
+Programs that persist declarative state or configuration on disk need the standard POSIX durability
+idiom (`Create` temp file → `Write` → `File.Sync` → `Close` → `Dir.Rename` → `Dir.Sync`), still
+strictly confined beneath the granted directory.
+
+**Decision.** Amend SGO-FILE-002 and SGO-FILE-003:
+- `(*sgo.Dir).Rename(oldpath, newpath string) error`: atomically renames `oldpath` to `newpath`
+  within the same directory grant (`renameat`). Refused on a read-only `Dir` (`MissingCapability`,
+  as `Dir.Remove` and `Dir.Mkdir`). Both
+  paths resolve their parent directories beneath the grant (no `..`, no symlinks in parent
+  components, empty path is `PathRejected`); after `renameat`, both parents are re-verified against
+  concurrent renames (`PathRaced`, W12 R6). In the lab: atomic entry move in the in-memory tree
+  (refusing moving a directory into itself/a descendant with `PathRejected`, matching POSIX errors
+  for missing source, dir/file mismatch, or non-empty target directory).
+- `(*sgo.Dir).Sync() error`: flushes the directory itself (`fsync` on the directory descriptor);
+  in the lab, a choice point returning `nil` (or `Cancelled`).
+- `(*sgo.File).Sync() error`: flushes the open file handle (`fsync` on the file descriptor, checked
+  under the scope/open/cancellation rules of `sgoHandleBegin`); in the lab, a choice point returning
+  `nil` (or `Cancelled`).
+
+## D206 — `std/net/netip`, `std/time` UTC RFC 3339, and `std/net/url` · APPROVED 2026-12-29 (user)
+
+Context: W30 introduced an internal IP-literal parser inside `std/net/http` (`netip.sgo`), `std/time`
+has only `Duration` (no UTC timestamp formatting/parsing), and `std/net/url` does not exist yet.
+Server and client applications (such as `unweb`) need canonical IP/prefix types (comparable value
+types usable as map keys), RFC 3339 timestamps from caller-supplied `WallClock` epochs, and URL /
+query parsing matching Go's rules.
+
+**Decision.** W31 adds three pure-S-Go standard library surfaces (compiled under user admission
+rules, zero capabilities, zero package state, idiomatic `check` error propagation):
+- `std/net/netip` (SGO-STD-035): value types `Addr`, `AddrPort`, `Prefix` (comparable, shareable,
+  usable as map keys), `ParseAddr`, `ParseAddrPort`, `ParsePrefix`, `AddrFrom4`, `AddrFrom16`,
+  `AddrFromSlice`, `AddrPortFrom`, `PrefixFrom`, `IPv4Unspecified`, `IPv6Unspecified`,
+  `IPv6Loopback`, and Go's methods (`Port() int`, `Bits() int` since S-Go has no `uint16`). Checked
+  differentially against Go's `net/netip`; `std/net/http` uses `std/net/netip` directly.
+- `std/time` UTC / RFC 3339 (SGO-STD-010 v2): `FormatRFC3339(unixSec int) string`,
+  `FormatRFC3339Millis(unixMs int) string`, `ParseRFC3339(s string) (int, error)`,
+  `ParseRFC3339Millis(s string) (int, error)`, `UnixDate(unixSec int) (int, int, int, int, int, int, int)`
+  (`year, month, day, hour, min, sec, weekday`), and `DateUnix(year, month, day, hour, min, sec int) int`.
+  No ambient clock; callers pass epochs from `WallClock` or certificates. Checked differentially
+  against Go's `time`.
+- `std/net/url` (SGO-STD-036): `URL`, `Userinfo`, `Values`, `Parse`, `ParseRequestURI`,
+  `ParseQuery`, `QueryEscape`, `QueryUnescape`, `PathEscape`, `PathUnescape`, `User`,
+  `UserPassword`, and Go's methods (`String`, `RequestURI`, `Hostname`, `Port`, `EscapedPath`,
+  `EscapedFragment`, `Query`, `ResolveReference`, `Values.Get/Set/Add/Del/Has/Encode`). Checked
+  differentially against Go's `net/url`.

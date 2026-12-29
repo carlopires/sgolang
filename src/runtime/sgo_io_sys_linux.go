@@ -39,6 +39,7 @@ const (
 	sgoEEXIST    = 17
 	sgoENOTDIR   = 20
 	sgoEISDIR    = 21
+	sgoEINVAL    = 22
 	sgoELOOP     = 40
 	sgoENOTEMPTY = 39
 )
@@ -99,6 +100,15 @@ func sgoUnlinkat(dirfd int32, path *byte, flags int32) int32 {
 	KeepAlive(path)
 	return r
 }
+
+func sgoRenameat(oldfd int32, oldpath *byte, newfd int32, newpath *byte) int32 {
+	r := sgoSys(sgoSYS_renameat, uintptr(int64(oldfd)), uintptr(unsafe.Pointer(oldpath)), uintptr(int64(newfd)), uintptr(unsafe.Pointer(newpath)))
+	KeepAlive(oldpath)
+	KeepAlive(newpath)
+	return r
+}
+
+func sgoFsync(fd int32) int32 { return sgoSys(sgoSYS_fsync, uintptr(fd), 0, 0, 0) }
 
 // sgoOpenHow is struct open_how (flags, mode, resolve) of openat2.
 type sgoOpenHow struct{ flags, mode, resolve uint64 }

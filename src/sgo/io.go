@@ -14,6 +14,8 @@ func runtime_argPath(i int, file bool, op string) (g int, name string, ro bool, 
 func runtime_dirIsDir(g int, path string) error
 func runtime_dirMkdir(g int, path string) error
 func runtime_dirRemove(g int, path string) error
+func runtime_dirRename(g int, oldpath, newpath string) error
+func runtime_dirSync(g int, path string) error
 func runtime_dirOpen(task, nurs unsafe.Pointer, g int, path string, write bool) (unsafe.Pointer, error)
 func runtime_dirReadFile(g int, path string) (string, error)
 func runtime_dirList(g int, path string) ([]string, error)
@@ -21,6 +23,7 @@ func runtime_dirWriteFile(g int, path, data string) error
 func runtime_read(h unsafe.Pointer, max int) (string, error)
 func runtime_ioWrite(h unsafe.Pointer, s string) (int, error)
 func runtime_fileSize(h unsafe.Pointer) (int, error)
+func runtime_fileSync(h unsafe.Pointer) error
 func runtime_close(h unsafe.Pointer, op string) error
 func runtime_resMove(h, task, nurs unsafe.Pointer) error
 func runtime_resOwn(task, nurs, key unsafe.Pointer, release func(bool) error)
@@ -30,6 +33,7 @@ func runtime_dial(task, nurs unsafe.Pointer, addr string) (unsafe.Pointer, error
 func runtime_listen(task, nurs unsafe.Pointer, addr string) (unsafe.Pointer, error)
 func runtime_accept(h, task, nurs unsafe.Pointer) (unsafe.Pointer, error)
 func runtime_peerUID(h unsafe.Pointer) (int, error)
+func runtime_peerAddr(h unsafe.Pointer) (string, error)
 func runtime_dialerNew(task, nurs unsafe.Pointer, endpoints []string) unsafe.Pointer
 func runtime_dialerDial(h, task, nurs unsafe.Pointer, addr string) (unsafe.Pointer, error)
 func runtime_dialerResolve(h unsafe.Pointer, host, family string) ([]string, error)
@@ -191,6 +195,25 @@ func (d *Dir) Mkdir(path string) error {
 	return runtime_dirMkdir(d.g, p)
 }
 
+// Rename atomically renames oldpath to newpath within d (D205).
+func (d *Dir) Rename(oldpath, newpath string) error {
+	op := d.path("Dir.Rename", oldpath)
+	np := d.path("Dir.Rename", newpath)
+	if d.readOnly {
+		runtime_fail("MissingCapability", "Dir.Rename on a read-only handle")
+	}
+	return runtime_dirRename(d.g, op, np)
+}
+
+// Sync flushes the directory d to storage (D205).
+func (d *Dir) Sync() error {
+	p := ""
+	if d.sub != "" {
+		p = d.sub[:len(d.sub)-1]
+	}
+	return runtime_dirSync(d.g, p)
+}
+
 // Sub returns a handle that permits only paths under the directory path.
 func (d *Dir) Sub(path string) (*Dir, error) {
 	p := d.path("Dir.Sub", path)
@@ -251,6 +274,9 @@ func (f *File) Write(s string) (int, error) { return runtime_ioWrite(f.h, s) }
 // Size returns the size of the file in bytes.
 func (f *File) Size() (int, error) { return runtime_fileSize(f.h) }
 
+// Sync flushes the file to storage (D205).
+func (f *File) Sync() error { return runtime_fileSync(f.h) }
+
 // Close releases the file early (SGO-RES-002).
 func (f *File) Close() error { return runtime_close(f.h, "File.Close") }
 
@@ -306,6 +332,10 @@ func (c *Conn) Write(s string) (int, error) { return runtime_ioWrite(c.h, s) }
 // PeerUID returns the user ID of the process at the other end of a Unix domain socket
 // connection; on a TCP connection it returns an Unsupported error (D60).
 func (c *Conn) PeerUID() (int, error) { return runtime_peerUID(c.h) }
+
+// PeerAddr returns the canonical IP:PORT of the peer on a TCP connection; on a Unix domain socket
+// connection it returns an Unsupported error (D204).
+func (c *Conn) PeerAddr() (string, error) { return runtime_peerAddr(c.h) }
 
 // Close releases the connection early (SGO-RES-002).
 func (c *Conn) Close() error { return runtime_close(c.h, "Conn.Close") }

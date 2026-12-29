@@ -3225,8 +3225,8 @@ func (s *state) exprCheckPtr(n ir.Node, checkPtrOK bool) *ssa.Value {
 	case ir.OCONV:
 		n := n.(*ir.ConvExpr)
 		x := s.expr(n.X)
-		if s.sgoSource() {
-			s.sgoConvCheck(n.X.Type(), n.Type(), x) // byte(i), byte(r), rune(i): IntegerOverflow (SGO-TYPE-007, SGO-TYPE-008)
+		if n.SGoChecked {
+			s.sgoConvCheck(n.X.Type(), n.Type(), x) // byte(i), byte(r), rune(i), uint*(i), int(f): IntegerOverflow
 		}
 		return s.conv(n, x, n.X.Type(), n.Type())
 

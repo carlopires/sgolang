@@ -115,7 +115,7 @@ func sgoFakeRemote(g *sgoNetGrant) (h *sgoHandle, e *sgoIOErr, ok bool) {
 		}
 		sgoChanClose(in)
 		h := sgoHandleNew(sgoHConn, -1, addr)
-		h.conn = &sgoFakeConn{in: in, out: out, addr: addr}
+		h.conn = &sgoFakeConn{in: in, out: out, addr: addr, peer: addr}
 		return h, nil, true
 	}
 	return nil, nil, false
@@ -131,11 +131,15 @@ type sgoFakeConn struct {
 	pend    string   // the rest of a chunk longer than a Read's max
 	backlog *sgoChan // listeners: pending server ends (*sgoFakeConn)
 	addr    string
+	peer    string // PeerAddr of a TCP connection (D204)
 	unix    bool
 }
 
 // sgoFakeListeners are the open fake listeners of the run (serialized by the baton).
 var sgoFakeListeners []*sgoFakeConn
+
+// sgoFakeEphemeral assigns deterministic client ports for lab PeerAddr on accepted TCP sockets.
+var sgoFakeEphemeral uint16 = 49152
 
 func sgoFakeListen(g *sgoNetGrant) (*sgoHandle, *sgoIOErr) {
 	sgoLabPoint()
@@ -170,8 +174,25 @@ func sgoFakeDial(g *sgoNetGrant) (*sgoHandle, *sgoIOErr) {
 		return nil, &sgoIOErr{kind: "ConnectionRefused"}
 	}
 	a, b := sgoChanNew(sgoFakeChunks), sgoChanNew(sgoFakeChunks)
-	client := &sgoFakeConn{in: a, out: b, addr: g.addr, unix: g.unix}
-	server := &sgoFakeConn{in: b, out: a, addr: g.addr, unix: g.unix}
+	var clientPeer, serverPeer string
+	if !g.unix {
+		clientPeer = sgoFormatAddr(g, g.port)
+		p := sgoFakeEphemeral
+		sgoFakeEphemeral++
+		if sgoFakeEphemeral < 49152 {
+			sgoFakeEphemeral = 49152
+		}
+		var lg sgoNetGrant
+		if g.v6 {
+			lg.v6 = true
+			lg.ip[15] = 1
+		} else {
+			lg.ip[10], lg.ip[11], lg.ip[12], lg.ip[15] = 0xff, 0xff, 127, 1
+		}
+		serverPeer = sgoFormatAddr(&lg, p)
+	}
+	client := &sgoFakeConn{in: a, out: b, addr: g.addr, peer: clientPeer, unix: g.unix}
+	server := &sgoFakeConn{in: b, out: a, addr: g.addr, peer: serverPeer, unix: g.unix}
 	p, err := sgoChanReserve(l.backlog, t) // a full backlog waits, as a real connect does
 	if err != nil {
 		if err == sgoErrReserveClosed {

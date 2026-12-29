@@ -158,6 +158,73 @@ func sgoDirRemove(g int, path string) *sgoIOErr {
 	return nil
 }
 
+// sgoDirRename atomically renames oldpath to newpath within grant g (D205). Both parent
+// directories are resolved beneath the grant and re-verified after renameat (W12 R6).
+func sgoDirRename(g int, oldpath, newpath string) *sgoIOErr {
+	if sgoLab != nil {
+		return sgoFakeRename(g, oldpath, newpath)
+	}
+	root, e := sgoDirBegin(g)
+	if e != nil {
+		return e
+	}
+	if sgoDirGrants[g].ro {
+		return &sgoIOErr{kind: "ReadOnly"}
+	}
+	oldfd, oldname, e := sgoDirParent(root, oldpath)
+	if e != nil {
+		return e
+	}
+	defer sgoDirParentDone(root, oldfd)
+	newfd, newname, e := sgoDirParent(root, newpath)
+	if e != nil {
+		return e
+	}
+	defer sgoDirParentDone(root, newfd)
+	if sgoIORaceHook != nil {
+		sgoIORaceHook("effect")
+	}
+	if r := sgoRenameat(oldfd, oldname, newfd, newname); r < 0 {
+		if r == -sgoEINVAL {
+			return &sgoIOErr{kind: "PathRejected"}
+		}
+		return &sgoIOErr{kind: sgoErrKind(r)}
+	}
+	if !sgoDirParentStill(root, oldfd, oldpath) || !sgoDirParentStill(root, newfd, newpath) {
+		return &sgoIOErr{kind: "PathRaced"}
+	}
+	return nil
+}
+
+// sgoDirSync flushes directory path of grant g ("" is the grant directory) to storage (D205).
+func sgoDirSync(g int, path string) *sgoIOErr {
+	if sgoLab != nil {
+		return sgoFakeDirSync(g, path)
+	}
+	root, e := sgoDirBegin(g)
+	if e != nil {
+		return e
+	}
+	fd := root
+	if path != "" {
+		var kind string
+		if fd, kind = sgoResolve(root, path, sgoO_RDONLY|sgoO_DIRECTORY, 0); kind != "" {
+			return &sgoIOErr{kind: kind}
+		}
+		defer sgoCloseFD(fd)
+	}
+	for {
+		r := sgoFsync(fd)
+		if r == -sgoEINTR {
+			continue
+		}
+		if r < 0 {
+			return &sgoIOErr{kind: sgoErrKind(r)}
+		}
+		return nil
+	}
+}
+
 // sgoDirOpenGrant opens path in grant g as a file handle of the calling task.
 func sgoDirOpenGrant(g int, path string, write bool) (*sgoHandle, *sgoIOErr) {
 	if sgoLab != nil {

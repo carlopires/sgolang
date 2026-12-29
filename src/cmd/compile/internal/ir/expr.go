@@ -297,6 +297,11 @@ type ConvExpr struct {
 	// expressions.
 	ElemRType     Node `mknode:"-"`
 	ElemElemRType Node `mknode:"-"`
+
+	// SGoChecked marks a user-written conversion in S-Go code (SGO-TYPE-007/008/009,
+	// SGO-FLOAT-003), so compiler-synthesized conversions from walk (e.g. switch lookup tables)
+	// are not checked as user conversions.
+	SGoChecked bool
 }
 
 func NewConvExpr(pos src.XPos, op Op, typ *types.Type, x Node) *ConvExpr {

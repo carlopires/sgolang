@@ -1,3 +1,3 @@
 module example.com/permit-negative-capacity
 
-sgo 0.25.0
+sgo 0.26.0

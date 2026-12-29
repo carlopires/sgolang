@@ -1177,6 +1177,31 @@
       "blockers": [],
       "commit": "967c7ad755",
       "completion_note": "Frozen at spec 0.25.0 (D203): std/bufio (SGO-STD-033) and std/net/http (SGO-STD-034). Messages are read and written with the rules and error texts of Go net/http and net/textproto over any byte stream, under explicit Limits, including the request-smuggling defences; test-std-http.py reads 97 ordinary and hostile messages identically to Go and checks that what S-Go writes reads the same in Go. Serve, ServeConn and ClientConn follow the S-Go shape: connections accepted into the server's nursery, one task and one sgo.Copy of the handler per connection, every read and handler call in a CancelAfter scope, refusals answered as Go's server answers them and confined to their connection, shutdown by cancellation; test-http-live.py runs them against Go's net/http client and server over HTTP and HTTPS. sgo/examples/httpserver moved onto std/net/http; sgo/examples/https fetches a page over TLS 1.3 with the pinned roots (the HTTPS example deferred since W28)."
+    },
+    {
+      "id": "W31",
+      "title": "Runtime I/O foundations (PeerAddr, Rename, Sync) and std/net/netip, std/time RFC 3339, std/net/url",
+      "depends_on": [
+        "W30"
+      ],
+      "risk": "medium",
+      "status": "passed",
+      "plan_section": "sgo/docs/w31-plan.md (D204-D206)",
+      "deliverables": [
+        "Conn.PeerAddr (SGO-NET-002 v5, D204) in production and lab",
+        "Dir.Rename, Dir.Sync, File.Sync (SGO-FILE-002 v6, SGO-FILE-003 v4, D205) in production and lab",
+        "std/net/netip (SGO-STD-035, D206) checked against Go net/netip; std/net/http wired onto it",
+        "std/time UTC / RFC 3339 (SGO-STD-010 v2, D206) checked against Go time",
+        "std/net/url (SGO-STD-036, D206) checked against Go net/url",
+        "a spec minor version (0.26.0)"
+      ],
+      "acceptance_case_ids": [],
+      "evidence": [
+        "sgo/evidence/w31/README.md"
+      ],
+      "blockers": [],
+      "commit": "w31",
+      "completion_note": "Frozen at spec 0.26.0 (D204-D206): Conn.PeerAddr (SGO-NET-002 v5), Dir.Rename and Dir.Sync (SGO-FILE-002 v6), File.Sync (SGO-FILE-003 v4), std/net/netip (SGO-STD-035; std/net/http refactored onto it), std/time UTC and RFC 3339 (SGO-STD-010 v2), std/net/url (SGO-STD-036), and compiler fix for dense-switch lookup-table conversion checks (ConvExpr.SGoChecked). Verified locally on darwin/arm64 (823/823 conformance, 36 std packages / 83 tests, 8,349 netip / 441 url / 12,091 std-diff / 97 http differential checks with 0 diffs, runtime lane + -race, examples, lab, all spec/TCB/API/guarantee/license gates, and 3-target cross-compile); Linux CI runs on merge to main."
     }
   ],
   "language_policy": "One specification-defined S-Go language; no Go compatibility path. Bare go rejected; explicit nursery capabilities; missing contracts rejected transitively. Host/reference tools are external build dependencies.",

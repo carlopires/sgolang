@@ -1,0 +1,9 @@
+{
+ "kind": "run",
+ "clauses": [
+  "SGO-CTL-002",
+  "SGO-TYPE-007"
+ ],
+ "exit": 0,
+ "stdout": "true true false false true true\n"
+}
