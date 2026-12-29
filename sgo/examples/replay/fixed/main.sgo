@@ -12,9 +12,6 @@ import (
 )
 
 func main(root *sgo.Context) error {
-	got, err := transfer.Fixed(root)
-	if err != nil {
-		return err
-	}
+	got := check transfer.Fixed(root)
 	return root.Stdout().WriteString(got + "\n")
 }

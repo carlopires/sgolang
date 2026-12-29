@@ -103,9 +103,7 @@ func (cmd *Command) parse(call *Call, words []string) error {
 			i++
 			val = words[i]
 		}
-		if err := call.setFlag(f, val); err != nil {
-			return err
-		}
+		check call.setFlag(f, val)
 	}
 	return cmd.assign(call, pos)
 }

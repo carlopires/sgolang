@@ -58,26 +58,8 @@ func run(root *sgo.Context, want, alt, step, forbid string) error {
 	if r.Addr != want && (alt == "" || r.Addr != alt) {
 		return sgo.NewError("the race reached " + r.Addr + ", not " + want)
 	}
-	msg := check ReadGreeting(r.Conn)
+	msg := check r.Conn.ReadAll(256)
 	return root.Stdout().WriteString("read: " + msg)
-}
-
-// ReadGreeting reads what the peer sends until it closes the connection, up to 256 bytes. A Read
-// returns at least one byte but may return fewer than were sent (SGO-FILE-003), so one Read is
-// not a whole message.
-func ReadGreeting(c *sgo.Conn) (string, error) {
-	got := ""
-	for len(got) < 256 {
-		s, err := c.Read(256 - len(got))
-		if err != nil {
-			if sgo.IsEOF(err) {
-				return got, nil
-			}
-			return got, err
-		}
-		got = got + s
-	}
-	return got, nil
 }
 
 // failingLog fails at one step, as a Logger may (its Log returns an error).

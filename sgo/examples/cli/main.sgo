@@ -21,7 +21,6 @@ import (
 
 func main(root *sgo.Context) error {
 	args := root.Args()
-	var failure error = nil
 	nursery (n) {
 		l := check n.Listen(undisk.Addr) // the fake daemon's socket: released when the daemon's scope ends
 		check n.Start(func(task *sgo.Context, ready *sgo.Ready) error {
@@ -33,12 +32,11 @@ func main(root *sgo.Context) error {
 		} else {
 			out, err := undisk.Session(root, args)
 			check root.Stdout().WriteString(out)
-			failure = err
+			if err != nil {
+				return sgo.ExitError("undisk: " + err.Error()) // status 1, only this line on stderr (D186); cancels n
+			}
 		}
 		n.Cancel()
-	}
-	if failure != nil {
-		return sgo.ExitError("undisk: " + failure.Error()) // status 1, only this line on stderr (D186)
 	}
 	return nil
 }

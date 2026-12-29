@@ -11,7 +11,10 @@
 // body moves the winner out to the caller and the nursery releases every loser when it ends. Nothing is closed by hand, and nothing outlives Connect.
 package he
 
-import "sgo"
+import (
+	"sgo"
+	"std/strconv"
+)
 
 // The RFC 8305 delays, in milliseconds.
 const (
@@ -101,7 +104,7 @@ func Connect(task *sgo.Context, d *sgo.Dialer, host string, log Logger) (Result,
 				// The latest attempt is still running after AttemptDelay: the next one may start
 				// beside it, now or as soon as an address arrives.
 				mayStart = true
-				check say(log, "no answer from "+latest+" after "+itoa(AttemptDelay)+"ms")
+				check say(log, "no answer from "+latest+" after "+strconv.Itoa(AttemptDelay)+"ms")
 			case r := <-attempts.Next():
 				inflight--
 				if r.Err != nil {
@@ -146,16 +149,4 @@ func say(log Logger, line string) error {
 		return nil
 	}
 	return log.Log(line)
-}
-
-func itoa(v int) string {
-	if v == 0 {
-		return "0"
-	}
-	s := ""
-	for v > 0 {
-		s = string(rune('0'+v%10)) + s
-		v = v / 10
-	}
-	return s
 }

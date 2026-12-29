@@ -8,20 +8,16 @@ package main
 
 import (
 	"sgo"
+	"std/strconv"
 
 	"example.com/pipeline/pipeline"
 )
 
 func main(root *sgo.Context) error {
 	out := root.Stdout()
-	sum, err := pipeline.Run(root, 100, 4, 2, 0)
-	if err != nil {
-		return err
-	}
-	if werr := out.WriteString("sum of squares 1..100: " + pipeline.Itoa(sum) + "\n"); werr != nil {
-		return werr
-	}
-	_, err = pipeline.Run(root, 100, 4, 2, 37)
+	sum := check pipeline.Run(root, 100, 4, 2, 0)
+	check out.WriteString("sum of squares 1..100: " + strconv.Itoa(sum) + "\n")
+	_, err := pipeline.Run(root, 100, 4, 2, 37)
 	if err == nil {
 		return sgo.NewError("the bad record did not stop the pipeline")
 	}

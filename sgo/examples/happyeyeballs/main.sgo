@@ -8,7 +8,6 @@
 package main
 
 import (
-	"example.com/happyeyeballs/demo"
 	"example.com/happyeyeballs/he"
 	"sgo"
 )
@@ -48,7 +47,7 @@ func client(root *sgo.Context, d *sgo.Dialer) error {
 	if cerr != nil {
 		return cerr
 	}
-	msg := check demo.ReadGreeting(r.Conn)
+	msg := check r.Conn.ReadAll(256)
 	return root.Stdout().WriteString("reached " + r.Addr + ": " + msg)
 }
 

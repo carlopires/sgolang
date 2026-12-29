@@ -22,8 +22,6 @@ func TestMoreWorkersThanClients(t *sgo.T) error {
 
 // A second service on the same path after a shutdown: the first released its socket.
 func TestRestart(t *sgo.T) error {
-	if err := Run(t.Context(), "unix:svc.sock", 2, 2); err != nil {
-		return err
-	}
+	check Run(t.Context(), "unix:svc.sock", 2, 2)
 	return Run(t.Context(), "unix:svc.sock", 2, 2)
 }

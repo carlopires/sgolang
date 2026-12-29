@@ -45,20 +45,21 @@ This program is the conformance case
 
 ## Status
 
-Spec **0.21.0** (the current version is in [`sgo/spec/VERSION`](sgo/spec/VERSION)). The toolchain
-(`sgo build`, `run`, `check`, `test`, `fmt`, `mod`, `lab`) works on darwin/arm64, linux/amd64, and
-linux/arm64. Work packages W00–W25 are complete (W11, fixed stacks, was investigated and not
-adopted); W25 admitted `float64` with `std/math`, `strconv`, and `fmt` support. The language is still
-evolving: each spec version is frozen, and changes are recorded in
-[`sgo/spec/CHANGELOG.md`](sgo/spec/CHANGELOG.md).
+Spec **0.25.0** (the current version is in [`sgo/spec/VERSION`](sgo/spec/VERSION)). The toolchain
+(`sgo build`, `run`, `check`, `test`, `fmt`, `mod`, `lab`, `version`) works on darwin/arm64,
+linux/amd64, and linux/arm64. Work packages W00–W30 are complete (W11, fixed stacks, was
+investigated and not adopted); W26–W30 added checked `uint32`/`uint64`, pure-S-Go cryptography and
+X.509 verification, a TLS 1.3 client with pinned Mozilla roots, seeded lab entropy, `std/bufio`,
+and `std/net/http`. The language is still evolving: each spec version is frozen, and changes are
+recorded in [`sgo/spec/CHANGELOG.md`](sgo/spec/CHANGELOG.md).
 
 ## Getting started
 
 - Build from source (needs only the pinned bootstrap, fetched by the script):
   `sgo/scripts/build-stage0.sh`, which installs `pkg/tool/<os>_<arch>/sgo`.
 - Install a release archive: [`sgo/docs/INSTALL.md`](sgo/docs/INSTALL.md).
-- Examples: [`sgo/examples/`](sgo/examples/) (Happy Eyeballs, an HTTP/1.1 server, a CLI, pipeline,
-  service, lab replay).
+- Examples: [`sgo/examples/`](sgo/examples/) (Happy Eyeballs, an HTTP/1.1 server, an HTTPS client,
+  a CLI, pipeline, service, lab replay).
 
 ## Documentation
 

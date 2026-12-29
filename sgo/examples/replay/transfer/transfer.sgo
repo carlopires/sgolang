@@ -28,18 +28,14 @@ func run(c *sgo.Context, fixed bool) (string, error) {
 	credited := make(chan bool, 1)
 	nursery (n) {
 		n.Spawn(func(task *sgo.Context) error {
-			if err := report(task, log, "debit"); err != nil {
-				return err
-			}
+			check report(task, log, "debit")
 			debited <- true // one for the credit and one for the commit
 			debited <- true
 			return nil
 		})
 		n.Spawn(func(task *sgo.Context) error {
 			<-debited
-			if err := report(task, log, "credit"); err != nil {
-				return err
-			}
+			check report(task, log, "credit")
 			credited <- true
 			return nil
 		})
@@ -54,10 +50,7 @@ func run(c *sgo.Context, fixed bool) (string, error) {
 	log.Close()
 	got := ""
 	for {
-		s, ok, err := log.Receive(c)
-		if err != nil {
-			return "", err
-		}
+		s, ok := check log.Receive(c)
 		if !ok {
 			return got, nil
 		}
@@ -69,9 +62,6 @@ func run(c *sgo.Context, fixed bool) (string, error) {
 }
 
 func report(task *sgo.Context, log *sgo.Channel[string], step string) error {
-	p, err := log.Reserve(task)
-	if err != nil {
-		return err
-	}
+	p := check log.Reserve(task)
 	return p.Commit(step)
 }

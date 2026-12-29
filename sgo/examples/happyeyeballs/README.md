@@ -99,8 +99,7 @@ This is an RFC 8305-based example, not a conforming implementation:
   least 10ms between attempt starts and makes no exception for hard failures; this example keeps
   the immediate fallback on purpose.
 * No TCP fallback for truncated DNS answers and no search domains (SGO-NET-003).
-* Not yet covered by a scenario: a greeting split across reads (the lab peer writes once; a
-  library `ReadAll` is W23 work). An older attempt failing after a newer one started is
-  `lab/older-fails-later` (a blackhole fails after 75 virtual seconds while the IPv4 peer answers at
-  80); two attempts connecting before the race selects either is `lab/two-connected` (the winner
-  depends on the schedule, and the sweep sees both).
+* An older attempt failing after a newer one started is `lab/older-fails-later` (a blackhole
+  fails after 75 virtual seconds while the IPv4 peer answers at 80); two attempts connecting
+  before the race selects either is `lab/two-connected` (the winner depends on the schedule, and
+  the sweep sees both).
