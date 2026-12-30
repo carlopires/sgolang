@@ -1,3 +1,3 @@
 module example.com/std-time-rfc3339
 
-sgo 0.30.0
+sgo 0.31.0

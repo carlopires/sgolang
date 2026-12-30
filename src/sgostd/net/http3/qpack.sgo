@@ -1,0 +1,352 @@
+// Copyright 2026 The S-Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+// QPACK (RFC 9204, zero dynamic table for zero head-of-line blocking) and RFC 7541 Huffman
+// codec (SGO-STD-041, D219).
+
+package http3
+
+import "std/errors"
+
+// HeaderField represents one HTTP/3 header or pseudo-header field on the QPACK wire.
+type HeaderField struct {
+	Name  string
+	Value string
+}
+
+func validFieldName(name string) bool {
+	if len(name) == 0 {
+		return false
+	}
+	start := 0
+	if name[0] == ':' {
+		if len(name) < 2 {
+			return false
+		}
+		start = 1
+	}
+	for i := start; i < len(name); i++ {
+		c := name[i]
+		if 'A' <= c && c <= 'Z' {
+			return false
+		}
+		if ('a' <= c && c <= 'z') || ('0' <= c && c <= '9') {
+			continue
+		}
+		switch c {
+		case '!', '#', '$', '%', '&', '\'', '*', '+', '-', '.', '^', '_', '`', '|', '~':
+			continue
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+func validFieldValue(val string) bool {
+	for i := 0; i < len(val); i++ {
+		c := val[i]
+		if c == 0 || c == '\r' || c == '\n' {
+			return false
+		}
+		if c < 0x20 && c != '\t' {
+			return false
+		}
+		if c == 0x7f {
+			return false
+		}
+	}
+	return true
+}
+
+func appendPrefixInt(dst []byte, prefixBits int, firstMask byte, v int) []byte {
+	one := 1
+	maxPrefix := (one << uint64(prefixBits)) - 1
+	if v < maxPrefix {
+		return append(dst, firstMask|byte(v))
+	}
+	dst = append(dst, firstMask|byte(maxPrefix))
+	v -= maxPrefix
+	for v >= 128 {
+		dst = append(dst, byte((v&0x7f)|0x80))
+		v = v >> 7
+	}
+	return append(dst, byte(v))
+}
+
+func consumePrefixInt(src []byte, prefixBits int) (int, int, bool) {
+	if len(src) == 0 {
+		return 0, 0, false
+	}
+	one := 1
+	maxPrefix := (one << uint64(prefixBits)) - 1
+	v := int(src[0]) & maxPrefix
+	if v < maxPrefix {
+		return v, 1, true
+	}
+	pos := 1
+	var shift uint64 = 0
+	for {
+		if pos >= len(src) {
+			return 0, 0, false
+		}
+		b := src[pos]
+		pos++
+		if shift > 28 {
+			return 0, 0, false
+		}
+		add := int(b&0x7f) << shift
+		v += add
+		if v > 1073741824 {
+			return 0, 0, false
+		}
+		if b&0x80 == 0 {
+			return v, pos, true
+		}
+		shift += 7
+	}
+}
+
+func huffmanEncodedLen(s string) int {
+	bits := 0
+	for i := 0; i < len(s); i++ {
+		bits += int(huffmanCodeLen.Get()[s[i]])
+	}
+	return (bits + 7) / 8
+}
+
+func huffmanEncode(s string) []byte {
+	out := make([]byte, 0, huffmanEncodedLen(s))
+	var acc uint64 = 0
+	var one uint64 = 1
+	nbits := 0
+	for i := 0; i < len(s); i++ {
+		ch := s[i]
+		clen := int(huffmanCodeLen.Get()[ch])
+		code := uint64(huffmanCodes.Get()[ch])
+		acc = (acc << uint64(clen)) | code
+		nbits += clen
+		for nbits >= 8 {
+			nbits -= 8
+			out = append(out, byte((acc>>uint64(nbits))&0xff))
+			if nbits == 0 {
+				acc = 0
+			} else {
+				acc = acc & ((one << uint64(nbits)) - 1)
+			}
+		}
+	}
+	if nbits > 0 {
+		pad := 8 - nbits
+		padMask := (one << uint64(pad)) - 1
+		out = append(out, byte(((acc<<uint64(pad))|padMask)&0xff))
+	}
+	return out
+}
+
+func huffmanDecode(src []byte) (string, error) {
+	out := make([]byte, 0, len(src)*2)
+	var acc uint64 = 0
+	var one uint64 = 1
+	nbits := 0
+	pos := 0
+	for {
+		for nbits < 30 && pos < len(src) {
+			acc = (acc << 8) | uint64(src[pos])
+			nbits += 8
+			pos++
+		}
+		matched := false
+		for _, g := range huffmanGroups.Get() {
+			if nbits < g.bits {
+				break
+			}
+			mask := (one << uint64(g.bits)) - 1
+			code := uint32((acc >> uint64(nbits-g.bits)) & mask)
+			if code >= g.minCode && code < g.minCode+g.count {
+				out = append(out, huffmanSortedSyms.Get()[g.base+int(code-g.minCode)])
+				nbits -= g.bits
+				if nbits == 0 {
+					acc = 0
+				} else {
+					acc = acc & ((one << uint64(nbits)) - 1)
+				}
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			if pos < len(src) {
+				return "", errors.New("http3: invalid QPACK Huffman code")
+			}
+			if nbits > 7 {
+				return "", errors.New("http3: invalid QPACK Huffman padding length")
+			}
+			if nbits > 0 {
+				want := (one << uint64(nbits)) - 1
+				if acc != want {
+					return "", errors.New("http3: invalid QPACK Huffman padding bits")
+				}
+			}
+			break
+		}
+	}
+	return string(out), nil
+}
+
+func appendQPACKString(dst []byte, prefixBits int, baseMask byte, huffBit byte, s string) []byte {
+	hlen := huffmanEncodedLen(s)
+	if hlen < len(s) {
+		enc := huffmanEncode(s)
+		dst = appendPrefixInt(dst, prefixBits, baseMask|huffBit, len(enc))
+		return append(dst, enc...)
+	}
+	dst = appendPrefixInt(dst, prefixBits, baseMask, len(s))
+	return append(dst, []byte(s)...)
+}
+
+func consumeQPACKString(src []byte, prefixBits int, huffBit byte) (string, int, error) {
+	if len(src) == 0 {
+		return "", 0, errors.New("http3: truncated QPACK string")
+	}
+	isHuff := src[0]&huffBit != 0
+	slen, n, ok := consumePrefixInt(src, prefixBits)
+	if !ok || n+slen > len(src) {
+		return "", 0, errors.New("http3: truncated QPACK string payload")
+	}
+	raw := src[n : n+slen]
+	if isHuff {
+		s := check huffmanDecode(raw)
+		return s, n + slen, nil
+	}
+	return string(raw), n + slen, nil
+}
+
+// EncodeHeaders encodes HTTP/3 fields using QPACK (RFC 9204) with the 99-entry static table
+// and RFC 7541 Huffman compression (Required Insert Count = 0, Delta Base = 0).
+func EncodeHeaders(fields []HeaderField) ([]byte, error) {
+	out := make([]byte, 0, 128)
+	// Encoded Field Section Prefix: Required Insert Count = 0, Delta Base = 0.
+	out = append(out, 0x00, 0x00)
+	for i := 0; i < len(fields); i++ {
+		f := fields[i]
+		if !validFieldName(f.Name) {
+			return nil, errors.New("http3: invalid header name " + f.Name)
+		}
+		if !validFieldValue(f.Value) {
+			return nil, errors.New("http3: invalid header value for " + f.Name)
+		}
+		exactIdx := -1
+		nameIdx := -1
+		for j, e := range qpackStaticTable.Get() {
+			if e.name == f.Name {
+				if nameIdx < 0 {
+					nameIdx = j
+				}
+				if e.value == f.Value {
+					exactIdx = j
+					break
+				}
+			}
+		}
+		if exactIdx >= 0 {
+			// Indexed Field Line (Static): 1 1 T=1 <6-bit index>
+			out = appendPrefixInt(out, 6, 0xc0, exactIdx)
+		} else if nameIdx >= 0 {
+			// Literal Field Line With Name Reference (Static): 0 1 N=0 T=1 <4-bit index>
+			out = appendPrefixInt(out, 4, 0x50, nameIdx)
+			out = appendQPACKString(out, 7, 0x00, 0x80, f.Value)
+		} else {
+			// Literal Field Line With Literal Name: 0 0 1 N=0 H <3-bit name length>
+			out = appendQPACKString(out, 3, 0x20, 0x08, f.Name)
+			out = appendQPACKString(out, 7, 0x00, 0x80, f.Value)
+		}
+	}
+	return out, nil
+}
+
+// DecodeHeaders decodes a QPACK field section (RFC 9204, zero dynamic table) enforcing maxBytes
+// per RFC 9114 section 4.2.2 (32-byte overhead per field; defaults to 65536 if maxBytes <= 0).
+func DecodeHeaders(raw []byte, maxBytes int) ([]HeaderField, error) {
+	if maxBytes <= 0 {
+		maxBytes = 65536
+	}
+	if len(raw) < 2 {
+		return nil, errors.New("http3: truncated QPACK field section prefix")
+	}
+	reqInsertCount, n1, ok1 := consumePrefixInt(raw, 8)
+	if !ok1 {
+		return nil, errors.New("http3: malformed QPACK Required Insert Count")
+	}
+	if reqInsertCount != 0 {
+		return nil, errors.New("http3: non-zero QPACK Required Insert Count (dynamic table disabled)")
+	}
+	pos := n1
+	deltaBase, n2, ok2 := consumePrefixInt(raw[pos:], 7)
+	if !ok2 {
+		return nil, errors.New("http3: malformed QPACK Delta Base")
+	}
+	if deltaBase != 0 {
+		return nil, errors.New("http3: non-zero QPACK Delta Base (dynamic table disabled)")
+	}
+	pos += n2
+
+	fields := []HeaderField{}
+	totalSize := 0
+	for pos < len(raw) {
+		b := raw[pos]
+		name := ""
+		val := ""
+		if b&0x80 != 0 {
+			// Indexed Field Line: bit 6 = T (must be 1 for static table).
+			if b&0x40 == 0 {
+				return nil, errors.New("http3: dynamic table indexed field not permitted")
+			}
+			idx, n, ok := consumePrefixInt(raw[pos:], 6)
+			if !ok || idx < 0 || idx >= len(qpackStaticTable.Get()) {
+				return nil, errors.New("http3: QPACK static index out of range")
+			}
+			pos += n
+			entry := qpackStaticTable.Get()[idx]
+			name = entry.name
+			val = entry.value
+		} else if b&0xc0 == 0x40 {
+			// Literal Field Line With Name Reference: bit 4 = T (must be 1 for static table).
+			if b&0x10 == 0 {
+				return nil, errors.New("http3: dynamic table name reference not permitted")
+			}
+			idx, n, ok := consumePrefixInt(raw[pos:], 4)
+			if !ok || idx < 0 || idx >= len(qpackStaticTable.Get()) {
+				return nil, errors.New("http3: QPACK static name index out of range")
+			}
+			pos += n
+			name = qpackStaticTable.Get()[idx].name
+			v, vn := check consumeQPACKString(raw[pos:], 7, 0x80)
+			pos += vn
+			val = v
+		} else if b&0xe0 == 0x20 {
+			// Literal Field Line With Literal Name: bit 3 = H, 3-bit prefix length.
+			nm, nn := check consumeQPACKString(raw[pos:], 3, 0x08)
+			pos += nn
+			v, vn := check consumeQPACKString(raw[pos:], 7, 0x80)
+			pos += vn
+			name = nm
+			val = v
+		} else {
+			return nil, errors.New("http3: post-base dynamic QPACK field line not permitted")
+		}
+		if !validFieldName(name) {
+			return nil, errors.New("http3: invalid decoded header name")
+		}
+		if !validFieldValue(val) {
+			return nil, errors.New("http3: invalid decoded header value")
+		}
+		totalSize += len(name) + len(val) + 32
+		if totalSize > maxBytes {
+			return nil, errors.New("http3: header field section exceeds limit")
+		}
+		fields = append(fields, HeaderField{Name: name, Value: val})
+	}
+	return fields, nil
+}

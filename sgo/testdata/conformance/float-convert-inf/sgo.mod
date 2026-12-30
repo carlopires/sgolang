@@ -1,3 +1,3 @@
 module example.com/float-convert-inf
 
-sgo 0.30.0
+sgo 0.31.0

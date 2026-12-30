@@ -1,3 +1,3 @@
 module example.com/permit-reserve-abort
 
-sgo 0.30.0
+sgo 0.31.0

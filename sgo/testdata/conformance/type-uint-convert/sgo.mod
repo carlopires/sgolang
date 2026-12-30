@@ -1,3 +1,3 @@
 module example.com/type-uint-convert
 
-sgo 0.30.0
+sgo 0.31.0

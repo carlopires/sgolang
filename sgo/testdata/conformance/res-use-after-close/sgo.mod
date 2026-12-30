@@ -1,4 +1,4 @@
 module example.com/res-use-after-close
 
-sgo 0.30.0
+sgo 0.31.0
 grant dir data data rw

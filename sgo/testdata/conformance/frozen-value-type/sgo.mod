@@ -1,3 +1,3 @@
 module example.com/frozen-value-type
 
-sgo 0.30.0
+sgo 0.31.0

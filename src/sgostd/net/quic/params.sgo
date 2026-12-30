@@ -1,0 +1,204 @@
+// Copyright 2026 The S-Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+// QUIC transport parameters codec (RFC 9000 section 18, RFC 9221 section 3).
+
+package quic
+
+import "std/errors"
+
+const (
+	tpOriginalDestCID       = 0x00
+	tpMaxIdleTimeout        = 0x01
+	tpMaxUDPPayloadSize     = 0x03
+	tpInitialMaxData        = 0x04
+	tpInitialMaxStreamBidiL = 0x05
+	tpInitialMaxStreamBidiR = 0x06
+	tpInitialMaxStreamUni   = 0x07
+	tpInitialMaxStreamsBidi = 0x08
+	tpInitialMaxStreamsUni  = 0x09
+	tpAckDelayExponent      = 0x0a
+	tpMaxAckDelay           = 0x0b
+	tpActiveConnIDLimit     = 0x0e
+	tpInitialSourceCID      = 0x0f
+	tpMaxDatagramFrameSize  = 0x20
+)
+
+type transportParams struct {
+	originalDestCID       []byte
+	hasOriginalDestCID    bool
+	initialSourceCID      []byte
+	hasInitialSourceCID   bool
+	maxIdleTimeoutMs      int
+	maxUDPPayloadSize     int
+	initialMaxData        int
+	initialMaxStreamBidiL int
+	initialMaxStreamBidiR int
+	initialMaxStreamUni   int
+	initialMaxStreamsBidi int
+	initialMaxStreamsUni  int
+	ackDelayExponent      int
+	maxAckDelayMs         int
+	activeConnIDLimit     int
+	maxDatagramFrameSize  int
+}
+
+func defaultTransportParams() transportParams {
+	return transportParams{
+		maxIdleTimeoutMs:      30000,
+		maxUDPPayloadSize:     65527,
+		initialMaxData:        1048576,
+		initialMaxStreamBidiL: 262144,
+		initialMaxStreamBidiR: 262144,
+		initialMaxStreamUni:   262144,
+		initialMaxStreamsBidi: 100,
+		initialMaxStreamsUni:  100,
+		ackDelayExponent:      3,
+		maxAckDelayMs:         25,
+		activeConnIDLimit:     2,
+		maxDatagramFrameSize:  0,
+	}
+}
+
+func appendTPBytes(dst []byte, id int, val []byte) ([]byte, error) {
+	dst = check AppendVarint(dst, id)
+	dst = check AppendVarint(dst, len(val))
+	return append(dst, val...), nil
+}
+
+func appendTPInt(dst []byte, id, val int) ([]byte, error) {
+	v := check AppendVarint([]byte{}, val)
+	return appendTPBytes(dst, id, v)
+}
+
+func marshalTransportParams(tp transportParams) ([]byte, error) {
+	b := []byte{}
+	if tp.hasOriginalDestCID {
+		b = check appendTPBytes(b, tpOriginalDestCID, tp.originalDestCID)
+	}
+	if tp.maxIdleTimeoutMs > 0 {
+		b = check appendTPInt(b, tpMaxIdleTimeout, tp.maxIdleTimeoutMs)
+	}
+	if tp.maxUDPPayloadSize >= 1200 && tp.maxUDPPayloadSize != 65527 {
+		b = check appendTPInt(b, tpMaxUDPPayloadSize, tp.maxUDPPayloadSize)
+	}
+	if tp.initialMaxData > 0 {
+		b = check appendTPInt(b, tpInitialMaxData, tp.initialMaxData)
+	}
+	if tp.initialMaxStreamBidiL > 0 {
+		b = check appendTPInt(b, tpInitialMaxStreamBidiL, tp.initialMaxStreamBidiL)
+	}
+	if tp.initialMaxStreamBidiR > 0 {
+		b = check appendTPInt(b, tpInitialMaxStreamBidiR, tp.initialMaxStreamBidiR)
+	}
+	if tp.initialMaxStreamUni > 0 {
+		b = check appendTPInt(b, tpInitialMaxStreamUni, tp.initialMaxStreamUni)
+	}
+	if tp.initialMaxStreamsBidi > 0 {
+		b = check appendTPInt(b, tpInitialMaxStreamsBidi, tp.initialMaxStreamsBidi)
+	}
+	if tp.initialMaxStreamsUni > 0 {
+		b = check appendTPInt(b, tpInitialMaxStreamsUni, tp.initialMaxStreamsUni)
+	}
+	if tp.ackDelayExponent != 3 {
+		b = check appendTPInt(b, tpAckDelayExponent, tp.ackDelayExponent)
+	}
+	if tp.maxAckDelayMs != 25 {
+		b = check appendTPInt(b, tpMaxAckDelay, tp.maxAckDelayMs)
+	}
+	if tp.activeConnIDLimit > 2 {
+		b = check appendTPInt(b, tpActiveConnIDLimit, tp.activeConnIDLimit)
+	}
+	if tp.hasInitialSourceCID {
+		b = check appendTPBytes(b, tpInitialSourceCID, tp.initialSourceCID)
+	}
+	if tp.maxDatagramFrameSize > 0 {
+		b = check appendTPInt(b, tpMaxDatagramFrameSize, tp.maxDatagramFrameSize)
+	}
+	return b, nil
+}
+
+func parseTransportParams(raw []byte) (transportParams, error) {
+	tp := transportParams{
+		maxUDPPayloadSize: 65527,
+		ackDelayExponent:  3,
+		maxAckDelayMs:     25,
+		activeConnIDLimit: 2,
+	}
+	seen := map[int]bool{}
+	pos := 0
+	for pos < len(raw) {
+		id, n1, ok1 := ConsumeVarint(raw[pos:])
+		if !ok1 {
+			return tp, errors.New("quic: malformed transport parameter id")
+		}
+		pos += n1
+		vlen, n2, ok2 := ConsumeVarint(raw[pos:])
+		if !ok2 || vlen < 0 || pos+n2+vlen > len(raw) {
+			return tp, errors.New("quic: malformed transport parameter length")
+		}
+		pos += n2
+		val := raw[pos : pos+vlen]
+		pos += vlen
+		if seen[id] {
+			return tp, errors.New("quic: duplicate transport parameter")
+		}
+		seen[id] = true
+		switch id {
+		case tpOriginalDestCID:
+			tp.originalDestCID = append([]byte{}, val...)
+			tp.hasOriginalDestCID = true
+		case tpInitialSourceCID:
+			tp.initialSourceCID = append([]byte{}, val...)
+			tp.hasInitialSourceCID = true
+		case tpMaxIdleTimeout, tpMaxUDPPayloadSize, tpInitialMaxData,
+			tpInitialMaxStreamBidiL, tpInitialMaxStreamBidiR, tpInitialMaxStreamUni,
+			tpInitialMaxStreamsBidi, tpInitialMaxStreamsUni, tpAckDelayExponent,
+			tpMaxAckDelay, tpActiveConnIDLimit, tpMaxDatagramFrameSize:
+			iv, vn, ok := ConsumeVarint(val)
+			if !ok || vn != len(val) {
+				return tp, errors.New("quic: malformed integer transport parameter")
+			}
+			switch id {
+			case tpMaxIdleTimeout:
+				tp.maxIdleTimeoutMs = iv
+			case tpMaxUDPPayloadSize:
+				if iv < 1200 {
+					return tp, errors.New("quic: max_udp_payload_size below 1200")
+				}
+				tp.maxUDPPayloadSize = iv
+			case tpInitialMaxData:
+				tp.initialMaxData = iv
+			case tpInitialMaxStreamBidiL:
+				tp.initialMaxStreamBidiL = iv
+			case tpInitialMaxStreamBidiR:
+				tp.initialMaxStreamBidiR = iv
+			case tpInitialMaxStreamUni:
+				tp.initialMaxStreamUni = iv
+			case tpInitialMaxStreamsBidi:
+				tp.initialMaxStreamsBidi = iv
+			case tpInitialMaxStreamsUni:
+				tp.initialMaxStreamsUni = iv
+			case tpAckDelayExponent:
+				if iv > 20 {
+					return tp, errors.New("quic: ack_delay_exponent > 20")
+				}
+				tp.ackDelayExponent = iv
+			case tpMaxAckDelay:
+				if iv >= 16384 {
+					return tp, errors.New("quic: max_ack_delay >= 2^14")
+				}
+				tp.maxAckDelayMs = iv
+			case tpActiveConnIDLimit:
+				if iv < 2 {
+					return tp, errors.New("quic: active_connection_id_limit < 2")
+				}
+				tp.activeConnIDLimit = iv
+			case tpMaxDatagramFrameSize:
+				tp.maxDatagramFrameSize = iv
+			}
+		}
+	}
+	return tp, nil
+}

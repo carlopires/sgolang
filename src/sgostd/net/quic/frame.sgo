@@ -1,0 +1,449 @@
+// Copyright 2026 The S-Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+// QUIC v1 frame encoder and decoder (RFC 9000 section 19, RFC 9221 section 4).
+
+package quic
+
+import "std/errors"
+
+const (
+	framePadding         = 0x00
+	framePing            = 0x01
+	frameAck             = 0x02
+	frameAckECN          = 0x03
+	frameResetStream     = 0x04
+	frameStopSending     = 0x05
+	frameCrypto          = 0x06
+	frameNewToken        = 0x07
+	frameStreamBase      = 0x08 // 0x08..0x0f (FIN=0x01, LEN=0x02, OFF=0x04)
+	frameMaxData         = 0x10
+	frameMaxStreamData   = 0x11
+	frameMaxStreamsBidi  = 0x12
+	frameMaxStreamsUni   = 0x13
+	frameDataBlocked     = 0x14
+	frameStreamBlocked   = 0x15
+	frameStreamsBlkBidi  = 0x16
+	frameStreamsBlkUni   = 0x17
+	frameNewConnID       = 0x18
+	frameRetireConnID    = 0x19
+	framePathChallenge   = 0x1a
+	framePathResponse    = 0x1b
+	frameConnClose       = 0x1c
+	frameConnCloseApp    = 0x1d
+	frameHandshakeDone   = 0x1e
+	frameDatagramNoLen   = 0x30
+	frameDatagramWithLen = 0x31
+)
+
+type ackRange struct {
+	lo int // inclusive
+	hi int // inclusive
+}
+
+type quicFrame struct {
+	typ       int
+	streamID  int
+	offset    int
+	fin       bool
+	data      []byte
+	errorCode int
+	frameType int
+	reason    string
+	maxVal    int
+	ackDelay  int
+	ackRanges []ackRange
+	isApp     bool
+	seq       int
+	retire    int
+}
+
+func appendAckFrame(dst []byte, ranges []ackRange, delay int) ([]byte, error) {
+	if len(ranges) == 0 {
+		return dst, errors.New("quic: empty ack ranges")
+	}
+	// ranges are sorted descending (highest range first).
+	largest := ranges[0].hi
+	firstRange := ranges[0].hi - ranges[0].lo
+	dst = append(dst, frameAck)
+	dst = check AppendVarint(dst, largest)
+	dst = check AppendVarint(dst, delay)
+	dst = check AppendVarint(dst, len(ranges)-1)
+	dst = check AppendVarint(dst, firstRange)
+	prevLo := ranges[0].lo
+	for i := 1; i < len(ranges); i++ {
+		gap := prevLo - ranges[i].hi - 2
+		if gap < 0 {
+			return nil, errors.New("quic: overlapping ack ranges")
+		}
+		rng := ranges[i].hi - ranges[i].lo
+		dst = check AppendVarint(dst, gap)
+		dst = check AppendVarint(dst, rng)
+		prevLo = ranges[i].lo
+	}
+	return dst, nil
+}
+
+func appendFrame(dst []byte, f quicFrame) ([]byte, error) {
+	switch f.typ {
+	case framePadding:
+		return append(dst, 0x00), nil
+	case framePing:
+		return append(dst, framePing), nil
+	case frameAck:
+		return appendAckFrame(dst, f.ackRanges, f.ackDelay)
+	case frameCrypto:
+		dst = append(dst, frameCrypto)
+		dst = check AppendVarint(dst, f.offset)
+		dst = check AppendVarint(dst, len(f.data))
+		return append(dst, f.data...), nil
+	case frameStreamBase:
+		t := frameStreamBase | 0x02 // always include LEN bit for clean multiplexing
+		if f.offset > 0 {
+			t = t | 0x04
+		}
+		if f.fin {
+			t = t | 0x01
+		}
+		dst = append(dst, byte(t))
+		dst = check AppendVarint(dst, f.streamID)
+		if f.offset > 0 {
+			dst = check AppendVarint(dst, f.offset)
+		}
+		dst = check AppendVarint(dst, len(f.data))
+		return append(dst, f.data...), nil
+	case frameResetStream:
+		dst = append(dst, frameResetStream)
+		dst = check AppendVarint(dst, f.streamID)
+		dst = check AppendVarint(dst, f.errorCode)
+		dst = check AppendVarint(dst, f.offset)
+		return dst, nil
+	case frameStopSending:
+		dst = append(dst, frameStopSending)
+		dst = check AppendVarint(dst, f.streamID)
+		dst = check AppendVarint(dst, f.errorCode)
+		return dst, nil
+	case frameMaxData:
+		dst = append(dst, frameMaxData)
+		dst = check AppendVarint(dst, f.maxVal)
+		return dst, nil
+	case frameMaxStreamData:
+		dst = append(dst, frameMaxStreamData)
+		dst = check AppendVarint(dst, f.streamID)
+		dst = check AppendVarint(dst, f.maxVal)
+		return dst, nil
+	case frameMaxStreamsBidi, frameMaxStreamsUni:
+		dst = append(dst, byte(f.typ))
+		dst = check AppendVarint(dst, f.maxVal)
+		return dst, nil
+	case framePathChallenge, framePathResponse:
+		if len(f.data) != 8 {
+			return nil, errors.New("quic: path challenge/response must be 8 bytes")
+		}
+		dst = append(dst, byte(f.typ))
+		return append(dst, f.data...), nil
+	case frameConnClose, frameConnCloseApp:
+		if f.isApp || f.typ == frameConnCloseApp {
+			dst = append(dst, frameConnCloseApp)
+			dst = check AppendVarint(dst, f.errorCode)
+		} else {
+			dst = append(dst, frameConnClose)
+			dst = check AppendVarint(dst, f.errorCode)
+			dst = check AppendVarint(dst, f.frameType)
+		}
+		rb := []byte(f.reason)
+		dst = check AppendVarint(dst, len(rb))
+		return append(dst, rb...), nil
+	case frameHandshakeDone:
+		return append(dst, frameHandshakeDone), nil
+	case frameDatagramWithLen:
+		dst = append(dst, frameDatagramWithLen)
+		dst = check AppendVarint(dst, len(f.data))
+		return append(dst, f.data...), nil
+	}
+	return nil, errors.New("quic: unsupported frame type")
+}
+
+func isAckElicitingFrame(typ int) bool {
+	if typ == framePadding || typ == frameAck || typ == frameAckECN || typ == frameConnClose || typ == frameConnCloseApp {
+		return false
+	}
+	return true
+}
+
+func parseFrames(payload []byte) ([]quicFrame, bool, error) {
+	out := []quicFrame{}
+	ackEliciting := false
+	pos := 0
+	for pos < len(payload) {
+		ft, n, ok := ConsumeVarint(payload[pos:])
+		if !ok {
+			return nil, false, errors.New("quic: malformed frame type")
+		}
+		pos += n
+		if ft == framePadding {
+			for pos < len(payload) && payload[pos] == 0 {
+				pos++
+			}
+			continue
+		}
+		if isAckElicitingFrame(ft) {
+			ackEliciting = true
+		}
+		switch {
+		case ft == framePing:
+			out = append(out, quicFrame{typ: framePing})
+		case ft == frameAck || ft == frameAckECN:
+			largest, n1, ok1 := ConsumeVarint(payload[pos:])
+			if !ok1 {
+				return nil, false, errors.New("quic: malformed ACK largest")
+			}
+			pos += n1
+			delay, n2, ok2 := ConsumeVarint(payload[pos:])
+			if !ok2 {
+				return nil, false, errors.New("quic: malformed ACK delay")
+			}
+			pos += n2
+			rcount, n3, ok3 := ConsumeVarint(payload[pos:])
+			if !ok3 || rcount > 1024 {
+				return nil, false, errors.New("quic: malformed ACK range count")
+			}
+			pos += n3
+			firstRng, n4, ok4 := ConsumeVarint(payload[pos:])
+			if !ok4 || firstRng > largest {
+				return nil, false, errors.New("quic: malformed ACK first range")
+			}
+			pos += n4
+			lo := largest - firstRng
+			ranges := []ackRange{{lo: lo, hi: largest}}
+			for i := 0; i < rcount; i++ {
+				gap, ng, okg := ConsumeVarint(payload[pos:])
+				if !okg {
+					return nil, false, errors.New("quic: malformed ACK gap")
+				}
+				pos += ng
+				rng, nr, okr := ConsumeVarint(payload[pos:])
+				if !okr {
+					return nil, false, errors.New("quic: malformed ACK range")
+				}
+				pos += nr
+				hi := lo - gap - 2
+				if hi < 0 || rng > hi {
+					return nil, false, errors.New("quic: invalid ACK range bounds")
+				}
+				lo = hi - rng
+				ranges = append(ranges, ackRange{lo: lo, hi: hi})
+			}
+			if ft == frameAckECN {
+				for e := 0; e < 3; e++ {
+					_, ne, oke := ConsumeVarint(payload[pos:])
+					if !oke {
+						return nil, false, errors.New("quic: malformed ACK ECN counts")
+					}
+					pos += ne
+				}
+			}
+			out = append(out, quicFrame{typ: frameAck, ackDelay: delay, ackRanges: ranges})
+		case ft == frameResetStream:
+			sid, n1, ok1 := ConsumeVarint(payload[pos:])
+			if !ok1 {
+				return nil, false, errors.New("quic: malformed RESET_STREAM")
+			}
+			pos += n1
+			ec, n2, ok2 := ConsumeVarint(payload[pos:])
+			if !ok2 {
+				return nil, false, errors.New("quic: malformed RESET_STREAM")
+			}
+			pos += n2
+			fs, n3, ok3 := ConsumeVarint(payload[pos:])
+			if !ok3 {
+				return nil, false, errors.New("quic: malformed RESET_STREAM")
+			}
+			pos += n3
+			out = append(out, quicFrame{typ: frameResetStream, streamID: sid, errorCode: ec, offset: fs})
+		case ft == frameStopSending:
+			sid, n1, ok1 := ConsumeVarint(payload[pos:])
+			if !ok1 {
+				return nil, false, errors.New("quic: malformed STOP_SENDING")
+			}
+			pos += n1
+			ec, n2, ok2 := ConsumeVarint(payload[pos:])
+			if !ok2 {
+				return nil, false, errors.New("quic: malformed STOP_SENDING")
+			}
+			pos += n2
+			out = append(out, quicFrame{typ: frameStopSending, streamID: sid, errorCode: ec})
+		case ft == frameCrypto:
+			off, n1, ok1 := ConsumeVarint(payload[pos:])
+			if !ok1 {
+				return nil, false, errors.New("quic: malformed CRYPTO offset")
+			}
+			pos += n1
+			dlen, n2, ok2 := ConsumeVarint(payload[pos:])
+			if !ok2 || dlen < 0 || pos+n2+dlen > len(payload) {
+				return nil, false, errors.New("quic: malformed CRYPTO length")
+			}
+			pos += n2
+			data := append([]byte{}, payload[pos:pos+dlen]...)
+			pos += dlen
+			out = append(out, quicFrame{typ: frameCrypto, offset: off, data: data})
+		case ft == frameNewToken:
+			tlen, n1, ok1 := ConsumeVarint(payload[pos:])
+			if !ok1 || tlen <= 0 || pos+n1+tlen > len(payload) {
+				return nil, false, errors.New("quic: malformed NEW_TOKEN")
+			}
+			pos += n1 + tlen
+		case ft >= frameStreamBase && ft <= frameStreamBase+7:
+			sid, n1, ok1 := ConsumeVarint(payload[pos:])
+			if !ok1 {
+				return nil, false, errors.New("quic: malformed STREAM id")
+			}
+			pos += n1
+			off := 0
+			if ft&0x04 != 0 {
+				ov, n2, ok2 := ConsumeVarint(payload[pos:])
+				if !ok2 {
+					return nil, false, errors.New("quic: malformed STREAM offset")
+				}
+				off = ov
+				pos += n2
+			}
+			dlen := len(payload) - pos
+			if ft&0x02 != 0 {
+				lv, n3, ok3 := ConsumeVarint(payload[pos:])
+				if !ok3 || lv < 0 || pos+n3+lv > len(payload) {
+					return nil, false, errors.New("quic: malformed STREAM length")
+				}
+				dlen = lv
+				pos += n3
+			}
+			data := append([]byte{}, payload[pos:pos+dlen]...)
+			pos += dlen
+			out = append(out, quicFrame{
+				typ:      frameStreamBase,
+				streamID: sid,
+				offset:   off,
+				fin:      ft&0x01 != 0,
+				data:     data,
+			})
+		case ft == frameMaxData:
+			mv, n1, ok1 := ConsumeVarint(payload[pos:])
+			if !ok1 {
+				return nil, false, errors.New("quic: malformed MAX_DATA")
+			}
+			pos += n1
+			out = append(out, quicFrame{typ: frameMaxData, maxVal: mv})
+		case ft == frameMaxStreamData:
+			sid, n1, ok1 := ConsumeVarint(payload[pos:])
+			if !ok1 {
+				return nil, false, errors.New("quic: malformed MAX_STREAM_DATA")
+			}
+			pos += n1
+			mv, n2, ok2 := ConsumeVarint(payload[pos:])
+			if !ok2 {
+				return nil, false, errors.New("quic: malformed MAX_STREAM_DATA")
+			}
+			pos += n2
+			out = append(out, quicFrame{typ: frameMaxStreamData, streamID: sid, maxVal: mv})
+		case ft == frameMaxStreamsBidi || ft == frameMaxStreamsUni:
+			mv, n1, ok1 := ConsumeVarint(payload[pos:])
+			if !ok1 {
+				return nil, false, errors.New("quic: malformed MAX_STREAMS")
+			}
+			pos += n1
+			out = append(out, quicFrame{typ: ft, maxVal: mv})
+		case ft == frameDataBlocked || ft == frameStreamsBlkBidi || ft == frameStreamsBlkUni:
+			_, n1, ok1 := ConsumeVarint(payload[pos:])
+			if !ok1 {
+				return nil, false, errors.New("quic: malformed BLOCKED frame")
+			}
+			pos += n1
+		case ft == frameStreamBlocked:
+			_, n1, ok1 := ConsumeVarint(payload[pos:])
+			if !ok1 {
+				return nil, false, errors.New("quic: malformed STREAM_DATA_BLOCKED")
+			}
+			pos += n1
+			_, n2, ok2 := ConsumeVarint(payload[pos:])
+			if !ok2 {
+				return nil, false, errors.New("quic: malformed STREAM_DATA_BLOCKED")
+			}
+			pos += n2
+		case ft == frameNewConnID:
+			seq, n1, ok1 := ConsumeVarint(payload[pos:])
+			if !ok1 {
+				return nil, false, errors.New("quic: malformed NEW_CONNECTION_ID")
+			}
+			pos += n1
+			ret, n2, ok2 := ConsumeVarint(payload[pos:])
+			if !ok2 || pos+n2 >= len(payload) {
+				return nil, false, errors.New("quic: malformed NEW_CONNECTION_ID")
+			}
+			pos += n2
+			clen := int(payload[pos])
+			pos++
+			if clen < 1 || clen > 20 || pos+clen+16 > len(payload) {
+				return nil, false, errors.New("quic: malformed NEW_CONNECTION_ID cid")
+			}
+			cid := append([]byte{}, payload[pos:pos+clen]...)
+			pos += clen + 16
+			out = append(out, quicFrame{typ: frameNewConnID, seq: seq, retire: ret, data: cid})
+		case ft == frameRetireConnID:
+			seq, n1, ok1 := ConsumeVarint(payload[pos:])
+			if !ok1 {
+				return nil, false, errors.New("quic: malformed RETIRE_CONNECTION_ID")
+			}
+			pos += n1
+			out = append(out, quicFrame{typ: frameRetireConnID, seq: seq})
+		case ft == framePathChallenge || ft == framePathResponse:
+			if pos+8 > len(payload) {
+				return nil, false, errors.New("quic: malformed PATH frame")
+			}
+			data := append([]byte{}, payload[pos:pos+8]...)
+			pos += 8
+			out = append(out, quicFrame{typ: ft, data: data})
+		case ft == frameConnClose || ft == frameConnCloseApp:
+			ec, n1, ok1 := ConsumeVarint(payload[pos:])
+			if !ok1 {
+				return nil, false, errors.New("quic: malformed CONNECTION_CLOSE")
+			}
+			pos += n1
+			ftRef := 0
+			if ft == frameConnClose {
+				v, nf, okf := ConsumeVarint(payload[pos:])
+				if !okf {
+					return nil, false, errors.New("quic: malformed CONNECTION_CLOSE frame type")
+				}
+				ftRef = v
+				pos += nf
+			}
+			rlen, n2, ok2 := ConsumeVarint(payload[pos:])
+			if !ok2 || rlen < 0 || pos+n2+rlen > len(payload) {
+				return nil, false, errors.New("quic: malformed CONNECTION_CLOSE reason")
+			}
+			pos += n2
+			reason := string(payload[pos : pos+rlen])
+			pos += rlen
+			out = append(out, quicFrame{typ: ft, errorCode: ec, frameType: ftRef, reason: reason, isApp: ft == frameConnCloseApp})
+		case ft == frameHandshakeDone:
+			out = append(out, quicFrame{typ: frameHandshakeDone})
+		case ft == frameDatagramNoLen || ft == frameDatagramWithLen:
+			dlen := len(payload) - pos
+			if ft == frameDatagramWithLen {
+				lv, n1, ok1 := ConsumeVarint(payload[pos:])
+				if !ok1 || lv < 0 || pos+n1+lv > len(payload) {
+					return nil, false, errors.New("quic: malformed DATAGRAM length")
+				}
+				dlen = lv
+				pos += n1
+			}
+			data := append([]byte{}, payload[pos:pos+dlen]...)
+			pos += dlen
+			out = append(out, quicFrame{typ: frameDatagramWithLen, data: data})
+		default:
+			return nil, false, errors.New("quic: unknown frame type")
+		}
+	}
+	return out, ackEliciting, nil
+}

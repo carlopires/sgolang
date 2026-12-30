@@ -1,0 +1,1229 @@
+// Copyright 2026 The S-Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+// QUIC v1 connection actor and shareable Conn handle (RFC 9000, RFC 9001, RFC 9002, RFC 9221).
+// All mutable state lives exclusively inside one connection actor task; Conn and Stream values
+// hold only immutable metadata and channels, so they are freely shareable across nursery tasks.
+
+package quic
+
+import (
+	"sgo"
+	"std/crypto/tls"
+	"std/errors"
+	"std/io"
+	"std/strconv"
+)
+
+type openStreamReq struct {
+	uni   bool
+	reply chan streamReply
+}
+
+type acceptStreamReq struct {
+	uni   bool
+	reply chan streamReply
+}
+
+type streamReply struct {
+	stream Stream
+	err    error
+}
+
+type dgramSendReq struct {
+	data  string
+	reply chan error
+}
+
+type dgramRecvResp struct {
+	data string
+	err  error
+}
+
+type closeReq struct {
+	code   int
+	reason string
+	reply  chan error
+}
+
+type udpPacket struct {
+	data string
+	peer string
+}
+
+type handshakeResult struct {
+	protocol   string
+	serverName string
+	err        error
+}
+
+type connChans struct {
+	openCh   chan openStreamReq
+	accCh    chan acceptStreamReq
+	readCh   chan streamReadReq
+	writeCh  chan streamWriteReq
+	ctlCh    chan streamCtlReq
+	dgSendCh chan dgramSendReq
+	dgRecvCh chan chan dgramRecvResp
+	closeCh  chan closeReq
+	doneCh   chan int
+}
+
+func newConnChans() connChans {
+	return connChans{
+		openCh:   make(chan openStreamReq, 16),
+		accCh:    make(chan acceptStreamReq, 16),
+		readCh:   make(chan streamReadReq, 32),
+		writeCh:  make(chan streamWriteReq, 32),
+		ctlCh:    make(chan streamCtlReq, 16),
+		dgSendCh: make(chan dgramSendReq, 16),
+		dgRecvCh: make(chan chan dgramRecvResp, 16),
+		closeCh:  make(chan closeReq, 4),
+		doneCh:   make(chan int),
+	}
+}
+
+// Conn is a shareable handle to an established QUIC v1 connection. It contains only immutable
+// metadata and channels and may be shared across concurrent tasks within its nursery without copy.
+type Conn struct {
+	valid      bool
+	protocol   string
+	serverName string
+	remoteAddr string
+	ch         connChans
+}
+
+func (c Conn) NegotiatedProtocol() string {
+	return c.protocol
+}
+
+func (c Conn) ServerName() string {
+	return c.serverName
+}
+
+func (c Conn) RemoteAddr() string {
+	return c.remoteAddr
+}
+
+// OpenStream opens a new locally-initiated bidirectional QUIC stream.
+func (c Conn) OpenStream() (Stream, error) {
+	if !c.valid {
+		return Stream{}, errors.New("quic: zero Conn")
+	}
+	rep := make(chan streamReply, 1)
+	select {
+	case c.ch.openCh <- openStreamReq{uni: false, reply: rep}:
+	case <-c.ch.doneCh:
+		return Stream{}, errors.New("quic: connection closed")
+	}
+	select {
+	case res := <-rep:
+		return res.stream, res.err
+	case <-c.ch.doneCh:
+		return Stream{}, errors.New("quic: connection closed")
+	}
+}
+
+// OpenUniStream opens a new locally-initiated unidirectional QUIC stream (write-only).
+func (c Conn) OpenUniStream() (Stream, error) {
+	if !c.valid {
+		return Stream{}, errors.New("quic: zero Conn")
+	}
+	rep := make(chan streamReply, 1)
+	select {
+	case c.ch.openCh <- openStreamReq{uni: true, reply: rep}:
+	case <-c.ch.doneCh:
+		return Stream{}, errors.New("quic: connection closed")
+	}
+	select {
+	case res := <-rep:
+		return res.stream, res.err
+	case <-c.ch.doneCh:
+		return Stream{}, errors.New("quic: connection closed")
+	}
+}
+
+// AcceptStream waits for the next peer-initiated bidirectional QUIC stream.
+func (c Conn) AcceptStream() (Stream, error) {
+	if !c.valid {
+		return Stream{}, errors.New("quic: zero Conn")
+	}
+	rep := make(chan streamReply, 1)
+	select {
+	case c.ch.accCh <- acceptStreamReq{uni: false, reply: rep}:
+	case <-c.ch.doneCh:
+		return Stream{}, errors.New("quic: connection closed")
+	}
+	select {
+	case res := <-rep:
+		return res.stream, res.err
+	case <-c.ch.doneCh:
+		return Stream{}, errors.New("quic: connection closed")
+	}
+}
+
+// AcceptUniStream waits for the next peer-initiated unidirectional QUIC stream (read-only).
+func (c Conn) AcceptUniStream() (Stream, error) {
+	if !c.valid {
+		return Stream{}, errors.New("quic: zero Conn")
+	}
+	rep := make(chan streamReply, 1)
+	select {
+	case c.ch.accCh <- acceptStreamReq{uni: true, reply: rep}:
+	case <-c.ch.doneCh:
+		return Stream{}, errors.New("quic: connection closed")
+	}
+	select {
+	case res := <-rep:
+		return res.stream, res.err
+	case <-c.ch.doneCh:
+		return Stream{}, errors.New("quic: connection closed")
+	}
+}
+
+// SendDatagram queues an unreliable QUIC DATAGRAM frame (RFC 9221).
+func (c Conn) SendDatagram(data string) error {
+	if !c.valid {
+		return errors.New("quic: zero Conn")
+	}
+	rep := make(chan error, 1)
+	select {
+	case c.ch.dgSendCh <- dgramSendReq{data: data, reply: rep}:
+	case <-c.ch.doneCh:
+		return errors.New("quic: connection closed")
+	}
+	select {
+	case err := <-rep:
+		return err
+	case <-c.ch.doneCh:
+		return errors.New("quic: connection closed")
+	}
+}
+
+// ReceiveDatagram waits for the next incoming QUIC DATAGRAM frame (RFC 9221).
+func (c Conn) ReceiveDatagram() (string, error) {
+	if !c.valid {
+		return "", errors.New("quic: zero Conn")
+	}
+	rep := make(chan dgramRecvResp, 1)
+	select {
+	case c.ch.dgRecvCh <- rep:
+	case <-c.ch.doneCh:
+		return "", errors.New("quic: connection closed")
+	}
+	select {
+	case res := <-rep:
+		if res.err != nil {
+			return "", res.err
+		}
+		return res.data, nil
+	case <-c.ch.doneCh:
+		return "", errors.New("quic: connection closed")
+	}
+}
+
+// Close sends an application CONNECTION_CLOSE frame and shuts down the connection actor.
+func (c Conn) Close(code int, reason string) error {
+	if !c.valid {
+		return nil
+	}
+	rep := make(chan error, 1)
+	select {
+	case c.ch.closeCh <- closeReq{code: code, reason: reason, reply: rep}:
+	case <-c.ch.doneCh:
+		return nil
+	}
+	select {
+	case err := <-rep:
+		return err
+	case <-c.ch.doneCh:
+		return nil
+	}
+}
+
+// Internal per-stream state owned solely by connEngine.
+type streamState struct {
+	id           int
+	canRead      bool
+	canWrite     bool
+	recv         *recvStreamBuf
+	recvConsumed int
+	recvWindow   int
+	recvLimit    int
+	sendBuf      []byte
+	sendBase     int // stream offset corresponding to sendBuf[0]
+	sendNext     int // stream offset of next unsent byte
+	sendLimit    int
+	sendFin      bool
+	finSent      bool
+	resetSent    bool
+	resetRecv    bool
+	resetCode    int
+	stopRecv     bool
+	stopCode     int
+	readWaiters  []streamReadReq
+	writeWaiters []streamWriteReq
+}
+
+type connEngine struct {
+	isServer bool
+	peerAddr string
+	localCID []byte
+	peerCID  []byte
+	origCID  []byte
+	ch       connChans
+
+	tlsConn           *tls.QUICConn
+	localTP           transportParams
+	peerTP            transportParams
+	havePeerTP        bool
+	handshakeDone     bool
+	sentHandshakeDone bool
+	notifiedHS        bool
+	closed            bool
+	closeErr          error
+
+	readProt   [3]*packetProtector
+	writeProt  [3]*packetProtector
+	spaces     [3]*pnSpace
+	cryptoRecv [3]*recvStreamBuf
+	cryptoSend [3][]byte
+	cryptoOff  [3]int
+	retrans    [3][]quicFrame
+	appCtrl    []quicFrame
+
+	rtt            *rttState
+	lastActivityMs int
+	idleTimeoutMs  int
+
+	streams        map[int]*streamState
+	nextLocalBidi  int
+	nextLocalUni   int
+	openedBidi     int
+	openedUni      int
+	peerBidiCount  int
+	peerUniCount   int
+	peerBidiMax    int
+	peerUniMax     int
+	localBidiMax   int
+	localUniMax    int
+	connSendUsed   int
+	connSendLimit  int
+	connRecvUsed   int
+	connRecvCons   int
+	connRecvWindow int
+	connRecvLimit  int
+
+	accBidiQ    []int
+	accBidiWait []chan streamReply
+	accUniQ     []int
+	accUniWait  []chan streamReply
+	dgRecvQ     []string
+	dgRecvWait  []chan dgramRecvResp
+	dgSendQ     []string
+}
+
+func newConnEngine(isServer bool, peerAddr string, localCID, peerCID, origCID []byte, tp transportParams, ch connChans, nowMs int) *connEngine {
+	e := &connEngine{
+		isServer:       isServer,
+		peerAddr:       peerAddr,
+		localCID:       append([]byte{}, localCID...),
+		peerCID:        append([]byte{}, peerCID...),
+		origCID:        append([]byte{}, origCID...),
+		ch:             ch,
+		localTP:        tp,
+		rtt:            newRTTState(),
+		lastActivityMs: nowMs,
+		idleTimeoutMs:  tp.maxIdleTimeoutMs,
+		streams:        map[int]*streamState{},
+		localBidiMax:   tp.initialMaxStreamsBidi,
+		localUniMax:    tp.initialMaxStreamsUni,
+		connRecvWindow: tp.initialMaxData,
+		connRecvLimit:  tp.initialMaxData,
+		accBidiQ:       []int{},
+		accBidiWait:    []chan streamReply{},
+		accUniQ:        []int{},
+		accUniWait:     []chan streamReply{},
+		dgRecvQ:        []string{},
+		dgRecvWait:     []chan dgramRecvResp{},
+		dgSendQ:        []string{},
+	}
+	if e.idleTimeoutMs <= 0 {
+		e.idleTimeoutMs = 30000
+	}
+	if isServer {
+		e.nextLocalBidi = 1
+		e.nextLocalUni = 3
+	} else {
+		e.nextLocalBidi = 0
+		e.nextLocalUni = 2
+	}
+	for i := 0; i < 3; i++ {
+		e.spaces[i] = newPNSpace()
+		e.cryptoRecv[i] = newRecvStreamBuf()
+		e.retrans[i] = []quicFrame{}
+	}
+	return e
+}
+
+func (e *connEngine) initInitialKeys() error {
+	cp, sp := check deriveInitialProtectors(e.origCID)
+	if e.isServer {
+		e.readProt[0] = cp
+		e.writeProt[0] = sp
+	} else {
+		e.readProt[0] = sp
+		e.writeProt[0] = cp
+	}
+	return nil
+}
+
+func (e *connEngine) streamHandle(id int) Stream {
+	return Stream{valid: true, id: id, readCh: e.ch.readCh, writeCh: e.ch.writeCh, ctlCh: e.ch.ctlCh, doneCh: e.ch.doneCh}
+}
+
+func (e *connEngine) drainTLSEvents(hsCh chan handshakeResult) error {
+	for {
+		ev := check e.tlsConn.NextEvent()
+		if ev.Kind == tls.QUICNoEvent {
+			return nil
+		}
+		switch ev.Kind {
+		case tls.QUICSetReadSecret:
+			prot := check newPacketProtector(ev.Suite, ev.Secret)
+			e.readProt[ev.Level] = prot
+		case tls.QUICSetWriteSecret:
+			prot := check newPacketProtector(ev.Suite, ev.Secret)
+			e.writeProt[ev.Level] = prot
+		case tls.QUICWriteData:
+			e.cryptoSend[ev.Level] = append(e.cryptoSend[ev.Level], ev.Data...)
+		case tls.QUICHandshakeDone:
+			peerTP := check parseTransportParams(e.tlsConn.PeerTransportParameters())
+			e.peerTP = peerTP
+			e.havePeerTP = true
+			e.connSendLimit = peerTP.initialMaxData
+			e.peerBidiMax = peerTP.initialMaxStreamsBidi
+			e.peerUniMax = peerTP.initialMaxStreamsUni
+			if peerTP.maxIdleTimeoutMs > 0 && peerTP.maxIdleTimeoutMs < e.idleTimeoutMs {
+				e.idleTimeoutMs = peerTP.maxIdleTimeoutMs
+			}
+			if peerTP.maxAckDelayMs > 0 {
+				e.rtt.maxAckDelayMs = peerTP.maxAckDelayMs
+			}
+			e.handshakeDone = true
+			if e.isServer && !e.sentHandshakeDone {
+				e.sentHandshakeDone = true
+				e.appCtrl = append(e.appCtrl, quicFrame{typ: frameHandshakeDone})
+			}
+			if !e.notifiedHS {
+				e.notifiedHS = true
+				hsCh <- handshakeResult{
+					protocol:   e.tlsConn.NegotiatedProtocol(),
+					serverName: e.tlsConn.ServerName(),
+				}
+			}
+		}
+	}
+}
+
+func (e *connEngine) onDatagram(raw []byte, nowMs int, hsCh chan handshakeResult) error {
+	e.lastActivityMs = nowMs
+	off := 0
+	for off < len(raw) {
+		pref, perr := inspectPacket(raw[off:], len(e.localCID))
+		if perr != nil {
+			// Ignore malformed trailing bytes in coalesced datagram (RFC 9000 section 12.2).
+			break
+		}
+		if pref.isLong && pref.version != Version1 {
+			break
+		}
+		if pref.pktType == pktZeroRTT || pref.pktType == pktRetry {
+			off += pref.pktEnd
+			continue
+		}
+		lvl := levelForPacketType(pref.pktType)
+		prot := e.readProt[lvl]
+		if prot == nil || !prot.ready {
+			off += pref.pktEnd
+			continue
+		}
+		pkt, oerr := openPacket(raw[off:], pref, prot, e.spaces[lvl].largestRecvPN)
+		off += pref.pktEnd
+		if oerr != nil {
+			// Drop undecryptable/spoofed packets silently per RFC 9001 section 5.
+			continue
+		}
+		// Client adopts server's SCID on first decrypted Initial packet (RFC 9000 section 7.2).
+		if !e.isServer && pkt.pktType == pktInitial && len(pkt.scid) > 0 {
+			e.peerCID = append([]byte{}, pkt.scid...)
+		}
+		frames, ackEliciting, ferr := parseFrames(pkt.payload)
+		if ferr != nil {
+			return ferr
+		}
+		isNew := e.spaces[lvl].recordRecv(pkt.pn, ackEliciting)
+		if !isNew {
+			continue
+		}
+		for i := 0; i < len(frames); i++ {
+			check e.handleFrame(lvl, frames[i], nowMs, hsCh)
+			if e.closed {
+				return nil
+			}
+		}
+	}
+	return nil
+}
+
+func (e *connEngine) handleFrame(lvl int, f quicFrame, nowMs int, hsCh chan handshakeResult) error {
+	switch f.typ {
+	case framePing:
+		return nil
+	case frameAck:
+		shift := e.peerTP.ackDelayExponent
+		if !e.havePeerTP {
+			shift = 3
+		}
+		if shift > 20 {
+			shift = 20
+		}
+		delayUs := f.ackDelay << shift
+		lost := onAck(e.spaces[lvl], e.rtt, f.ackRanges, delayUs/1000, nowMs)
+		if len(lost) > 0 {
+			e.retrans[lvl] = append(e.retrans[lvl], lost...)
+		}
+		return nil
+	case frameCrypto:
+		check e.cryptoRecv[lvl].insert(f.offset, f.data, false)
+		for e.cryptoRecv[lvl].hasReadable() {
+			chunk, _ := e.cryptoRecv[lvl].take(16384)
+			if len(chunk) == 0 {
+				break
+			}
+			check e.tlsConn.HandleData(lvl, []byte(chunk))
+			check e.drainTLSEvents(hsCh)
+		}
+		return nil
+	case frameStreamBase:
+		return e.handleStreamFrame(f)
+	case frameResetStream:
+		st, ok := e.getOrAcceptPeerStream(f.streamID)
+		if !ok {
+			return nil
+		}
+		st.resetRecv = true
+		st.resetCode = f.errorCode
+		e.wakeStreamReaders(st)
+		return nil
+	case frameStopSending:
+		st, ok := e.streams[f.streamID]
+		if !ok {
+			return nil
+		}
+		st.stopRecv = true
+		st.stopCode = f.errorCode
+		e.wakeStreamWriters(st)
+		return nil
+	case frameMaxData:
+		if f.maxVal > e.connSendLimit {
+			e.connSendLimit = f.maxVal
+		}
+		e.wakeAllStreamWriters()
+		return nil
+	case frameMaxStreamData:
+		st, ok := e.streams[f.streamID]
+		if ok && f.maxVal > st.sendLimit {
+			st.sendLimit = f.maxVal
+			e.wakeStreamWriters(st)
+		}
+		return nil
+	case frameMaxStreamsBidi:
+		if f.maxVal > e.peerBidiMax {
+			e.peerBidiMax = f.maxVal
+		}
+		return nil
+	case frameMaxStreamsUni:
+		if f.maxVal > e.peerUniMax {
+			e.peerUniMax = f.maxVal
+		}
+		return nil
+	case framePathChallenge:
+		e.appCtrl = append(e.appCtrl, quicFrame{typ: framePathResponse, data: f.data})
+		return nil
+	case framePathResponse, frameNewConnID, frameRetireConnID, frameHandshakeDone:
+		return nil
+	case frameConnClose, frameConnCloseApp:
+		msg := "quic: connection closed by peer (code " + strconv.Itoa(f.errorCode) + ")"
+		if f.reason != "" {
+			msg = msg + ": " + f.reason
+		}
+		e.closeErr = errors.New(msg)
+		e.closed = true
+		return nil
+	case frameDatagramWithLen:
+		s := string(f.data)
+		if len(e.dgRecvWait) > 0 {
+			w := e.dgRecvWait[0]
+			e.dgRecvWait = e.dgRecvWait[1:]
+			w <- dgramRecvResp{data: s}
+		} else if len(e.dgRecvQ) < 64 {
+			e.dgRecvQ = append(e.dgRecvQ, s)
+		}
+		return nil
+	}
+	return nil
+}
+
+func (e *connEngine) isPeerInitiated(id int) bool {
+	if e.isServer {
+		return id%2 == 0
+	}
+	return id%2 == 1
+}
+
+func (e *connEngine) isUniStream(id int) bool {
+	return (id & 2) != 0
+}
+
+func (e *connEngine) getOrAcceptPeerStream(id int) (*streamState, bool) {
+	if st, ok := e.streams[id]; ok {
+		return st, true
+	}
+	if !e.isPeerInitiated(id) {
+		return nil, false
+	}
+	uni := e.isUniStream(id)
+	seq := (id / 4) + 1
+	if uni {
+		if seq > e.localUniMax {
+			return nil, false
+		}
+		if seq > e.peerUniCount {
+			e.peerUniCount = seq
+		}
+	} else {
+		if seq > e.localBidiMax {
+			return nil, false
+		}
+		if seq > e.peerBidiCount {
+			e.peerBidiCount = seq
+		}
+	}
+	rw := e.localTP.initialMaxStreamBidiR
+	sw := e.peerTP.initialMaxStreamBidiL
+	if uni {
+		rw = e.localTP.initialMaxStreamUni
+		sw = 0
+	}
+	st := &streamState{
+		id:         id,
+		canRead:    true,
+		canWrite:   !uni,
+		recv:       newRecvStreamBuf(),
+		recvWindow: rw,
+		recvLimit:  rw,
+		sendLimit:  sw,
+	}
+	e.streams[id] = st
+	if uni {
+		if len(e.accUniWait) > 0 {
+			w := e.accUniWait[0]
+			e.accUniWait = e.accUniWait[1:]
+			w <- streamReply{stream: e.streamHandle(id)}
+		} else {
+			e.accUniQ = append(e.accUniQ, id)
+		}
+	} else {
+		if len(e.accBidiWait) > 0 {
+			w := e.accBidiWait[0]
+			e.accBidiWait = e.accBidiWait[1:]
+			w <- streamReply{stream: e.streamHandle(id)}
+		} else {
+			e.accBidiQ = append(e.accBidiQ, id)
+		}
+	}
+	return st, true
+}
+
+func (e *connEngine) handleStreamFrame(f quicFrame) error {
+	st, ok := e.getOrAcceptPeerStream(f.streamID)
+	if !ok {
+		return errors.New("quic: peer opened invalid or excess stream")
+	}
+	if !st.canRead {
+		return errors.New("quic: STREAM frame on write-only stream")
+	}
+	prevMax := st.recv.maxRecvEnd
+	check st.recv.insert(f.offset, f.data, f.fin)
+	if st.recv.maxRecvEnd > st.recvLimit {
+		return errors.New("quic: stream flow control limit exceeded")
+	}
+	delta := st.recv.maxRecvEnd - prevMax
+	if delta > 0 {
+		e.connRecvUsed += delta
+		if e.connRecvUsed > e.connRecvLimit {
+			return errors.New("quic: connection flow control limit exceeded")
+		}
+	}
+	e.wakeStreamReaders(st)
+	return nil
+}
+
+func (e *connEngine) wakeStreamReaders(st *streamState) {
+	for len(st.readWaiters) > 0 {
+		req := st.readWaiters[0]
+		if st.recv.hasReadable() {
+			s, eof := st.recv.take(req.limit)
+			st.readWaiters = st.readWaiters[1:]
+			if eof {
+				req.reply <- streamReadResp{err: io.EOF()}
+			} else {
+				e.onBytesConsumed(st, len(s))
+				req.reply <- streamReadResp{data: s}
+			}
+			continue
+		}
+		if st.resetRecv {
+			st.readWaiters = st.readWaiters[1:]
+			req.reply <- streamReadResp{err: errors.New("quic: stream reset by peer (code " + strconv.Itoa(st.resetCode) + ")")}
+			continue
+		}
+		break
+	}
+}
+
+func (e *connEngine) onBytesConsumed(st *streamState, n int) {
+	if n <= 0 {
+		return
+	}
+	st.recvConsumed += n
+	if st.recvLimit-st.recvConsumed <= st.recvWindow/2 {
+		st.recvLimit = st.recvConsumed + st.recvWindow
+		e.appCtrl = append(e.appCtrl, quicFrame{typ: frameMaxStreamData, streamID: st.id, maxVal: st.recvLimit})
+	}
+	e.connRecvCons += n
+	if e.connRecvLimit-e.connRecvCons <= e.connRecvWindow/2 {
+		e.connRecvLimit = e.connRecvCons + e.connRecvWindow
+		e.appCtrl = append(e.appCtrl, quicFrame{typ: frameMaxData, maxVal: e.connRecvLimit})
+	}
+}
+
+func (e *connEngine) wakeStreamWriters(st *streamState) {
+	for len(st.writeWaiters) > 0 {
+		req := st.writeWaiters[0]
+		if st.stopRecv {
+			st.writeWaiters = st.writeWaiters[1:]
+			req.reply <- streamWriteResp{err: errors.New("quic: stream stopped by peer (code " + strconv.Itoa(st.stopCode) + ")")}
+			continue
+		}
+		if st.sendFin || st.resetSent {
+			st.writeWaiters = st.writeWaiters[1:]
+			req.reply <- streamWriteResp{err: errors.New("quic: write on closed stream")}
+			continue
+		}
+		buffered := len(st.sendBuf) - (st.sendNext - st.sendBase)
+		if buffered > 262144 {
+			break
+		}
+		st.writeWaiters = st.writeWaiters[1:]
+		st.sendBuf = append(st.sendBuf, []byte(req.data)...)
+		req.reply <- streamWriteResp{n: len(req.data)}
+	}
+}
+
+func (e *connEngine) wakeAllStreamWriters() {
+	for _, st := range e.streams {
+		e.wakeStreamWriters(st)
+	}
+}
+
+func (e *connEngine) handleOpenStream(req openStreamReq) {
+	if req.uni {
+		if e.openedUni >= e.peerUniMax {
+			req.reply <- streamReply{err: errors.New("quic: peer unidirectional stream limit reached")}
+			return
+		}
+		id := e.nextLocalUni
+		e.nextLocalUni += 4
+		e.openedUni++
+		e.streams[id] = &streamState{
+			id:        id,
+			canRead:   false,
+			canWrite:  true,
+			recv:      newRecvStreamBuf(),
+			sendLimit: e.peerTP.initialMaxStreamUni,
+		}
+		req.reply <- streamReply{stream: e.streamHandle(id)}
+		return
+	}
+	if e.openedBidi >= e.peerBidiMax {
+		req.reply <- streamReply{err: errors.New("quic: peer bidirectional stream limit reached")}
+		return
+	}
+	id := e.nextLocalBidi
+	e.nextLocalBidi += 4
+	e.openedBidi++
+	e.streams[id] = &streamState{
+		id:         id,
+		canRead:    true,
+		canWrite:   true,
+		recv:       newRecvStreamBuf(),
+		recvWindow: e.localTP.initialMaxStreamBidiL,
+		recvLimit:  e.localTP.initialMaxStreamBidiL,
+		sendLimit:  e.peerTP.initialMaxStreamBidiR,
+	}
+	req.reply <- streamReply{stream: e.streamHandle(id)}
+}
+
+func (e *connEngine) handleAcceptStream(req acceptStreamReq) {
+	if req.uni {
+		if len(e.accUniQ) > 0 {
+			id := e.accUniQ[0]
+			e.accUniQ = e.accUniQ[1:]
+			req.reply <- streamReply{stream: e.streamHandle(id)}
+		} else {
+			e.accUniWait = append(e.accUniWait, req.reply)
+		}
+		return
+	}
+	if len(e.accBidiQ) > 0 {
+		id := e.accBidiQ[0]
+		e.accBidiQ = e.accBidiQ[1:]
+		req.reply <- streamReply{stream: e.streamHandle(id)}
+	} else {
+		e.accBidiWait = append(e.accBidiWait, req.reply)
+	}
+}
+
+func (e *connEngine) handleStreamRead(req streamReadReq) {
+	st, ok := e.streams[req.streamID]
+	if !ok || !st.canRead {
+		req.reply <- streamReadResp{err: errors.New("quic: invalid read stream")}
+		return
+	}
+	if st.recv.hasReadable() {
+		s, eof := st.recv.take(req.limit)
+		if eof {
+			req.reply <- streamReadResp{err: io.EOF()}
+		} else {
+			e.onBytesConsumed(st, len(s))
+			req.reply <- streamReadResp{data: s}
+		}
+		return
+	}
+	if st.resetRecv {
+		req.reply <- streamReadResp{err: errors.New("quic: stream reset by peer (code " + strconv.Itoa(st.resetCode) + ")")}
+		return
+	}
+	st.readWaiters = append(st.readWaiters, req)
+}
+
+func (e *connEngine) handleStreamWrite(req streamWriteReq) {
+	st, ok := e.streams[req.streamID]
+	if !ok || !st.canWrite {
+		req.reply <- streamWriteResp{err: errors.New("quic: invalid write stream")}
+		return
+	}
+	if st.stopRecv {
+		req.reply <- streamWriteResp{err: errors.New("quic: stream stopped by peer (code " + strconv.Itoa(st.stopCode) + ")")}
+		return
+	}
+	if st.sendFin || st.resetSent {
+		req.reply <- streamWriteResp{err: errors.New("quic: write on closed stream")}
+		return
+	}
+	buffered := len(st.sendBuf) - (st.sendNext - st.sendBase)
+	if buffered > 262144 {
+		st.writeWaiters = append(st.writeWaiters, req)
+		return
+	}
+	st.sendBuf = append(st.sendBuf, []byte(req.data)...)
+	req.reply <- streamWriteResp{n: len(req.data)}
+}
+
+func (e *connEngine) handleStreamCtl(req streamCtlReq) {
+	st, ok := e.streams[req.streamID]
+	if !ok {
+		req.reply <- errors.New("quic: unknown stream")
+		return
+	}
+	switch req.kind {
+	case ctlCloseWrite:
+		if !st.canWrite {
+			req.reply <- errors.New("quic: cannot close write side of read-only stream")
+			return
+		}
+		st.sendFin = true
+		req.reply <- nil
+	case ctlReset:
+		if !st.canWrite {
+			req.reply <- errors.New("quic: cannot reset read-only stream")
+			return
+		}
+		if !st.resetSent {
+			st.resetSent = true
+			e.appCtrl = append(e.appCtrl, quicFrame{typ: frameResetStream, streamID: st.id, errorCode: req.code, offset: st.sendNext})
+		}
+		req.reply <- nil
+	case ctlStopSending:
+		if !st.canRead {
+			req.reply <- errors.New("quic: cannot send STOP_SENDING on write-only stream")
+			return
+		}
+		e.appCtrl = append(e.appCtrl, quicFrame{typ: frameStopSending, streamID: st.id, errorCode: req.code})
+		req.reply <- nil
+	default:
+		req.reply <- errors.New("quic: unknown stream control")
+	}
+}
+
+func (e *connEngine) handleSendDatagram(req dgramSendReq) {
+	if e.peerTP.maxDatagramFrameSize <= 0 {
+		req.reply <- errors.New("quic: peer does not support DATAGRAM frames")
+		return
+	}
+	if len(req.data)+8 > e.peerTP.maxDatagramFrameSize || len(req.data) > 1150 {
+		req.reply <- errors.New("quic: datagram exceeds max_datagram_frame_size")
+		return
+	}
+	e.dgSendQ = append(e.dgSendQ, req.data)
+	req.reply <- nil
+}
+
+func (e *connEngine) sendPacketAt(pc *sgo.PacketConn, lvl int, frames []quicFrame, nowMs int) error {
+	prot := e.writeProt[lvl]
+	if prot == nil || !prot.ready || len(frames) == 0 {
+		return nil
+	}
+	payload := []byte{}
+	ackEliciting := false
+	for i := 0; i < len(frames); i++ {
+		if isAckElicitingFrame(frames[i].typ) {
+			ackEliciting = true
+		}
+		payload = check appendFrame(payload, frames[i])
+	}
+	sp := e.spaces[lvl]
+	pn := sp.nextPN
+	sp.nextPN++
+	pkt := []byte{}
+	if lvl == 0 {
+		minLen := 0
+		if !e.isServer {
+			minLen = 1200
+		}
+		pkt = check sealLongPacket(pktInitial, e.peerCID, e.localCID, []byte{}, pn, sp.largestAcked, payload, minLen, prot)
+	} else if lvl == 1 {
+		pkt = check sealLongPacket(pktHandshake, e.peerCID, e.localCID, []byte{}, pn, sp.largestAcked, payload, 0, prot)
+	} else {
+		pkt = check sealShortPacket(e.peerCID, pn, sp.largestAcked, payload, prot)
+	}
+	check pc.WriteTo(string(pkt), e.peerAddr)
+	sp.recordSent(pn, nowMs, ackEliciting, frames)
+	return nil
+}
+
+func (e *connEngine) flushPackets(pc *sgo.PacketConn, nowMs int) error {
+	const maxPayload = 1100
+	// Levels 0 (Initial) and 1 (Handshake): ACK + retransmissions + new CRYPTO chunks.
+	for lvl := 0; lvl <= 1; lvl++ {
+		if e.writeProt[lvl] == nil || !e.writeProt[lvl].ready {
+			continue
+		}
+		for {
+			frames := []quicFrame{}
+			budget := maxPayload
+			if e.spaces[lvl].needAck && len(e.spaces[lvl].recvRanges) > 0 {
+				frames = append(frames, quicFrame{typ: frameAck, ackDelay: 0, ackRanges: e.spaces[lvl].recvRanges})
+				e.spaces[lvl].needAck = false
+				budget -= 32
+			}
+			for len(e.retrans[lvl]) > 0 {
+				f := e.retrans[lvl][0]
+				need := len(f.data) + 16
+				if len(frames) > 0 && need > budget {
+					break
+				}
+				e.retrans[lvl] = e.retrans[lvl][1:]
+				frames = append(frames, f)
+				budget -= need
+			}
+			if len(e.cryptoSend[lvl]) > 0 && budget > 32 {
+				n := len(e.cryptoSend[lvl])
+				if n > budget-16 {
+					n = budget - 16
+				}
+				chunk := append([]byte{}, e.cryptoSend[lvl][:n]...)
+				e.cryptoSend[lvl] = e.cryptoSend[lvl][n:]
+				frames = append(frames, quicFrame{typ: frameCrypto, offset: e.cryptoOff[lvl], data: chunk})
+				e.cryptoOff[lvl] += n
+			}
+			if len(frames) == 0 {
+				break
+			}
+			check e.sendPacketAt(pc, lvl, frames, nowMs)
+		}
+	}
+
+	// Level 2 (1-RTT Application): ACK, control, retransmissions, datagrams, stream data.
+	if e.writeProt[2] == nil || !e.writeProt[2].ready {
+		return nil
+	}
+	for round := 0; round < 64; round++ {
+		frames := []quicFrame{}
+		budget := maxPayload
+		if e.spaces[2].needAck && len(e.spaces[2].recvRanges) > 0 {
+			frames = append(frames, quicFrame{typ: frameAck, ackDelay: 0, ackRanges: e.spaces[2].recvRanges})
+			e.spaces[2].needAck = false
+			budget -= 32
+		}
+		for len(e.appCtrl) > 0 && budget > 32 {
+			f := e.appCtrl[0]
+			e.appCtrl = e.appCtrl[1:]
+			frames = append(frames, f)
+			budget -= 24
+		}
+		for len(e.retrans[2]) > 0 {
+			f := e.retrans[2][0]
+			need := len(f.data) + 24
+			if len(frames) > 0 && need > budget {
+				break
+			}
+			e.retrans[2] = e.retrans[2][1:]
+			frames = append(frames, f)
+			budget -= need
+		}
+		for len(e.dgSendQ) > 0 {
+			dg := e.dgSendQ[0]
+			need := len(dg) + 8
+			if len(frames) > 0 && need > budget {
+				break
+			}
+			e.dgSendQ = e.dgSendQ[1:]
+			frames = append(frames, quicFrame{typ: frameDatagramWithLen, data: []byte(dg)})
+			budget -= need
+		}
+		// Pack stream data respecting both per-stream and connection flow control.
+		if e.handshakeDone && budget > 32 {
+			for _, st := range e.streams {
+				if budget <= 32 {
+					break
+				}
+				if !st.canWrite || st.resetSent || st.stopRecv {
+					continue
+				}
+				bufIdx := st.sendNext - st.sendBase
+				avail := len(st.sendBuf) - bufIdx
+				needFin := st.sendFin && !st.finSent && avail == 0
+				if avail == 0 && !needFin {
+					continue
+				}
+				streamAllow := st.sendLimit - st.sendNext
+				connAllow := e.connSendLimit - e.connSendUsed
+				allow := avail
+				if streamAllow < allow {
+					allow = streamAllow
+				}
+				if connAllow < allow {
+					allow = connAllow
+				}
+				if allow > budget-24 {
+					allow = budget - 24
+				}
+				if allow < 0 {
+					allow = 0
+				}
+				if allow == 0 && !needFin {
+					continue
+				}
+				chunk := []byte{}
+				if allow > 0 {
+					chunk = append([]byte{}, st.sendBuf[bufIdx:bufIdx+allow]...)
+				}
+				finNow := st.sendFin && !st.finSent && bufIdx+allow == len(st.sendBuf)
+				frames = append(frames, quicFrame{
+					typ:      frameStreamBase,
+					streamID: st.id,
+					offset:   st.sendNext,
+					fin:      finNow,
+					data:     chunk,
+				})
+				st.sendNext += allow
+				e.connSendUsed += allow
+				if finNow {
+					st.finSent = true
+				}
+				// Compact sent prefix from sendBuf (retransmissions live in pnSpace.sent).
+				if st.sendNext > st.sendBase {
+					drop := st.sendNext - st.sendBase
+					if drop >= len(st.sendBuf) {
+						st.sendBuf = []byte{}
+					} else {
+						st.sendBuf = st.sendBuf[drop:]
+					}
+					st.sendBase = st.sendNext
+				}
+				budget -= allow + 24
+				e.wakeStreamWriters(st)
+			}
+		}
+		if len(frames) == 0 {
+			break
+		}
+		check e.sendPacketAt(pc, 2, frames, nowMs)
+	}
+	return nil
+}
+
+func (e *connEngine) nextTimerMs(nowMs int) int {
+	idleLeft := (e.lastActivityMs + e.idleTimeoutMs) - nowMs
+	if idleLeft < 10 {
+		idleLeft = 10
+	}
+	best := idleLeft
+	pto := e.rtt.ptoMs()
+	for lvl := 0; lvl < 3; lvl++ {
+		if e.spaces[lvl].hasInFlight() && e.writeProt[lvl] != nil && e.writeProt[lvl].ready {
+			due := (e.spaces[lvl].lastSentMs() + pto) - nowMs
+			if due < 10 {
+				due = 10
+			}
+			if due < best {
+				best = due
+			}
+		}
+	}
+	return best
+}
+
+func (e *connEngine) onTimer(pc *sgo.PacketConn, nowMs int) error {
+	if nowMs-e.lastActivityMs >= e.idleTimeoutMs {
+		e.closeErr = errors.New("quic: idle timeout")
+		e.closed = true
+		return nil
+	}
+	pto := e.rtt.ptoMs()
+	probed := false
+	for lvl := 0; lvl < 3; lvl++ {
+		if e.spaces[lvl].hasInFlight() && e.writeProt[lvl] != nil && e.writeProt[lvl].ready {
+			if nowMs-e.spaces[lvl].lastSentMs() >= pto {
+				frames := e.spaces[lvl].ptoProbeFrames()
+				check e.sendPacketAt(pc, lvl, frames, nowMs)
+				probed = true
+			}
+		}
+	}
+	if probed {
+		e.rtt.ptoCount++
+	}
+	return nil
+}
+
+func (e *connEngine) sendCloseFrame(pc *sgo.PacketConn, code int, reason string, isApp bool, nowMs int) {
+	lvl := 0
+	if e.writeProt[2] != nil && e.writeProt[2].ready {
+		lvl = 2
+	} else if e.writeProt[1] != nil && e.writeProt[1].ready {
+		lvl = 1
+	}
+	f := quicFrame{typ: frameConnClose, errorCode: code, reason: reason, isApp: isApp}
+	if isApp && lvl == 2 {
+		f.typ = frameConnCloseApp
+	} else {
+		f.isApp = false
+	}
+	_ = e.sendPacketAt(pc, lvl, []quicFrame{f}, nowMs)
+}
+
+func (e *connEngine) failAllWaiters(hsCh chan handshakeResult, err error) {
+	if err == nil {
+		err = errors.New("quic: connection closed")
+	}
+	if !e.notifiedHS {
+		e.notifiedHS = true
+		hsCh <- handshakeResult{err: err}
+	}
+	for i := 0; i < len(e.accBidiWait); i++ {
+		e.accBidiWait[i] <- streamReply{err: err}
+	}
+	e.accBidiWait = nil
+	for i := 0; i < len(e.accUniWait); i++ {
+		e.accUniWait[i] <- streamReply{err: err}
+	}
+	e.accUniWait = nil
+	for i := 0; i < len(e.dgRecvWait); i++ {
+		e.dgRecvWait[i] <- dgramRecvResp{err: err}
+	}
+	e.dgRecvWait = nil
+	for _, st := range e.streams {
+		for i := 0; i < len(st.readWaiters); i++ {
+			st.readWaiters[i].reply <- streamReadResp{err: err}
+		}
+		st.readWaiters = nil
+		for i := 0; i < len(st.writeWaiters); i++ {
+			st.writeWaiters[i].reply <- streamWriteResp{err: err}
+		}
+		st.writeWaiters = nil
+	}
+}
+
+func (e *connEngine) runLoop(t *sgo.Context, pc *sgo.PacketConn, clk *sgo.Clock, inCh chan udpPacket, hsCh chan handshakeResult) {
+	defer func() {
+		e.failAllWaiters(hsCh, e.closeErr)
+		close(e.ch.doneCh)
+	}()
+	for !e.closed {
+		nowMs := clk.Since()
+		if err := e.flushPackets(pc, nowMs); err != nil {
+			e.closeErr = err
+			e.closed = true
+			break
+		}
+		waitMs := e.nextTimerMs(nowMs)
+		select {
+		case pkt, ok := <-inCh:
+			if !ok {
+				e.closeErr = errors.New("quic: transport closed")
+				e.closed = true
+				break
+			}
+			if err := e.onDatagram([]byte(pkt.data), clk.Since(), hsCh); err != nil {
+				e.closeErr = err
+				e.sendCloseFrame(pc, 0x0a, err.Error(), false, clk.Since())
+				e.closed = true
+			}
+		case req := <-e.ch.openCh:
+			e.handleOpenStream(req)
+		case req := <-e.ch.accCh:
+			e.handleAcceptStream(req)
+		case req := <-e.ch.readCh:
+			e.handleStreamRead(req)
+		case req := <-e.ch.writeCh:
+			e.handleStreamWrite(req)
+		case req := <-e.ch.ctlCh:
+			e.handleStreamCtl(req)
+		case req := <-e.ch.dgSendCh:
+			e.handleSendDatagram(req)
+		case rep := <-e.ch.dgRecvCh:
+			if len(e.dgRecvQ) > 0 {
+				s := e.dgRecvQ[0]
+				e.dgRecvQ = e.dgRecvQ[1:]
+				rep <- dgramRecvResp{data: s}
+			} else {
+				e.dgRecvWait = append(e.dgRecvWait, rep)
+			}
+		case req := <-e.ch.closeCh:
+			e.sendCloseFrame(pc, req.code, req.reason, true, clk.Since())
+			e.closeErr = errors.New("quic: connection closed")
+			e.closed = true
+			req.reply <- nil
+		case <-t.After(waitMs):
+			if err := e.onTimer(pc, clk.Since()); err != nil {
+				e.closeErr = err
+				e.closed = true
+			}
+		}
+	}
+}

@@ -1,0 +1,135 @@
+// Copyright 2026 The S-Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package tls
+
+import (
+	"sgo"
+	"std/crypto/x509"
+	"std/errors"
+)
+
+func runQUICHandshakePair(cCfg Config, sCfg ServerConfig, cTP, sTP []byte) (*QUICConn, *QUICConn, error) {
+	cPriv := make([]byte, 32)
+	cRand := make([]byte, 32)
+	sPriv := make([]byte, 32)
+	sRand := make([]byte, 32)
+	for i := 0; i < 32; i++ {
+		cPriv[i] = byte(i + 1)
+		cRand[i] = byte(i + 33)
+		sPriv[i] = byte(i + 65)
+		sRand[i] = byte(i + 97)
+	}
+	cli := check quicClientWithRandom(cPriv, cRand, cCfg, cTP)
+	srv := check quicServerWithRandom(sPriv, sRand, sCfg, sTP)
+	cDone := false
+	sDone := false
+	cReadApp := []byte{}
+	cWriteApp := []byte{}
+	sReadApp := []byte{}
+	sWriteApp := []byte{}
+
+	for round := 0; round < 32 && (!cDone || !sDone); round++ {
+		for {
+			ev := check cli.NextEvent()
+			if ev.Kind == QUICNoEvent {
+				break
+			}
+			switch ev.Kind {
+			case QUICWriteData:
+				for off := 0; off < len(ev.Data); off += 7 {
+					end := off + 7
+					if end > len(ev.Data) {
+						end = len(ev.Data)
+					}
+					check srv.HandleData(ev.Level, ev.Data[off:end])
+				}
+			case QUICSetReadSecret:
+				if ev.Level == QUICEncryptionLevelApplication {
+					cReadApp = ev.Secret
+				}
+			case QUICSetWriteSecret:
+				if ev.Level == QUICEncryptionLevelApplication {
+					cWriteApp = ev.Secret
+				}
+			case QUICHandshakeDone:
+				cDone = true
+			}
+		}
+		for {
+			ev := check srv.NextEvent()
+			if ev.Kind == QUICNoEvent {
+				break
+			}
+			switch ev.Kind {
+			case QUICWriteData:
+				for off := 0; off < len(ev.Data); off += 11 {
+					end := off + 11
+					if end > len(ev.Data) {
+						end = len(ev.Data)
+					}
+					check cli.HandleData(ev.Level, ev.Data[off:end])
+				}
+			case QUICSetReadSecret:
+				if ev.Level == QUICEncryptionLevelApplication {
+					sReadApp = ev.Secret
+				}
+			case QUICSetWriteSecret:
+				if ev.Level == QUICEncryptionLevelApplication {
+					sWriteApp = ev.Secret
+				}
+			case QUICHandshakeDone:
+				sDone = true
+			}
+		}
+	}
+	if !cDone || !sDone {
+		return nil, nil, errors.New("QUIC TLS handshake did not finish")
+	}
+	if len(cReadApp) == 0 || string(cReadApp) != string(sWriteApp) {
+		return nil, nil, errors.New("server->client application traffic secret mismatch")
+	}
+	if len(cWriteApp) == 0 || string(cWriteApp) != string(sReadApp) {
+		return nil, nil, errors.New("client->server application traffic secret mismatch")
+	}
+	return cli, srv, nil
+}
+
+func TestQUICHandshake(t *sgo.T) error {
+	d := make([]byte, 32)
+	d[31] = 29
+	priv := x509.PrivateKey{Algorithm: x509.ECDSA, Curve: "P-256", Key: d}
+	pub := check priv.Public()
+	tmpl := &x509.Certificate{
+		SerialNumber: []byte{1},
+		Subject:      x509.Name{CommonName: "quic.example.test"},
+		DNSNames:     []string{"quic.example.test"},
+		NotBefore:    1700000000,
+		NotAfter:     1800000000,
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}
+	der := check x509.CreateCertificate(tmpl, tmpl, pub, priv)
+	cert := check x509.ParseCertificate(der)
+	roots := x509.NewCertPool()
+	roots.AddCert(cert)
+
+	cTP := []byte{0x04, 0x02, 0x40, 0x64}
+	sTP := []byte{0x04, 0x02, 0x40, 0xc8}
+	cli, srv := check runQUICHandshakePair(
+		Config{ServerName: "quic.example.test", RootCAs: roots, Time: 1750000000, NextProtos: []string{"h3"}},
+		ServerConfig{Certificates: []Certificate{{Certificate: [][]byte{der}, PrivateKey: priv}}, NextProtos: []string{"h3"}},
+		cTP, sTP,
+	)
+	if cli.NegotiatedProtocol() != "h3" || srv.NegotiatedProtocol() != "h3" {
+		return errors.New("ALPN mismatch")
+	}
+	if srv.ServerName() != "quic.example.test" || cli.ServerName() != "quic.example.test" {
+		return errors.New("SNI mismatch")
+	}
+	if string(cli.PeerTransportParameters()) != string(sTP) || string(srv.PeerTransportParameters()) != string(cTP) {
+		return errors.New("QUIC transport parameters mismatch")
+	}
+	return nil
+}

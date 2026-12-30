@@ -133,6 +133,8 @@ jobs:
         run: sgo/scripts/test-tls-server.py
       - name: UDP PacketConn and bounded network grants against Go (SGO-NET-002, 003, 005)
         run: sgo/scripts/test-udp.py
+      - name: QUIC v1 and HTTP/3 live UDP + packet-loss recovery (SGO-STD-031, 040, 041)
+        run: sgo/scripts/test-quic-h3.py
       - name: std/encoding/pem against Go (SGO-STD-032)
         run: sgo/scripts/test-std-pem.py --seed 1 && sgo/scripts/test-std-pem.py --seed 2
       - name: std/net/netip against Go net/netip (SGO-STD-035)

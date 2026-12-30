@@ -1,3 +1,3 @@
 module example.com/type-variadic
 
-sgo 0.30.0
+sgo 0.31.0

@@ -1,0 +1,685 @@
+// Copyright 2026 The S-Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+// Zero-I/O QUIC-TLS 1.3 handshake state machine (RFC 9001, SGO-STD-031 v4, D217).
+// Exchanges raw TLS 1.3 handshake messages (no TLS record framing, no ChangeCipherSpec)
+// carrying extension 0x0039 (quic_transport_parameters) and emits traffic secrets at
+// Handshake and Application levels.
+
+package tls
+
+import (
+	"sgo"
+	"std/crypto/curve25519"
+	"std/crypto/ecdsa"
+	"std/crypto/ed25519"
+	"std/crypto/hmac"
+	"std/crypto/rsa"
+	"std/crypto/x509"
+	"std/errors"
+)
+
+const (
+	QUICEncryptionLevelInitial     = 0
+	QUICEncryptionLevelHandshake   = 1
+	QUICEncryptionLevelApplication = 2
+
+	QUICNoEvent        = 0
+	QUICSetReadSecret  = 1
+	QUICSetWriteSecret = 2
+	QUICWriteData      = 3
+	QUICHandshakeDone  = 4
+
+	qClientWaitSH   = 1
+	qClientWaitEE   = 2
+	qClientWaitCert = 3
+	qClientWaitCV   = 4
+	qClientWaitFin  = 5
+	qServerWaitCH   = 10
+	qServerWaitFin  = 11
+	qDone           = 20
+)
+
+// QUICEvent is a handshake output emitted by (*QUICConn).NextEvent.
+type QUICEvent struct {
+	Kind   int
+	Level  int
+	Data   []byte
+	Suite  int
+	Secret []byte
+}
+
+// QUICConn is a pure, task-local TLS 1.3 handshake state machine for QUIC (RFC 9001).
+type QUICConn struct {
+	isServer       bool
+	state          int
+	expectedLevel  int
+	cfg            Config
+	srvCfg         ServerConfig
+	pref           []suite
+	localTP        []byte
+	peerTP         []byte
+	priv           []byte
+	pub            []byte
+	random         []byte
+	hello          clientHello
+	tr             []byte
+	suite          suite
+	hsStage        secretStage
+	clientHS       []byte
+	serverHS       []byte
+	protocol       string
+	serverName     string
+	peers          []*x509.Certificate
+	needClientCert bool
+	didHRR         bool
+	buf            []byte
+	events         []QUICEvent
+	err            error
+}
+
+// QUICClient initializes a client-side QUIC-TLS 1.3 handshake state machine and queues the
+// initial ClientHello event (carrying extension 0x0039 with transportParams).
+func QUICClient(ent *sgo.Entropy, cfg Config, transportParams []byte) (*QUICConn, error) {
+	priv := []byte(ent.Bytes(32))
+	random := []byte(ent.Bytes(32))
+	return quicClientWithRandom(priv, random, cfg, transportParams)
+}
+
+func quicClientWithRandom(priv, random []byte, cfg Config, transportParams []byte) (*QUICConn, error) {
+	if cfg.RootCAs == nil {
+		return nil, errors.New("tls: Config.RootCAs is nil")
+	}
+	if cfg.ServerName == "" {
+		return nil, errors.New("tls: either ServerName or InsecureSkipVerify must be specified in the tls.Config")
+	}
+	offer := []int{}
+	for i := 0; i < len(cfg.CipherSuites); i++ {
+		if _, ok := suiteByID(cfg.CipherSuites[i]); !ok {
+			return nil, errors.New("tls: unsupported TLS 1.3 cipher suite " + hexInt(cfg.CipherSuites[i]))
+		}
+		offer = append(offer, cfg.CipherSuites[i])
+	}
+	if len(offer) == 0 {
+		all := suites()
+		for i := 0; i < len(all); i++ {
+			offer = append(offer, all[i].id)
+		}
+	}
+	pub := check curve25519.X25519(priv, curve25519.Basepoint())
+	tp := append([]byte{}, transportParams...)
+	// RFC 9001 section 4.1: QUIC clients MUST send an empty legacy_session_id.
+	hello := clientHello{
+		random:                 append([]byte{}, random...),
+		sessionID:              []byte{},
+		serverName:             cfg.ServerName,
+		keyShare:               pub,
+		alpn:                   cfg.NextProtos,
+		cookie:                 []byte{},
+		suites:                 offer,
+		quicTransportParams:    tp,
+		hasQUICTransportParams: true,
+	}
+	ch := hello.marshal()
+	q := &QUICConn{
+		isServer:      false,
+		state:         qClientWaitSH,
+		expectedLevel: QUICEncryptionLevelInitial,
+		cfg:           cfg,
+		localTP:       tp,
+		priv:          append([]byte{}, priv...),
+		pub:           pub,
+		hello:         hello,
+		tr:            append([]byte{}, ch...),
+		serverName:    cfg.ServerName,
+		events: []QUICEvent{
+			{Kind: QUICWriteData, Level: QUICEncryptionLevelInitial, Data: ch},
+		},
+	}
+	return q, nil
+}
+
+// QUICServer initializes a server-side QUIC-TLS 1.3 handshake state machine awaiting ClientHello.
+func QUICServer(ent *sgo.Entropy, cfg ServerConfig, transportParams []byte) (*QUICConn, error) {
+	random := []byte(ent.Bytes(32))
+	priv := []byte(ent.Bytes(32))
+	return quicServerWithRandom(priv, random, cfg, transportParams)
+}
+
+func quicServerWithRandom(priv, random []byte, cfg ServerConfig, transportParams []byte) (*QUICConn, error) {
+	if cfg.Selector == nil && len(cfg.Certificates) == 0 {
+		return nil, errors.New("tls: no certificates configured")
+	}
+	pref := []suite{}
+	if len(cfg.CipherSuites) == 0 {
+		pref = suites()
+	} else {
+		for i := 0; i < len(cfg.CipherSuites); i++ {
+			s, ok := suiteByID(cfg.CipherSuites[i])
+			if !ok {
+				return nil, errors.New("tls: unsupported TLS 1.3 cipher suite " + hexInt(cfg.CipherSuites[i]))
+			}
+			pref = append(pref, s)
+		}
+	}
+	pub := check curve25519.X25519(priv, curve25519.Basepoint())
+	q := &QUICConn{
+		isServer:      true,
+		state:         qServerWaitCH,
+		expectedLevel: QUICEncryptionLevelInitial,
+		srvCfg:        cfg,
+		pref:          pref,
+		localTP:       append([]byte{}, transportParams...),
+		priv:          append([]byte{}, priv...),
+		pub:           pub,
+		random:        append([]byte{}, random...),
+	}
+	return q, nil
+}
+
+// NextEvent returns the next queued handshake event, or QUICEvent{Kind: QUICNoEvent} when idle.
+func (q *QUICConn) NextEvent() (QUICEvent, error) {
+	if q.err != nil {
+		return QUICEvent{}, q.err
+	}
+	if len(q.events) == 0 {
+		return QUICEvent{Kind: QUICNoEvent}, nil
+	}
+	ev := q.events[0]
+	q.events = q.events[1:]
+	return ev, nil
+}
+
+// HandleData feeds CRYPTO stream bytes received at the given QUIC encryption level.
+func (q *QUICConn) HandleData(level int, data []byte) error {
+	if q.err != nil {
+		return q.err
+	}
+	if len(data) == 0 {
+		return nil
+	}
+	if level != q.expectedLevel {
+		return q.fail(errors.New("tls: QUIC crypto data received at unexpected encryption level"))
+	}
+	q.buf = append(q.buf, data...)
+	for len(q.buf) >= 4 {
+		n := int(q.buf[1])<<16 | int(q.buf[2])<<8 | int(q.buf[3])
+		if n > 65536 {
+			return q.fail(errors.New("tls: handshake message too large"))
+		}
+		if len(q.buf) < 4+n {
+			break
+		}
+		msg := append([]byte{}, q.buf[:4+n]...)
+		q.buf = q.buf[4+n:]
+		check q.handleMessage(msg)
+		if level != q.expectedLevel && len(q.buf) > 0 {
+			return q.fail(errors.New("tls: trailing QUIC crypto bytes at previous encryption level"))
+		}
+	}
+	return nil
+}
+
+func (q *QUICConn) PeerTransportParameters() []byte {
+	return append([]byte{}, q.peerTP...)
+}
+
+func (q *QUICConn) NegotiatedProtocol() string {
+	return q.protocol
+}
+
+func (q *QUICConn) ServerName() string {
+	return q.serverName
+}
+
+func (q *QUICConn) CipherSuite() int {
+	return q.suite.id
+}
+
+func (q *QUICConn) PeerCertificates() []*x509.Certificate {
+	return q.peers
+}
+
+func (q *QUICConn) fail(err error) error {
+	q.err = err
+	return err
+}
+
+func (q *QUICConn) emit(ev QUICEvent) {
+	q.events = append(q.events, ev)
+}
+
+func (q *QUICConn) handleMessage(msg []byte) error {
+	typ := int(msg[0])
+	body := msg[4:]
+	switch q.state {
+	case qClientWaitSH:
+		return q.clientHandleSH(typ, msg, body)
+	case qClientWaitEE:
+		return q.clientHandleEE(typ, msg, body)
+	case qClientWaitCert:
+		return q.clientHandleCert(typ, msg, body)
+	case qClientWaitCV:
+		return q.clientHandleCV(typ, msg, body)
+	case qClientWaitFin:
+		return q.clientHandleFin(typ, msg, body)
+	case qServerWaitCH:
+		return q.serverHandleCH(typ, msg, body)
+	case qServerWaitFin:
+		return q.serverHandleFin(typ, msg, body)
+	case qDone:
+		if !q.isServer && typ == typeNewSessionTicket {
+			return nil
+		}
+		return q.fail(errors.New("tls: unexpected post-handshake QUIC message"))
+	}
+	return q.fail(errors.New("tls: invalid QUIC handshake state"))
+}
+
+func (q *QUICConn) clientHandleSH(typ int, msg, body []byte) error {
+	if typ != typeServerHello {
+		return q.fail(unexpected(typ, "*tls.serverHelloMsg"))
+	}
+	sh, ok := parseServerHello(body)
+	if !ok {
+		return q.fail(errors.New("local error: tls: decode error"))
+	}
+	if sh.legacy != 0x0303 || !sh.hasVersion || sh.version != versionTLS13 || sh.compression != 0 {
+		return q.fail(errors.New("local error: tls: protocol version not supported"))
+	}
+	if len(sh.sessionID) != 0 {
+		return q.fail(errors.New("local error: tls: illegal parameter"))
+	}
+	offered := false
+	for i := 0; i < len(q.hello.suites); i++ {
+		if q.hello.suites[i] == sh.suite {
+			offered = true
+		}
+	}
+	s, sok := suiteByID(sh.suite)
+	if !offered || !sok {
+		return q.fail(errors.New("local error: tls: illegal parameter"))
+	}
+	if string(sh.random) == helloRetryRandom {
+		if q.didHRR || len(sh.cookie) == 0 || (sh.hasSelGrp && sh.selectedGrp != groupX25519) {
+			return q.fail(errors.New("local error: tls: illegal parameter"))
+		}
+		q.didHRR = true
+		first := newHash(s.hash)
+		_, _ = first.Write(q.tr)
+		q.tr = u24([]byte{254}, hashSize(s.hash))
+		q.tr = append(q.tr, first.Sum([]byte{})...)
+		q.tr = append(q.tr, msg...)
+		q.hello.cookie = sh.cookie
+		ch2 := q.hello.marshal()
+		q.tr = append(q.tr, ch2...)
+		q.emit(QUICEvent{Kind: QUICWriteData, Level: QUICEncryptionLevelInitial, Data: ch2})
+		return nil
+	}
+	if !sh.hasKeyShare || sh.keyShareGrp != groupX25519 || len(sh.keyShare) != 32 {
+		return q.fail(errors.New("local error: tls: illegal parameter"))
+	}
+	shared, kerr := curve25519.X25519(q.priv, sh.keyShare)
+	if kerr != nil {
+		return q.fail(errors.New("local error: tls: illegal parameter"))
+	}
+	q.suite = s
+	q.tr = append(q.tr, msg...)
+	th := transcriptHash(s.hash, q.tr)
+	q.hsStage = earlySecret(s.hash, []byte{}).handshakeSecret(shared)
+	q.clientHS = q.hsStage.derive("c hs traffic", th)
+	q.serverHS = q.hsStage.derive("s hs traffic", th)
+	q.emit(QUICEvent{Kind: QUICSetReadSecret, Level: QUICEncryptionLevelHandshake, Suite: s.id, Secret: q.serverHS})
+	q.emit(QUICEvent{Kind: QUICSetWriteSecret, Level: QUICEncryptionLevelHandshake, Suite: s.id, Secret: q.clientHS})
+	q.state = qClientWaitEE
+	q.expectedLevel = QUICEncryptionLevelHandshake
+	return nil
+}
+
+func (q *QUICConn) clientHandleEE(typ int, msg, body []byte) error {
+	if typ != typeEncryptedExtensions {
+		return q.fail(unexpected(typ, "*tls.encryptedExtensionsMsg"))
+	}
+	proto, peerTP, hasTP, ok := parseEncryptedExtensionsQUIC(body)
+	if !ok {
+		return q.fail(errors.New("local error: tls: decode error"))
+	}
+	if !hasTP {
+		return q.fail(errors.New("local error: tls: missing quic_transport_parameters extension"))
+	}
+	if proto != "" {
+		found := false
+		for i := 0; i < len(q.cfg.NextProtos); i++ {
+			if q.cfg.NextProtos[i] == proto {
+				found = true
+			}
+		}
+		if !found {
+			return q.fail(errors.New("local error: tls: unsupported application protocol"))
+		}
+		q.protocol = proto
+	}
+	q.peerTP = peerTP
+	q.tr = append(q.tr, msg...)
+	q.state = qClientWaitCert
+	return nil
+}
+
+func (q *QUICConn) clientHandleCert(typ int, msg, body []byte) error {
+	if typ == typeCertificateRequest && !q.needClientCert {
+		q.needClientCert = true
+		q.tr = append(q.tr, msg...)
+		return nil
+	}
+	if typ != typeCertificate {
+		return q.fail(unexpected(typ, "*tls.certificateMsgTLS13"))
+	}
+	ders, ok := parseCertificate(body)
+	if !ok || len(ders) == 0 {
+		return q.fail(errors.New("local error: tls: decode error"))
+	}
+	certs := []*x509.Certificate{}
+	inter := x509.NewCertPool()
+	for i := 0; i < len(ders); i++ {
+		c, err := x509.ParseCertificate(ders[i])
+		if err != nil {
+			return q.fail(err)
+		}
+		certs = append(certs, c)
+		if i > 0 {
+			inter.AddCert(c)
+		}
+	}
+	if _, err := certs[0].Verify(x509.VerifyOptions{
+		DNSName:       q.cfg.ServerName,
+		Intermediates: inter,
+		Roots:         q.cfg.RootCAs,
+		CurrentTime:   q.cfg.Time,
+	}); err != nil {
+		return q.fail(err)
+	}
+	q.peers = certs
+	q.tr = append(q.tr, msg...)
+	q.state = qClientWaitCV
+	return nil
+}
+
+func (q *QUICConn) clientHandleCV(typ int, msg, body []byte) error {
+	if typ != typeCertificateVerify {
+		return q.fail(unexpected(typ, "*tls.certificateVerifyMsg"))
+	}
+	scheme, sig, ok := parseCertificateVerify(body)
+	if !ok {
+		return q.fail(errors.New("local error: tls: decode error"))
+	}
+	th := transcriptHash(q.suite.hash, q.tr)
+	signed := []byte{}
+	for i := 0; i < 64; i++ {
+		signed = append(signed, 0x20)
+	}
+	signed = append(signed, []byte("TLS 1.3, server CertificateVerify")...)
+	signed = append(signed, 0)
+	signed = append(signed, th.Sum([]byte{})...)
+	if err := verifyPeerSig(q.peers[0], scheme, signed, sig); err != nil {
+		return q.fail(err)
+	}
+	q.tr = append(q.tr, msg...)
+	q.state = qClientWaitFin
+	return nil
+}
+
+func verifyPeerSig(leaf *x509.Certificate, scheme int, signed, sig []byte) error {
+	pub := leaf.PublicKey
+	switch scheme {
+	case 0x0403:
+		if pub.Algorithm != x509.ECDSA || pub.Curve != "P-256" {
+			return errors.New("tls: invalid signature by the server certificate")
+		}
+		if !ecdsa.VerifyASN1(ecdsa.P256(), pub.Key, digestFor(256, signed), sig) {
+			return errors.New("tls: invalid signature by the server certificate")
+		}
+		return nil
+	case 0x0503:
+		if pub.Algorithm != x509.ECDSA || pub.Curve != "P-384" {
+			return errors.New("tls: invalid signature by the server certificate")
+		}
+		if !ecdsa.VerifyASN1(ecdsa.P384(), pub.Key, digestFor(384, signed), sig) {
+			return errors.New("tls: invalid signature by the server certificate")
+		}
+		return nil
+	case 0x0603:
+		if pub.Algorithm != x509.ECDSA || pub.Curve != "P-521" {
+			return errors.New("tls: invalid signature by the server certificate")
+		}
+		if !ecdsa.VerifyASN1(ecdsa.P521(), pub.Key, digestFor(512, signed), sig) {
+			return errors.New("tls: invalid signature by the server certificate")
+		}
+		return nil
+	case 0x0807:
+		if pub.Algorithm != x509.Ed25519 {
+			return errors.New("tls: invalid signature by the server certificate")
+		}
+		if !ed25519.Verify(pub.Key, signed, sig) {
+			return errors.New("tls: invalid signature by the server certificate")
+		}
+		return nil
+	case 0x0804, 0x0805, 0x0806:
+		if pub.Algorithm != x509.RSA {
+			return errors.New("tls: invalid signature by the server certificate")
+		}
+		hBits := 256
+		rh := rsa.SHA256
+		if scheme == 0x0805 {
+			hBits = 384
+			rh = rsa.SHA384
+		} else if scheme == 0x0806 {
+			hBits = 512
+			rh = rsa.SHA512
+		}
+		return rsa.VerifyPSS(&pub.RSA, rh, digestFor(hBits, signed), sig, rsa.PSSSaltLengthEqualsHash)
+	}
+	return errors.New("tls: unsupported signature algorithm")
+}
+
+func (q *QUICConn) clientHandleFin(typ int, msg, body []byte) error {
+	if typ != typeFinished {
+		return q.fail(unexpected(typ, "*tls.finishedMsg"))
+	}
+	want := finishedMAC(q.suite.hash, q.serverHS, transcriptHash(q.suite.hash, q.tr))
+	if !hmac.Equal(body, want) {
+		return q.fail(errors.New("local error: tls: decrypt error"))
+	}
+	q.tr = append(q.tr, msg...)
+	serverFinTH := transcriptHash(q.suite.hash, q.tr)
+	ms := q.hsStage.masterSecret()
+	serverApp := ms.derive("s ap traffic", serverFinTH)
+	clientApp := ms.derive("c ap traffic", serverFinTH)
+
+	outFlight := []byte{}
+	if q.needClientCert {
+		emptyCert := handshakeMessage(typeCertificate, []byte{0, 0, 0, 0})
+		q.tr = append(q.tr, emptyCert...)
+		outFlight = append(outFlight, emptyCert...)
+	}
+	clientFin := handshakeMessage(typeFinished, finishedMAC(q.suite.hash, q.clientHS, transcriptHash(q.suite.hash, q.tr)))
+	q.tr = append(q.tr, clientFin...)
+	outFlight = append(outFlight, clientFin...)
+
+	q.emit(QUICEvent{Kind: QUICSetReadSecret, Level: QUICEncryptionLevelApplication, Suite: q.suite.id, Secret: serverApp})
+	q.emit(QUICEvent{Kind: QUICWriteData, Level: QUICEncryptionLevelHandshake, Data: outFlight})
+	q.emit(QUICEvent{Kind: QUICSetWriteSecret, Level: QUICEncryptionLevelApplication, Suite: q.suite.id, Secret: clientApp})
+	q.emit(QUICEvent{Kind: QUICHandshakeDone})
+	q.state = qDone
+	q.expectedLevel = QUICEncryptionLevelApplication
+	return nil
+}
+
+func (q *QUICConn) serverHandleCH(typ int, msg, body []byte) error {
+	if typ != typeClientHello {
+		return q.fail(unexpected(typ, "*tls.clientHelloMsg"))
+	}
+	ch, ok := parseClientHello(body)
+	if !ok {
+		return q.fail(errors.New("local error: tls: decode error"))
+	}
+	if !containsInt(ch.versions, versionTLS13) {
+		return q.fail(errors.New("local error: tls: protocol version not supported"))
+	}
+	if len(ch.sessionID) != 0 {
+		return q.fail(errors.New("local error: tls: illegal parameter"))
+	}
+	if !ch.hasQUICTransportParams {
+		return q.fail(errors.New("local error: tls: missing quic_transport_parameters extension"))
+	}
+	chosenSuite := suite{id: 0, keyLen: 0, hash: 0, name: ""}
+	for i := 0; i < len(q.pref); i++ {
+		if containsInt(ch.suites, q.pref[i].id) {
+			chosenSuite = q.pref[i]
+			break
+		}
+	}
+	if chosenSuite.id == 0 {
+		return q.fail(errors.New("local error: tls: handshake failure"))
+	}
+	negotiatedALPN := ""
+	if len(q.srvCfg.NextProtos) > 0 && len(ch.alpn) > 0 {
+		for i := 0; i < len(q.srvCfg.NextProtos); i++ {
+			for j := 0; j < len(ch.alpn); j++ {
+				if q.srvCfg.NextProtos[i] == ch.alpn[j] {
+					negotiatedALPN = q.srvCfg.NextProtos[i]
+					break
+				}
+			}
+			if negotiatedALPN != "" {
+				break
+			}
+		}
+		if negotiatedALPN == "" {
+			return q.fail(errors.New("local error: tls: no application protocol"))
+		}
+	}
+	clientPub, hasX25519 := findKeyShare(ch.keyShares, groupX25519)
+	if !hasX25519 {
+		if q.didHRR || !containsInt(ch.groups, groupX25519) {
+			return q.fail(errors.New("local error: tls: handshake failure"))
+		}
+		q.didHRR = true
+		first := newHash(chosenSuite.hash)
+		_, _ = first.Write(msg)
+		q.tr = u24([]byte{254}, hashSize(chosenSuite.hash))
+		q.tr = append(q.tr, first.Sum([]byte{})...)
+		hrr := marshalServerHello([]byte(helloRetryRandom), []byte{}, chosenSuite.id, 0, []byte{}, groupX25519)
+		q.tr = append(q.tr, hrr...)
+		q.emit(QUICEvent{Kind: QUICWriteData, Level: QUICEncryptionLevelInitial, Data: hrr})
+		return nil
+	}
+	if len(clientPub) != 32 {
+		return q.fail(errors.New("local error: tls: illegal parameter"))
+	}
+	var cert Certificate = Certificate{}
+	if q.srvCfg.Selector != nil {
+		sel, serr := q.srvCfg.Selector.SelectCertificate(ClientHelloInfo{
+			ServerName:   ch.serverName,
+			ALPNProtos:   ch.alpn,
+			CipherSuites: ch.suites,
+		})
+		if serr != nil {
+			return q.fail(serr)
+		}
+		cert = sel
+	} else {
+		sel, serr := selectStaticCert(q.srvCfg.Certificates, ch.serverName)
+		if serr != nil {
+			return q.fail(serr)
+		}
+		cert = sel
+	}
+	if len(cert.Certificate) == 0 {
+		return q.fail(errors.New("tls: selected empty certificate chain"))
+	}
+	scheme, serr := serverSchemeForKey(cert.PrivateKey)
+	if serr != nil {
+		return q.fail(serr)
+	}
+	if !containsInt(ch.sigAlgs, scheme) {
+		return q.fail(errors.New("local error: tls: handshake failure"))
+	}
+	shared, kerr := curve25519.X25519(q.priv, clientPub)
+	if kerr != nil {
+		return q.fail(errors.New("local error: tls: illegal parameter"))
+	}
+
+	q.suite = chosenSuite
+	q.serverName = ch.serverName
+	q.protocol = negotiatedALPN
+	q.peerTP = ch.quicTransportParams
+	q.tr = append(q.tr, msg...)
+
+	sh := marshalServerHello(q.random, []byte{}, chosenSuite.id, groupX25519, q.pub, 0)
+	q.tr = append(q.tr, sh...)
+	shTH := transcriptHash(chosenSuite.hash, q.tr)
+	q.hsStage = earlySecret(chosenSuite.hash, []byte{}).handshakeSecret(shared)
+	q.clientHS = q.hsStage.derive("c hs traffic", shTH)
+	q.serverHS = q.hsStage.derive("s hs traffic", shTH)
+
+	ee := marshalEncryptedExtensionsQUIC(negotiatedALPN, q.localTP, true)
+	q.tr = append(q.tr, ee...)
+	certMsg := marshalCertificate(cert.Certificate)
+	q.tr = append(q.tr, certMsg...)
+
+	cvSigned := []byte{}
+	for i := 0; i < 64; i++ {
+		cvSigned = append(cvSigned, 0x20)
+	}
+	cvSigned = append(cvSigned, []byte("TLS 1.3, server CertificateVerify")...)
+	cvSigned = append(cvSigned, 0)
+	cvSigned = append(cvSigned, transcriptHash(chosenSuite.hash, q.tr).Sum([]byte{})...)
+	cvScheme, cvSig, signErr := serverSign(cert.PrivateKey, cvSigned)
+	if signErr != nil {
+		return q.fail(signErr)
+	}
+	cvMsg := marshalCertificateVerify(cvScheme, cvSig)
+	q.tr = append(q.tr, cvMsg...)
+
+	sFin := handshakeMessage(typeFinished, finishedMAC(chosenSuite.hash, q.serverHS, transcriptHash(chosenSuite.hash, q.tr)))
+	q.tr = append(q.tr, sFin...)
+
+	ms := q.hsStage.masterSecret()
+	serverApp := ms.derive("s ap traffic", transcriptHash(chosenSuite.hash, q.tr))
+
+	hsFlight := []byte{}
+	hsFlight = append(hsFlight, ee...)
+	hsFlight = append(hsFlight, certMsg...)
+	hsFlight = append(hsFlight, cvMsg...)
+	hsFlight = append(hsFlight, sFin...)
+
+	q.emit(QUICEvent{Kind: QUICWriteData, Level: QUICEncryptionLevelInitial, Data: sh})
+	q.emit(QUICEvent{Kind: QUICSetWriteSecret, Level: QUICEncryptionLevelHandshake, Suite: chosenSuite.id, Secret: q.serverHS})
+	q.emit(QUICEvent{Kind: QUICSetReadSecret, Level: QUICEncryptionLevelHandshake, Suite: chosenSuite.id, Secret: q.clientHS})
+	q.emit(QUICEvent{Kind: QUICWriteData, Level: QUICEncryptionLevelHandshake, Data: hsFlight})
+	q.emit(QUICEvent{Kind: QUICSetWriteSecret, Level: QUICEncryptionLevelApplication, Suite: chosenSuite.id, Secret: serverApp})
+
+	q.state = qServerWaitFin
+	q.expectedLevel = QUICEncryptionLevelHandshake
+	return nil
+}
+
+func (q *QUICConn) serverHandleFin(typ int, msg, body []byte) error {
+	if typ != typeFinished {
+		return q.fail(unexpected(typ, "*tls.finishedMsg"))
+	}
+	want := finishedMAC(q.suite.hash, q.clientHS, transcriptHash(q.suite.hash, q.tr))
+	if !hmac.Equal(body, want) {
+		return q.fail(errors.New("local error: tls: decrypt error"))
+	}
+	// client_application_traffic_secret_0 uses transcript through Server Finished (before Client Finished).
+	serverFinTH := transcriptHash(q.suite.hash, q.tr)
+	clientApp := q.hsStage.masterSecret().derive("c ap traffic", serverFinTH)
+	q.tr = append(q.tr, msg...)
+	q.emit(QUICEvent{Kind: QUICSetReadSecret, Level: QUICEncryptionLevelApplication, Suite: q.suite.id, Secret: clientApp})
+	q.emit(QUICEvent{Kind: QUICHandshakeDone})
+	q.state = qDone
+	q.expectedLevel = QUICEncryptionLevelApplication
+	return nil
+}

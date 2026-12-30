@@ -108,30 +108,34 @@ type keyShareEntry struct {
 }
 
 type parsedClientHello struct {
-	legacyVersion int
-	random        []byte
-	sessionID     []byte
-	suites        []int
-	serverName    string
-	alpn          []string
-	groups        []int
-	sigAlgs       []int
-	versions      []int
-	keyShares     []keyShareEntry
+	legacyVersion          int
+	random                 []byte
+	sessionID              []byte
+	suites                 []int
+	serverName             string
+	alpn                   []string
+	groups                 []int
+	sigAlgs                []int
+	versions               []int
+	keyShares              []keyShareEntry
+	quicTransportParams    []byte
+	hasQUICTransportParams bool
 }
 
 func parseClientHello(body []byte) (parsedClientHello, bool) {
 	ch := parsedClientHello{
-		legacyVersion: 0,
-		random:        []byte{},
-		sessionID:     []byte{},
-		suites:        []int{},
-		serverName:    "",
-		alpn:          []string{},
-		groups:        []int{},
-		sigAlgs:       []int{},
-		versions:      []int{},
-		keyShares:     []keyShareEntry{},
+		legacyVersion:          0,
+		random:                 []byte{},
+		sessionID:              []byte{},
+		suites:                 []int{},
+		serverName:             "",
+		alpn:                   []string{},
+		groups:                 []int{},
+		sigAlgs:                []int{},
+		versions:               []int{},
+		keyShares:              []keyShareEntry{},
+		quicTransportParams:    []byte{},
+		hasQUICTransportParams: false,
 	}
 	r := newReader(body)
 	ch.legacyVersion = r.u16()
@@ -253,6 +257,9 @@ func parseClientHello(body []byte) (parsedClientHello, bool) {
 			if !list.ok {
 				return ch, false
 			}
+		case extQUICTransportParams:
+			ch.quicTransportParams = append([]byte{}, data.b...)
+			ch.hasQUICTransportParams = true
 		}
 	}
 	return ch, ext.ok
@@ -295,10 +302,17 @@ func marshalServerHello(random, sessionID []byte, suiteID int, keyShareGrp int, 
 }
 
 func marshalEncryptedExtensions(alpn string) []byte {
+	return marshalEncryptedExtensionsQUIC(alpn, []byte{}, false)
+}
+
+func marshalEncryptedExtensionsQUIC(alpn string, quicTP []byte, includeQUIC bool) []byte {
 	ext := []byte{}
 	if alpn != "" {
 		protoList := vec16([]byte{}, vec8([]byte{}, []byte(alpn)))
 		ext = extension(ext, extALPN, protoList)
+	}
+	if includeQUIC {
+		ext = extension(ext, extQUICTransportParams, quicTP)
 	}
 	return handshakeMessage(typeEncryptedExtensions, vec16([]byte{}, ext))
 }

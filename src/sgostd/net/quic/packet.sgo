@@ -1,0 +1,216 @@
+// Copyright 2026 The S-Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+// QUIC v1 long-header and short-header packet framing, coalescing, and protection (RFC 9000 section 17).
+
+package quic
+
+import (
+	"std/crypto/tls"
+	"std/errors"
+)
+
+const (
+	pktInitial   = 0
+	pktZeroRTT   = 1
+	pktHandshake = 2
+	pktRetry     = 3
+	pktShort     = 4
+)
+
+type packetPrefix struct {
+	isLong  bool
+	pktType int
+	version uint32
+	dcid    []byte
+	scid    []byte
+	token   []byte
+	pnOff   int
+	pktEnd  int
+}
+
+type parsedPacket struct {
+	level   int
+	pktType int
+	dcid    []byte
+	scid    []byte
+	token   []byte
+	pn      int
+	payload []byte
+}
+
+func levelForPacketType(pktType int) int {
+	if pktType == pktInitial {
+		return tls.QUICEncryptionLevelInitial
+	}
+	if pktType == pktHandshake {
+		return tls.QUICEncryptionLevelHandshake
+	}
+	return tls.QUICEncryptionLevelApplication
+}
+
+// inspectPacket parses the unprotected header prefix of one QUIC packet at the start of raw.
+// For short headers, dcidLen is the local connection ID length.
+func inspectPacket(raw []byte, dcidLen int) (packetPrefix, error) {
+	if len(raw) < 1 {
+		return packetPrefix{}, errors.New("quic: empty packet")
+	}
+	first := raw[0]
+	if first&0x80 == 0 {
+		if first&0x40 == 0 {
+			return packetPrefix{}, errors.New("quic: short header fixed bit zero")
+		}
+		if 1+dcidLen+20 > len(raw) {
+			return packetPrefix{}, errors.New("quic: short header packet too short")
+		}
+		dcid := append([]byte{}, raw[1:1+dcidLen]...)
+		return packetPrefix{
+			isLong:  false,
+			pktType: pktShort,
+			dcid:    dcid,
+			pnOff:   1 + dcidLen,
+			pktEnd:  len(raw),
+		}, nil
+	}
+	if len(raw) < 7 {
+		return packetPrefix{}, errors.New("quic: long header too short")
+	}
+	ver := uint32(raw[1])<<24 | uint32(raw[2])<<16 | uint32(raw[3])<<8 | uint32(raw[4])
+	pos := 5
+	dlen := int(raw[pos])
+	pos++
+	if dlen > 20 || pos+dlen >= len(raw) {
+		return packetPrefix{}, errors.New("quic: invalid long header DCID length")
+	}
+	dcid := append([]byte{}, raw[pos:pos+dlen]...)
+	pos += dlen
+	slen := int(raw[pos])
+	pos++
+	if slen > 20 || pos+slen > len(raw) {
+		return packetPrefix{}, errors.New("quic: invalid long header SCID length")
+	}
+	scid := append([]byte{}, raw[pos:pos+slen]...)
+	pos += slen
+	if ver == 0 {
+		return packetPrefix{isLong: true, version: 0, dcid: dcid, scid: scid, pktEnd: len(raw)}, nil
+	}
+	if first&0x40 == 0 {
+		return packetPrefix{}, errors.New("quic: long header fixed bit zero")
+	}
+	pt := int((first >> 4) & 0x03)
+	if pt == pktRetry {
+		return packetPrefix{isLong: true, pktType: pktRetry, version: ver, dcid: dcid, scid: scid, pktEnd: len(raw)}, nil
+	}
+	tok := []byte{}
+	if pt == pktInitial {
+		tlen, nt, okt := ConsumeVarint(raw[pos:])
+		if !okt || tlen < 0 || pos+nt+tlen > len(raw) {
+			return packetPrefix{}, errors.New("quic: invalid Initial token")
+		}
+		pos += nt
+		tok = append([]byte{}, raw[pos:pos+tlen]...)
+		pos += tlen
+	}
+	plen, nl, okl := ConsumeVarint(raw[pos:])
+	if !okl || plen < 20 || pos+nl+plen > len(raw) {
+		return packetPrefix{}, errors.New("quic: invalid long header length")
+	}
+	pos += nl
+	return packetPrefix{
+		isLong:  true,
+		pktType: pt,
+		version: ver,
+		dcid:    dcid,
+		scid:    scid,
+		token:   tok,
+		pnOff:   pos,
+		pktEnd:  pos + plen,
+	}, nil
+}
+
+func sealLongPacket(pktType int, dcid, scid, token []byte, pn, largestAcked int, payload []byte, minPacketLen int, prot *packetProtector) ([]byte, error) {
+	pnLen, pnBytes := encodePacketNumber(pn, largestAcked)
+	plain := append([]byte{}, payload...)
+	for pnLen+len(plain) < 4 {
+		plain = append(plain, 0)
+	}
+	// Build fixed header prefix before Length varint.
+	first := 0xc0 | ((pktType & 0x03) << 4) | ((pnLen - 1) & 0x03)
+	hdr := make([]byte, 0, 64)
+	hdr = append(hdr, byte(first), 0, 0, 0, 1)
+	hdr = append(hdr, byte(len(dcid)))
+	hdr = append(hdr, dcid...)
+	hdr = append(hdr, byte(len(scid)))
+	hdr = append(hdr, scid...)
+	if pktType == pktInitial {
+		hdr = check AppendVarint(hdr, len(token))
+		hdr = append(hdr, token...)
+	}
+	if minPacketLen > 0 {
+		// Pad payload so total protected packet reaches minPacketLen (RFC 9000 section 14.1: 1200B for Initial).
+		// Use a 2-byte length varint budget conservatively when near boundary.
+		for {
+			remLen := pnLen + len(plain) + aeadTagLen
+			ll := VarintLen(remLen)
+			total := len(hdr) + ll + remLen
+			if total >= minPacketLen {
+				break
+			}
+			need := minPacketLen - total
+			for i := 0; i < need; i++ {
+				plain = append(plain, 0)
+			}
+		}
+	}
+	hdr = check AppendVarint(hdr, pnLen+len(plain)+aeadTagLen)
+	pnOff := len(hdr)
+	hdr = append(hdr, pnBytes...)
+	ct := prot.seal(pn, hdr, plain)
+	pkt := make([]byte, 0, len(hdr)+len(ct))
+	pkt = append(pkt, hdr...)
+	pkt = append(pkt, ct...)
+	check prot.protectHeader(pkt, pnOff, pnLen)
+	return pkt, nil
+}
+
+func sealShortPacket(dcid []byte, pn, largestAcked int, payload []byte, prot *packetProtector) ([]byte, error) {
+	pnLen, pnBytes := encodePacketNumber(pn, largestAcked)
+	plain := append([]byte{}, payload...)
+	for pnLen+len(plain) < 4 {
+		plain = append(plain, 0)
+	}
+	first := 0x40 | ((pnLen - 1) & 0x03)
+	hdr := make([]byte, 0, 1+len(dcid)+pnLen)
+	hdr = append(hdr, byte(first))
+	hdr = append(hdr, dcid...)
+	pnOff := len(hdr)
+	hdr = append(hdr, pnBytes...)
+	ct := prot.seal(pn, hdr, plain)
+	pkt := make([]byte, 0, len(hdr)+len(ct))
+	pkt = append(pkt, hdr...)
+	pkt = append(pkt, ct...)
+	check prot.protectHeader(pkt, pnOff, pnLen)
+	return pkt, nil
+}
+
+func openPacket(raw []byte, pref packetPrefix, prot *packetProtector, largestPN int) (parsedPacket, error) {
+	if prot == nil || !prot.ready {
+		return parsedPacket{}, errors.New("quic: missing packet protection keys")
+	}
+	pkt := append([]byte{}, raw[:pref.pktEnd]...)
+	pnLen, truncPN := check prot.unprotectHeader(pkt, pref.pnOff)
+	pn := decodePacketNumber(largestPN, truncPN, pnLen)
+	aad := pkt[:pref.pnOff+pnLen]
+	ct := pkt[pref.pnOff+pnLen:]
+	plain := check prot.open(pn, aad, ct)
+	return parsedPacket{
+		level:   levelForPacketType(pref.pktType),
+		pktType: pref.pktType,
+		dcid:    pref.dcid,
+		scid:    pref.scid,
+		token:   pref.token,
+		pn:      pn,
+		payload: plain,
+	}, nil
+}

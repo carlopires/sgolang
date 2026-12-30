@@ -1,0 +1,174 @@
+// Copyright 2026 The S-Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package main
+
+import (
+	"sgo"
+	"std/crypto/tls"
+	"std/crypto/x509"
+	"std/errors"
+	"std/fmt"
+	"std/io"
+	"std/net/quic"
+)
+
+type echoHandler struct{}
+
+func (h echoHandler) ServeQUIC(t *sgo.Context, conn quic.Conn) error {
+	nursery (cn) {
+		// Handle one unidirectional stream from client and push one back.
+		cn.Spawn(func(ut *sgo.Context) error {
+			inUni := check conn.AcceptUniStream()
+			msg := check inUni.ReadAll(1024)
+			if msg != "uni:from-client" {
+				return errors.New("unexpected uni msg: " + msg)
+			}
+			outUni := check conn.OpenUniStream()
+			check io.WriteString(outUni, "uni:from-server")
+			check outUni.CloseWrite()
+			return nil
+		})
+		// Echo one RFC 9221 DATAGRAM.
+		cn.Spawn(func(dt *sgo.Context) error {
+			dg := check conn.ReceiveDatagram()
+			if dg != "dg:ping" {
+				return errors.New("unexpected datagram: " + dg)
+			}
+			return conn.SendDatagram("dg:pong")
+		})
+		// Accept bidirectional streams concurrently until connection closes.
+		for {
+			s, err := conn.AcceptStream()
+			if err != nil {
+				cn.Cancel()
+				break
+			}
+			cn.Spawn(func(st *sgo.Context) error {
+				body := check s.ReadAll(4096)
+				check io.WriteString(s, "bidi:"+body)
+				return s.CloseWrite()
+			})
+		}
+	}
+	return nil
+}
+
+func main(root *sgo.Context) error {
+	ent := root.Entropy()
+	clk := root.Clock()
+	now := 1767323045
+
+	priv := check x509.GenerateECDSAKey("P-256", ent)
+	pub := check priv.Public()
+	der := check x509.CreateCertificate(&x509.Certificate{
+		SerialNumber:          []byte{1},
+		Subject:               x509.Name{CommonName: "quic.lab"},
+		NotBefore:             now - 3600,
+		NotAfter:              now + 86400,
+		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+		DNSNames:              []string{"quic.lab"},
+	}, nil, pub, priv)
+	ca := check x509.ParseCertificate(der)
+	pool := x509.NewCertPool()
+	pool.AddCert(ca)
+
+	srvCert := tls.Certificate{Certificate: [][]byte{der}, PrivateKey: priv}
+	srvPC := check root.ListenUDP("127.0.0.1:0")
+	srvAddr := check srvPC.LocalAddr()
+	cliPC := check root.DialUDP(srvAddr)
+
+	srvCertCh := make(chan tls.Certificate, 1)
+	srvCertCh <- sgo.Copy(srvCert)
+
+	outLine := ""
+	nursery (n) {
+		n.Spawn(func(st *sgo.Context) error {
+			cert := <-srvCertCh
+			srvCfg := quic.ServerConfig{
+				TLS: tls.ServerConfig{
+					Certificates: []tls.Certificate{cert},
+					NextProtos:   []string{"sgo-echo"},
+					CipherSuites: []int{0x1301},
+				},
+				MaxDatagramSize: 1200,
+			}
+			_ = quic.Serve(st, srvPC, ent, clk, srvCfg, echoHandler{})
+			return nil
+		})
+
+		cliCfg := quic.ClientConfig{
+			TLS: tls.Config{
+				ServerName:   "quic.lab",
+				RootCAs:      pool,
+				Time:         now,
+				NextProtos:   []string{"sgo-echo"},
+				CipherSuites: []int{0x1301},
+			},
+			MaxDatagramSize: 1200,
+		}
+		conn := check quic.Connect(n, root, cliPC, srvAddr, ent, clk, cliCfg)
+
+		// Fan out two concurrent bidirectional streams plus uni stream and datagram using shareable conn.
+		r1Ch := make(chan string, 1)
+		r2Ch := make(chan string, 1)
+		uniCh := make(chan string, 1)
+		dgCh := make(chan string, 1)
+
+		nursery (work) {
+			work.Spawn(func(t *sgo.Context) error {
+				s := check conn.OpenStream()
+				check io.WriteString(s, "one")
+				check s.CloseWrite()
+				r := check s.ReadAll(4096)
+				r1Ch <- r
+				return nil
+			})
+			work.Spawn(func(t *sgo.Context) error {
+				s := check conn.OpenStream()
+				check io.WriteString(s, "two")
+				check s.CloseWrite()
+				r := check s.ReadAll(4096)
+				r2Ch <- r
+				return nil
+			})
+			work.Spawn(func(t *sgo.Context) error {
+				u := check conn.OpenUniStream()
+				check io.WriteString(u, "uni:from-client")
+				check u.CloseWrite()
+				inU := check conn.AcceptUniStream()
+				r := check inU.ReadAll(1024)
+				uniCh <- r
+				return nil
+			})
+			work.Spawn(func(t *sgo.Context) error {
+				check conn.SendDatagram("dg:ping")
+				r := check conn.ReceiveDatagram()
+				dgCh <- r
+				return nil
+			})
+		}
+
+		b1 := <-r1Ch
+		b2 := <-r2Ch
+		uniReply := <-uniCh
+		dgReply := <-dgCh
+		outLine = fmt.Sprintf("alpn=%s sni=%s bidi1=%s bidi2=%s uni=%s dg=%s\n", []any{
+			conn.NegotiatedProtocol(),
+			conn.ServerName(),
+			b1,
+			b2,
+			uniReply,
+			dgReply,
+		})
+		_ = conn.Close(0, "done")
+		n.Cancel()
+	}
+
+	check root.Stdout().WriteString(outLine)
+	return nil
+}

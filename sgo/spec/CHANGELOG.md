@@ -2,6 +2,21 @@
 
 Amendments of frozen clauses and version changes of the specification (status rules in `README.md`). Each entry names the clauses whose version changed and why.
 
+## 0.31.0 — 2026-12-29
+
+Pure-S-Go QUIC-TLS 1.3 handshake engine, QUIC v1 transport (`std/net/quic`), and HTTP/3 with QPACK (`std/net/http3`) built strictly on S-Go structured concurrency (`nursery`), shareable channel-backed handles, and `*sgo.PacketConn` (W36; D217–D219). Every program valid under 0.30.0 keeps its meaning: the release extends `std/crypto/tls` and adds two standard packages.
+
+Amended clauses:
+
+- SGO-STD-031 (v4) — `std/crypto/tls`: adds zero-I/O RFC 9001 QUIC-TLS 1.3 handshake engine (`QUICConn`, `QUICEvent`, `QUICEncryptionLevelInitial`/`Handshake`/`Application`, `QUICNoEvent`/`SetReadSecret`/`SetWriteSecret`/`WriteData`/`HandshakeDone`, `QUICClient`, `QUICServer`, `HandleData`, `NextEvent`, `PeerTransportParameters`, `NegotiatedProtocol`, `ServerName`, `CipherSuite`, `PeerCertificates`, carrying mandatory extension `0x0039` `quic_transport_parameters`).
+
+New clauses:
+
+- SGO-STD-040 — `std/net/quic`: pure-S-Go QUIC v1 (RFC 9000, RFC 9001, RFC 9002, RFC 9221) over `*sgo.PacketConn`, `*sgo.Entropy`, and `*sgo.Clock`, with structured nursery `Connect`/`Serve`, shareable value handles `Conn` and `Stream` (`io.ReadWriter`), AES-128-GCM / AES-256-GCM / ChaCha20-Poly1305 AEAD and AES-ECB / ChaCha20 header protection, Retry integrity tag, out-of-order stream reassembly, connection and stream flow control, RFC 9002 RTT estimation and PTO loss recovery, and `DATAGRAM` frames.
+- SGO-STD-041 — `std/net/http3`: pure-S-Go HTTP/3 (RFC 9114), QPACK (RFC 9204 with frozen 99-entry static table and frozen RFC 7541 canonical Huffman tables), Extended CONNECT (RFC 9220 `:protocol`), and HTTP/3 Datagram settings (RFC 9297), with `Serve`, `ServeConn`, streaming `ResponseWriter`/`BodyReader`, trailers, and shareable `ClientConn` (`Connect`, `NewClientConn`, `Do`, `OpenRequest`).
+
+Checked via `src/sgostd` package tests (including RFC 9000 Appendix A, RFC 9001 Appendix A.1/A.4/A.5, RFC 9204 Appendix A, and RFC 7541 Appendix C.4 vectors), deterministic `sgo lab` multi-seed sweeps (`std-quic-basic`, `std-http3-basic`), and live UDP + packet-loss recovery tests (`sgo/scripts/test-quic-h3.py`).
+
 ## 0.30.0 — 2026-12-29
 
 Bounded network grant patterns, local socket address inspection, and UDP datagrams (`*sgo.PacketConn`) as a scoped resource (W35; D215–D216). Every program valid under 0.29.0 keeps its meaning: the release extends network grant syntax, adds local address methods, and admits `*sgo.PacketConn`.

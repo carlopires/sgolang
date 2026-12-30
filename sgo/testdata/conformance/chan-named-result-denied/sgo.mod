@@ -1,3 +1,3 @@
 module example.com/chan-named-result-denied
 
-sgo 0.30.0
+sgo 0.31.0

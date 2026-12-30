@@ -1,0 +1,40 @@
+// Copyright 2026 The S-Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package quic
+
+import (
+	"sgo"
+	"std/errors"
+)
+
+func TestRecvStreamBufReassembly(t *sgo.T) error {
+	b := newRecvStreamBuf()
+	// Out-of-order, overlapping, and duplicate segments.
+	check b.insert(5, []byte("world"), true)
+	if b.hasReadable() {
+		return errors.New("should not be readable before offset 0 arrives")
+	}
+	check b.insert(2, []byte("llo"), false)
+	check b.insert(0, []byte("hel"), false)
+	// Duplicate retransmission of already-received range must be ignored cleanly.
+	check b.insert(0, []byte("hello"), false)
+
+	out := ""
+	for {
+		s, eof := b.take(4)
+		out = out + s
+		if eof {
+			break
+		}
+	}
+	if out != "helloworld" {
+		return errors.New("reassembled stream mismatch: " + out)
+	}
+	// Conflicting final size must fail.
+	if err := b.insert(0, []byte("x"), true); err == nil {
+		return errors.New("expected error on conflicting final size")
+	}
+	return nil
+}

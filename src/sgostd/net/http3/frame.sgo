@@ -1,0 +1,419 @@
+// Copyright 2026 The S-Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+// Package http3 implements HTTP/3 (RFC 9114), QPACK (RFC 9204), Extended CONNECT (RFC 9220),
+// and HTTP/3 Datagrams settings (RFC 9297) in pure S-Go over std/net/quic (SGO-STD-041, D219).
+
+package http3
+
+import (
+	"std/errors"
+	"std/io"
+	"std/net/http"
+	"std/net/quic"
+	"std/strconv"
+)
+
+const (
+	// ALPN is the standard TLS ALPN protocol token for HTTP/3.
+	ALPN = "h3"
+
+	// HTTP/3 frame types (RFC 9114 section 7.2).
+	FrameData        = 0x00
+	FrameHeaders     = 0x01
+	FrameCancelPush  = 0x03
+	FrameSettings    = 0x04
+	FramePushPromise = 0x05
+	FrameGoaway      = 0x07
+	FrameMaxPushID   = 0x0d
+
+	// HTTP/3 unidirectional stream types (RFC 9114 section 6.2).
+	StreamTypeControl      = 0x00
+	StreamTypePush         = 0x01
+	StreamTypeQPACKEncoder = 0x02
+	StreamTypeQPACKDecoder = 0x03
+
+	// HTTP/3 SETTINGS identifiers (RFC 9114, RFC 9204, RFC 9220, RFC 9297).
+	SettingQPACKMaxTableCapacity = 0x01
+	SettingMaxFieldSectionSize   = 0x06
+	SettingQPACKBlockedStreams   = 0x07
+	SettingEnableConnectProtocol = 0x08
+	SettingH3Datagram            = 0x33
+
+	// HTTP/3 application error codes (RFC 9114 section 8.1).
+	ErrNoError              = 0x100
+	ErrGeneralProtocolError = 0x101
+	ErrInternalError        = 0x102
+	ErrStreamCreationError  = 0x103
+	ErrClosedCriticalStream = 0x104
+	ErrFrameUnexpected      = 0x105
+	ErrFrameError           = 0x106
+	ErrExcessiveLoad        = 0x107
+	ErrIDError              = 0x108
+	ErrSettingsError        = 0x109
+	ErrMissingSettings      = 0x10a
+	ErrRequestRejected      = 0x10b
+	ErrRequestCancelled     = 0x10c
+	ErrRequestIncomplete    = 0x10d
+	ErrMessageError         = 0x10e
+	ErrConnectError         = 0x10f
+	ErrVersionFallback      = 0x110
+)
+
+// Settings holds peer or local HTTP/3 SETTINGS values.
+type Settings struct {
+	MaxFieldSectionSize   int
+	EnableConnectProtocol bool
+	EnableDatagrams       bool
+}
+
+func isReservedH2Frame(ft int) bool {
+	return ft == 0x02 || ft == 0x06 || ft == 0x08 || ft == 0x09
+}
+
+func isReservedH2Setting(id int) bool {
+	return id == 0x02 || id == 0x03 || id == 0x04 || id == 0x05
+}
+
+func marshalSettings(s Settings) ([]byte, error) {
+	out := []byte{}
+	// Explicitly advertise zero dynamic table so peers never send dynamic QPACK updates.
+	out = check quic.AppendVarint(out, SettingQPACKMaxTableCapacity)
+	out = check quic.AppendVarint(out, 0)
+	out = check quic.AppendVarint(out, SettingQPACKBlockedStreams)
+	out = check quic.AppendVarint(out, 0)
+	if s.MaxFieldSectionSize > 0 {
+		out = check quic.AppendVarint(out, SettingMaxFieldSectionSize)
+		out = check quic.AppendVarint(out, s.MaxFieldSectionSize)
+	}
+	if s.EnableConnectProtocol {
+		out = check quic.AppendVarint(out, SettingEnableConnectProtocol)
+		out = check quic.AppendVarint(out, 1)
+	}
+	if s.EnableDatagrams {
+		out = check quic.AppendVarint(out, SettingH3Datagram)
+		out = check quic.AppendVarint(out, 1)
+	}
+	return out, nil
+}
+
+func parseSettings(payload []byte) (Settings, error) {
+	s := Settings{}
+	seen := map[int]bool{}
+	pos := 0
+	for pos < len(payload) {
+		id, n1, ok1 := quic.ConsumeVarint(payload[pos:])
+		if !ok1 {
+			return Settings{}, errors.New("http3: truncated SETTINGS identifier")
+		}
+		pos += n1
+		val, n2, ok2 := quic.ConsumeVarint(payload[pos:])
+		if !ok2 {
+			return Settings{}, errors.New("http3: truncated SETTINGS value")
+		}
+		pos += n2
+		if isReservedH2Setting(id) {
+			return Settings{}, errors.New("http3: forbidden HTTP/2 SETTINGS identifier")
+		}
+		if seen[id] {
+			return Settings{}, errors.New("http3: duplicate SETTINGS identifier")
+		}
+		seen[id] = true
+		switch id {
+		case SettingMaxFieldSectionSize:
+			s.MaxFieldSectionSize = val
+		case SettingEnableConnectProtocol:
+			if val != 0 && val != 1 {
+				return Settings{}, errors.New("http3: SETTINGS_ENABLE_CONNECT_PROTOCOL must be 0 or 1")
+			}
+			s.EnableConnectProtocol = val == 1
+		case SettingH3Datagram:
+			if val != 0 && val != 1 {
+				return Settings{}, errors.New("http3: SETTINGS_H3_DATAGRAM must be 0 or 1")
+			}
+			s.EnableDatagrams = val == 1
+		default:
+			// Ignore QPACK settings (we send with zero dynamic table) and unknown/GREASE settings.
+		}
+	}
+	return s, nil
+}
+
+func writeAll(w io.Writer, data string) error {
+	for len(data) > 0 {
+		n := check w.Write(data)
+		if n <= 0 {
+			return errors.New("http3: short write")
+		}
+		data = data[n:]
+	}
+	return nil
+}
+
+func readExact(r io.Reader, n int) ([]byte, error) {
+	if n == 0 {
+		return []byte{}, nil
+	}
+	out := make([]byte, 0, n)
+	for len(out) < n {
+		chunk, err := r.Read(n - len(out))
+		if len(chunk) > 0 {
+			out = append(out, []byte(chunk)...)
+		}
+		if err != nil {
+			if io.IsEOF(err) && len(out) == n {
+				break
+			}
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+func discardExact(r io.Reader, n int) error {
+	rem := n
+	for rem > 0 {
+		want := rem
+		if want > 4096 {
+			want = 4096
+		}
+		chunk, err := r.Read(want)
+		rem -= len(chunk)
+		if err != nil {
+			if io.IsEOF(err) && rem == 0 {
+				return nil
+			}
+			return err
+		}
+	}
+	return nil
+}
+
+func readVarintFrom(r io.Reader) (int, error) {
+	first, err := r.Read(1)
+	if err != nil {
+		if io.IsEOF(err) {
+			return 0, io.EOF()
+		}
+		return 0, err
+	}
+	if len(first) == 0 {
+		return 0, io.EOF()
+	}
+	b0 := first[0]
+	prefix := int(b0) >> 6
+	need := 1
+	if prefix == 1 {
+		need = 2
+	} else if prefix == 2 {
+		need = 4
+	} else if prefix == 3 {
+		need = 8
+	}
+	buf := make([]byte, 1, need)
+	buf[0] = b0
+	if need > 1 {
+		rest, rerr := readExact(r, need-1)
+		if rerr != nil {
+			return 0, errors.New("http3: truncated varint")
+		}
+		buf = append(buf, rest...)
+	}
+	v, _, ok := quic.ConsumeVarint(buf)
+	if !ok {
+		return 0, errors.New("http3: invalid varint")
+	}
+	return v, nil
+}
+
+func readFrameHead(r io.Reader) (int, int, error) {
+	ft, err := readVarintFrom(r)
+	if err != nil {
+		return 0, 0, err
+	}
+	fl, lerr := readVarintFrom(r)
+	if lerr != nil {
+		return 0, 0, errors.New("http3: truncated frame length")
+	}
+	return ft, fl, nil
+}
+
+func writeFrame(w io.Writer, frameType int, payload []byte) error {
+	buf := make([]byte, 0, 16+len(payload))
+	buf = check quic.AppendVarint(buf, frameType)
+	buf = check quic.AppendVarint(buf, len(payload))
+	buf = append(buf, payload...)
+	return writeAll(w, string(buf))
+}
+
+func isForbiddenHeaderName(name string) bool {
+	switch name {
+	case "connection", "keep-alive", "proxy-connection", "transfer-encoding", "upgrade":
+		return true
+	}
+	return false
+}
+
+func asciiLower(s string) string {
+	changed := false
+	for i := 0; i < len(s); i++ {
+		if 'A' <= s[i] && s[i] <= 'Z' {
+			changed = true
+			break
+		}
+	}
+	if !changed {
+		return s
+	}
+	b := []byte(s)
+	for i := 0; i < len(b); i++ {
+		if 'A' <= b[i] && b[i] <= 'Z' {
+			b[i] = b[i] + ('a' - 'A')
+		}
+	}
+	return string(b)
+}
+
+func encodeHeadersFromMap(pseudo []HeaderField, hdr http.Header) ([]byte, error) {
+	fields := make([]HeaderField, 0, len(pseudo)+len(hdr))
+	for i := 0; i < len(pseudo); i++ {
+		fields = append(fields, pseudo[i])
+	}
+	if hdr != nil {
+		keys := hdr.Keys()
+		for i := 0; i < len(keys); i++ {
+			low := asciiLower(keys[i])
+			if isForbiddenHeaderName(low) {
+				return nil, errors.New("http3: forbidden connection-specific header " + low)
+			}
+			vals := hdr[keys[i]]
+			for j := 0; j < len(vals); j++ {
+				if low == "te" && vals[j] != "trailers" {
+					return nil, errors.New("http3: TE header value must be trailers")
+				}
+				fields = append(fields, HeaderField{Name: low, Value: vals[j]})
+			}
+		}
+	}
+	return EncodeHeaders(fields)
+}
+
+func decodeRequestHeaders(fields []HeaderField, enableConnect bool) (string, string, string, string, string, http.Header, error) {
+	method, scheme, authority, path, protocol := "", "", "", "", ""
+	seenPseudo := map[string]bool{}
+	seenRegular := false
+	hdr := http.Header{}
+
+	for i := 0; i < len(fields); i++ {
+		f := fields[i]
+		if len(f.Name) > 0 && f.Name[0] == ':' {
+			if seenRegular {
+				return "", "", "", "", "", nil, errors.New("http3: pseudo-header after regular header")
+			}
+			if seenPseudo[f.Name] {
+				return "", "", "", "", "", nil, errors.New("http3: duplicate pseudo-header " + f.Name)
+			}
+			seenPseudo[f.Name] = true
+			switch f.Name {
+			case ":method":
+				method = f.Value
+			case ":scheme":
+				scheme = f.Value
+			case ":authority":
+				authority = f.Value
+			case ":path":
+				path = f.Value
+			case ":protocol":
+				protocol = f.Value
+			default:
+				return "", "", "", "", "", nil, errors.New("http3: invalid request pseudo-header " + f.Name)
+			}
+			continue
+		}
+		seenRegular = true
+		if isForbiddenHeaderName(f.Name) {
+			return "", "", "", "", "", nil, errors.New("http3: forbidden header " + f.Name)
+		}
+		if f.Name == "te" && f.Value != "trailers" {
+			return "", "", "", "", "", nil, errors.New("http3: invalid TE header")
+		}
+		hdr.Add(f.Name, f.Value)
+	}
+
+	if method == "" {
+		return "", "", "", "", "", nil, errors.New("http3: missing :method")
+	}
+	if method == "CONNECT" {
+		if protocol != "" {
+			if !enableConnect {
+				return "", "", "", "", "", nil, errors.New("http3: Extended CONNECT not enabled")
+			}
+			if scheme == "" || authority == "" || path == "" {
+				return "", "", "", "", "", nil, errors.New("http3: Extended CONNECT requires :scheme, :authority, and :path")
+			}
+		} else {
+			if authority == "" || scheme != "" || path != "" {
+				return "", "", "", "", "", nil, errors.New("http3: CONNECT requires :authority and forbids :scheme/:path")
+			}
+		}
+	} else {
+		if protocol != "" {
+			return "", "", "", "", "", nil, errors.New("http3: :protocol only allowed on CONNECT")
+		}
+		if scheme == "" || path == "" {
+			return "", "", "", "", "", nil, errors.New("http3: missing :scheme or :path")
+		}
+	}
+	return method, scheme, authority, path, protocol, hdr, nil
+}
+
+func decodeResponseHeaders(fields []HeaderField) (int, http.Header, error) {
+	statusStr := ""
+	seenStatus := false
+	seenRegular := false
+	hdr := http.Header{}
+
+	for i := 0; i < len(fields); i++ {
+		f := fields[i]
+		if len(f.Name) > 0 && f.Name[0] == ':' {
+			if seenRegular {
+				return 0, nil, errors.New("http3: pseudo-header after regular header")
+			}
+			if f.Name != ":status" || seenStatus {
+				return 0, nil, errors.New("http3: invalid response pseudo-header " + f.Name)
+			}
+			seenStatus = true
+			statusStr = f.Value
+			continue
+		}
+		seenRegular = true
+		if isForbiddenHeaderName(f.Name) {
+			return 0, nil, errors.New("http3: forbidden header " + f.Name)
+		}
+		hdr.Add(f.Name, f.Value)
+	}
+	if !seenStatus || len(statusStr) != 3 {
+		return 0, nil, errors.New("http3: missing or invalid :status")
+	}
+	code, err := strconv.Atoi(statusStr)
+	if err != nil || code < 100 || code > 999 {
+		return 0, nil, errors.New("http3: invalid :status value")
+	}
+	return code, hdr, nil
+}
+
+func decodeTrailers(fields []HeaderField) (http.Header, error) {
+	hdr := http.Header{}
+	for i := 0; i < len(fields); i++ {
+		f := fields[i]
+		if len(f.Name) > 0 && f.Name[0] == ':' {
+			return nil, errors.New("http3: pseudo-header forbidden in trailers")
+		}
+		if isForbiddenHeaderName(f.Name) {
+			return nil, errors.New("http3: forbidden trailer " + f.Name)
+		}
+		hdr.Add(f.Name, f.Value)
+	}
+	return hdr, nil
+}

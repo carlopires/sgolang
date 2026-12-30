@@ -1,0 +1,264 @@
+// Copyright 2026 The S-Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+// QUIC v1 ACK tracking, RTT estimation, and RFC 9002 loss recovery / PTO retransmission.
+
+package quic
+
+type sentPacket struct {
+	pn           int
+	sentMs       int
+	ackEliciting bool
+	frames       []quicFrame
+}
+
+type pnSpace struct {
+	nextPN        int
+	largestRecvPN int
+	largestAcked  int
+	recvRanges    []ackRange // sorted descending by hi
+	needAck       bool
+	sent          []sentPacket
+}
+
+func newPNSpace() *pnSpace {
+	return &pnSpace{
+		nextPN:        0,
+		largestRecvPN: -1,
+		largestAcked:  -1,
+		recvRanges:    []ackRange{},
+		needAck:       false,
+		sent:          []sentPacket{},
+	}
+}
+
+// recordRecv adds pn to recvRanges and returns true if pn is new (not a duplicate).
+func (s *pnSpace) recordRecv(pn int, ackEliciting bool) bool {
+	if pn > s.largestRecvPN {
+		s.largestRecvPN = pn
+	}
+	if ackEliciting {
+		s.needAck = true
+	}
+	for i := 0; i < len(s.recvRanges); i++ {
+		if pn >= s.recvRanges[i].lo && pn <= s.recvRanges[i].hi {
+			return false
+		}
+	}
+	// Insert and coalesce descending ranges.
+	out := make([]ackRange, 0, len(s.recvRanges)+1)
+	inserted := false
+	for i := 0; i < len(s.recvRanges); i++ {
+		r := s.recvRanges[i]
+		if !inserted && pn > r.hi {
+			out = append(out, ackRange{lo: pn, hi: pn})
+			inserted = true
+		}
+		out = append(out, r)
+	}
+	if !inserted {
+		out = append(out, ackRange{lo: pn, hi: pn})
+	}
+	merged := make([]ackRange, 0, len(out))
+	for i := 0; i < len(out); i++ {
+		r := out[i]
+		if len(merged) > 0 && merged[len(merged)-1].lo <= r.hi+1 {
+			if r.lo < merged[len(merged)-1].lo {
+				merged[len(merged)-1].lo = r.lo
+			}
+		} else {
+			merged = append(merged, r)
+		}
+	}
+	if len(merged) > 64 {
+		merged = merged[:64]
+	}
+	s.recvRanges = merged
+	return true
+}
+
+func (s *pnSpace) recordSent(pn, nowMs int, ackEliciting bool, frames []quicFrame) {
+	if !ackEliciting {
+		return
+	}
+	retrans := []quicFrame{}
+	for i := 0; i < len(frames); i++ {
+		t := frames[i].typ
+		if t == frameCrypto || t == frameStreamBase || t == frameHandshakeDone ||
+			t == frameResetStream || t == frameStopSending ||
+			t == frameMaxData || t == frameMaxStreamData ||
+			t == frameMaxStreamsBidi || t == frameMaxStreamsUni {
+			retrans = append(retrans, frames[i])
+		}
+	}
+	s.sent = append(s.sent, sentPacket{
+		pn:           pn,
+		sentMs:       nowMs,
+		ackEliciting: true,
+		frames:       retrans,
+	})
+}
+
+func pnInRanges(pn int, ranges []ackRange) bool {
+	for i := 0; i < len(ranges); i++ {
+		if pn >= ranges[i].lo && pn <= ranges[i].hi {
+			return true
+		}
+	}
+	return false
+}
+
+type rttState struct {
+	smoothedMs    int
+	rttvarMs      int
+	minMs         int
+	latestMs      int
+	hasSample     bool
+	maxAckDelayMs int
+	ptoCount      int
+}
+
+func newRTTState() *rttState {
+	return &rttState{
+		smoothedMs:    333,
+		rttvarMs:      166,
+		minMs:         0,
+		latestMs:      333,
+		hasSample:     false,
+		maxAckDelayMs: 25,
+		ptoCount:      0,
+	}
+}
+
+func (r *rttState) update(sampleMs, ackDelayMs int) {
+	if sampleMs < 1 {
+		sampleMs = 1
+	}
+	r.latestMs = sampleMs
+	if !r.hasSample {
+		r.hasSample = true
+		r.minMs = sampleMs
+		r.smoothedMs = sampleMs
+		r.rttvarMs = sampleMs / 2
+		return
+	}
+	if sampleMs < r.minMs {
+		r.minMs = sampleMs
+	}
+	adj := sampleMs
+	if ackDelayMs > r.maxAckDelayMs {
+		ackDelayMs = r.maxAckDelayMs
+	}
+	if adj >= r.minMs+ackDelayMs {
+		adj = adj - ackDelayMs
+	}
+	diff := r.smoothedMs - adj
+	if diff < 0 {
+		diff = -diff
+	}
+	r.rttvarMs = (3*r.rttvarMs + diff) / 4
+	r.smoothedMs = (7*r.smoothedMs + adj) / 8
+	if r.smoothedMs < 1 {
+		r.smoothedMs = 1
+	}
+}
+
+func (r *rttState) lossDelayMs() int {
+	base := r.smoothedMs
+	if r.latestMs > base {
+		base = r.latestMs
+	}
+	d := (base * 9) / 8
+	if d < 1 {
+		d = 1
+	}
+	return d
+}
+
+func (r *rttState) ptoMs() int {
+	v4 := 4 * r.rttvarMs
+	if v4 < 1 {
+		v4 = 1
+	}
+	base := r.smoothedMs + v4 + r.maxAckDelayMs
+	shift := r.ptoCount
+	if shift > 5 {
+		shift = 5
+	}
+	one := 1
+	mult := one << uint64(shift)
+	out := base * mult
+	if out < 50 {
+		out = 50
+	}
+	if out > 10000 {
+		out = 10000
+	}
+	return out
+}
+
+// onAck processes an ACK frame for space and returns any frames from newly detected lost packets.
+func onAck(space *pnSpace, rtt *rttState, ranges []ackRange, ackDelayMs, nowMs int) []quicFrame {
+	if len(ranges) == 0 {
+		return nil
+	}
+	largest := ranges[0].hi
+	if largest > space.largestAcked {
+		space.largestAcked = largest
+	}
+	remaining := make([]sentPacket, 0, len(space.sent))
+	newlyAckedLargest := false
+	largestSentMs := 0
+	for i := 0; i < len(space.sent); i++ {
+		sp := space.sent[i]
+		if pnInRanges(sp.pn, ranges) {
+			if sp.pn == largest && sp.ackEliciting {
+				newlyAckedLargest = true
+				largestSentMs = sp.sentMs
+			}
+		} else {
+			remaining = append(remaining, sp)
+		}
+	}
+	if newlyAckedLargest {
+		rtt.update(nowMs-largestSentMs, ackDelayMs)
+		rtt.ptoCount = 0
+	}
+	// RFC 9002 section 6.1: packet threshold (3) or time threshold.
+	lossDelay := rtt.lossDelayMs()
+	lostFrames := []quicFrame{}
+	kept := make([]sentPacket, 0, len(remaining))
+	for i := 0; i < len(remaining); i++ {
+		sp := remaining[i]
+		byCount := sp.pn+3 <= space.largestAcked
+		byTime := sp.pn < space.largestAcked && sp.sentMs+lossDelay <= nowMs
+		if byCount || byTime {
+			lostFrames = append(lostFrames, sp.frames...)
+		} else {
+			kept = append(kept, sp)
+		}
+	}
+	space.sent = kept
+	return lostFrames
+}
+
+func (s *pnSpace) hasInFlight() bool {
+	return len(s.sent) > 0
+}
+
+func (s *pnSpace) lastSentMs() int {
+	if len(s.sent) == 0 {
+		return 0
+	}
+	return s.sent[len(s.sent)-1].sentMs
+}
+
+func (s *pnSpace) ptoProbeFrames() []quicFrame {
+	for i := 0; i < len(s.sent); i++ {
+		if len(s.sent[i].frames) > 0 {
+			return append([]quicFrame{}, s.sent[i].frames...)
+		}
+	}
+	return []quicFrame{{typ: framePing}}
+}

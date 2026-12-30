@@ -1,0 +1,324 @@
+// Copyright 2026 The S-Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+// Structured QUIC v1 client Connect and server Serve entry points (SGO-STD-040, D218).
+// Every background reader and connection actor runs strictly inside an explicit nursery.
+
+package quic
+
+import (
+	"sgo"
+	"std/crypto/tls"
+	"std/errors"
+)
+
+// ClientConfig configures a QUIC v1 client connection.
+type ClientConfig struct {
+	TLS                 tls.Config
+	MaxIdleTimeoutMs    int
+	MaxBidiStreams      int
+	MaxUniStreams       int
+	InitialStreamWindow int
+	InitialConnWindow   int
+	MaxDatagramSize     int
+}
+
+// ServerConfig configures a QUIC v1 server endpoint.
+type ServerConfig struct {
+	TLS                 tls.ServerConfig
+	MaxIdleTimeoutMs    int
+	MaxBidiStreams      int
+	MaxUniStreams       int
+	InitialStreamWindow int
+	InitialConnWindow   int
+	MaxDatagramSize     int
+}
+
+// Handler handles accepted QUIC v1 connections on a server. Each connection task receives its
+// own deep copy via sgo.Copy.
+type Handler interface {
+	ServeQUIC(t *sgo.Context, conn Conn) error
+}
+
+func buildTransportParams(idleMs, bidi, uni, streamWin, connWin, dgramSize int, scid, odcid []byte, includeODCID bool) transportParams {
+	tp := defaultTransportParams()
+	if idleMs > 0 {
+		tp.maxIdleTimeoutMs = idleMs
+	}
+	if bidi > 0 {
+		tp.initialMaxStreamsBidi = bidi
+	}
+	if uni > 0 {
+		tp.initialMaxStreamsUni = uni
+	}
+	if streamWin > 0 {
+		tp.initialMaxStreamBidiL = streamWin
+		tp.initialMaxStreamBidiR = streamWin
+		tp.initialMaxStreamUni = streamWin
+	}
+	if connWin > 0 {
+		tp.initialMaxData = connWin
+	}
+	if dgramSize > 0 {
+		tp.maxDatagramFrameSize = dgramSize
+	}
+	tp.initialSourceCID = append([]byte{}, scid...)
+	tp.hasInitialSourceCID = true
+	if includeODCID {
+		tp.originalDestCID = append([]byte{}, odcid...)
+		tp.hasOriginalDestCID = true
+	}
+	return tp
+}
+
+// Connect establishes a QUIC v1 client connection over pc to peer (canonical IP:PORT). The UDP
+// reader and connection actor live strictly inside the caller's nursery n and exit cleanly when
+// Conn.Close is called or n is cancelled.
+func Connect(n *sgo.Nursery, c *sgo.Context, pc *sgo.PacketConn, peer string, ent *sgo.Entropy, clk *sgo.Clock, cfg ClientConfig) (Conn, error) {
+	check c.Checkpoint()
+	localCID := ent.Bytes(8)
+	origCID := ent.Bytes(8)
+	ch := newConnChans()
+	hsCh := make(chan handshakeResult, 1)
+	cfgCh := make(chan ClientConfig, 1)
+	cfgCh <- sgo.Copy(cfg)
+
+	n.Spawn(func(ct *sgo.Context) error {
+		myCfg := <-cfgCh
+		inCh := make(chan udpPacket, 128)
+		lcid := []byte(localCID)
+		ocid := []byte(origCID)
+		tp := buildTransportParams(
+			myCfg.MaxIdleTimeoutMs, myCfg.MaxBidiStreams, myCfg.MaxUniStreams,
+			myCfg.InitialStreamWindow, myCfg.InitialConnWindow, myCfg.MaxDatagramSize,
+			lcid, nil, false,
+		)
+		tpBytes, tperr := marshalTransportParams(tp)
+		if tperr != nil {
+			hsCh <- handshakeResult{err: tperr}
+			close(ch.doneCh)
+			return nil
+		}
+		qc, qerr := tls.QUICClient(ent, myCfg.TLS, tpBytes)
+		if qerr != nil {
+			hsCh <- handshakeResult{err: qerr}
+			close(ch.doneCh)
+			return nil
+		}
+		eng := newConnEngine(false, peer, lcid, ocid, ocid, tp, ch, clk.Since())
+		eng.tlsConn = qc
+		if err := eng.initInitialKeys(); err != nil {
+			hsCh <- handshakeResult{err: err}
+			close(ch.doneCh)
+			return nil
+		}
+		if err := eng.drainTLSEvents(hsCh); err != nil {
+			hsCh <- handshakeResult{err: err}
+			close(ch.doneCh)
+			return nil
+		}
+
+		nursery (cn) {
+			cn.Spawn(func(rt *sgo.Context) error {
+				for {
+					data, from, rerr := pc.ReadFrom(65535)
+					if rerr != nil {
+						return nil
+					}
+					if from == peer {
+						select {
+						case inCh <- udpPacket{data: data, peer: from}:
+						default:
+						}
+					}
+				}
+			})
+			eng.runLoop(ct, pc, clk, inCh, hsCh)
+			cn.Cancel() // wakes sibling UDP reader immediately and joins cleanly
+		}
+		return nil
+	})
+
+	res := <-hsCh
+	if res.err != nil {
+		return Conn{}, res.err
+	}
+	return Conn{
+		valid:      true,
+		protocol:   res.protocol,
+		serverName: res.serverName,
+		remoteAddr: peer,
+		ch:         ch,
+	}, nil
+}
+
+type serverConnInit struct {
+	cfg ServerConfig
+	h   Handler
+}
+
+type serverConnDead struct {
+	localCID string
+	origCID  string
+}
+
+// Serve accepts incoming QUIC v1 connections on UDP socket pc and dispatches each completed
+// connection to h.ServeQUIC inside its own task in an internal nursery. Shutdown is by cancelling
+// c (the caller's scope).
+func Serve(c *sgo.Context, pc *sgo.PacketConn, ent *sgo.Entropy, clk *sgo.Clock, cfg ServerConfig, h Handler) error {
+	check c.Checkpoint()
+	if h == nil {
+		return errors.New("quic: nil Handler in Serve")
+	}
+	const serverCIDLen = 8
+	nursery (n) {
+		pktCh := make(chan udpPacket, 256)
+		deadCh := make(chan serverConnDead, 64)
+
+		n.Spawn(func(rt *sgo.Context) error {
+			for {
+				data, peer, rerr := pc.ReadFrom(65535)
+				if rerr != nil {
+					close(pktCh)
+					return nil
+				}
+				select {
+				case pktCh <- udpPacket{data: data, peer: peer}:
+				default:
+				}
+			}
+		})
+
+		byCID := map[string]chan udpPacket{}
+		byOrig := map[string]chan udpPacket{}
+	serveLoop:
+		for {
+			select {
+			case d := <-deadCh:
+				delete(byCID, d.localCID)
+				delete(byOrig, d.origCID)
+			case pkt, ok := <-pktCh:
+				if !ok {
+					n.Cancel()
+					break serveLoop
+				}
+				pref, perr := inspectPacket([]byte(pkt.data), serverCIDLen)
+				if perr != nil {
+					continue
+				}
+				dcidKey := string(pref.dcid)
+				if target, found := byCID[dcidKey]; found {
+					select {
+					case target <- pkt:
+					default:
+					}
+					continue
+				}
+				if target, found := byOrig[dcidKey]; found {
+					select {
+					case target <- pkt:
+					default:
+					}
+					continue
+				}
+				// RFC 9000 section 14.1: Client Initial datagrams must be at least 1200 bytes.
+				if !pref.isLong || pref.version != Version1 || pref.pktType != pktInitial || len(pkt.data) < 1200 {
+					continue
+				}
+				srvCID := ent.Bytes(serverCIDLen)
+				origCID := string(pref.dcid)
+				peerSCID := string(pref.scid)
+				peerAddr := pkt.peer
+				inCh := make(chan udpPacket, 128)
+				byCID[srvCID] = inCh
+				byOrig[origCID] = inCh
+				inCh <- pkt
+
+				initCh := make(chan serverConnInit, 1)
+				initCh <- sgo.Copy(serverConnInit{cfg: cfg, h: h})
+
+				n.Spawn(func(ct *sgo.Context) error {
+					init := <-initCh
+					runServerConn(ct, pc, ent, clk, init.cfg, init.h, srvCID, origCID, peerSCID, peerAddr, inCh, deadCh)
+					return nil
+				})
+			}
+		}
+	}
+	return nil
+}
+
+func runServerConn(
+	t *sgo.Context,
+	pc *sgo.PacketConn,
+	ent *sgo.Entropy,
+	clk *sgo.Clock,
+	cfg ServerConfig,
+	h Handler,
+	srvCID string,
+	origCID string,
+	peerSCID string,
+	peerAddr string,
+	inCh chan udpPacket,
+	deadCh chan serverConnDead,
+) {
+	defer func() {
+		select {
+		case deadCh <- serverConnDead{localCID: srvCID, origCID: origCID}:
+		default:
+		}
+	}()
+	lcid := []byte(srvCID)
+	ocid := []byte(origCID)
+	pcid := []byte(peerSCID)
+	tp := buildTransportParams(
+		cfg.MaxIdleTimeoutMs, cfg.MaxBidiStreams, cfg.MaxUniStreams,
+		cfg.InitialStreamWindow, cfg.InitialConnWindow, cfg.MaxDatagramSize,
+		lcid, ocid, true,
+	)
+	tpBytes, tperr := marshalTransportParams(tp)
+	if tperr != nil {
+		return
+	}
+	qc, qerr := tls.QUICServer(ent, cfg.TLS, tpBytes)
+	if qerr != nil {
+		return
+	}
+	ch := newConnChans()
+	hsCh := make(chan handshakeResult, 1)
+	eng := newConnEngine(true, peerAddr, lcid, pcid, ocid, tp, ch, clk.Since())
+	eng.tlsConn = qc
+	if err := eng.initInitialKeys(); err != nil {
+		close(ch.doneCh)
+		return
+	}
+
+	// Send handler to its own task via a channel so the actor task owns eng exclusively.
+	hCh := make(chan Handler, 1)
+	hCh <- sgo.Copy(h)
+
+	nursery (cn) {
+		cn.Spawn(func(ht *sgo.Context) error {
+			myH := <-hCh
+			res := <-hsCh
+			if res.err != nil {
+				cn.Cancel()
+				return nil
+			}
+			conn := Conn{
+				valid:      true,
+				protocol:   res.protocol,
+				serverName: res.serverName,
+				remoteAddr: peerAddr,
+				ch:         ch,
+			}
+			_ = myH.ServeQUIC(ht, conn)
+			_ = conn.Close(0, "")
+			cn.Cancel()
+			return nil
+		})
+		eng.runLoop(t, pc, clk, inCh, hsCh)
+		cn.Cancel()
+	}
+}

@@ -1,3 +1,3 @@
 module example.com/mem-capture-final
 
-sgo 0.30.0
+sgo 0.31.0

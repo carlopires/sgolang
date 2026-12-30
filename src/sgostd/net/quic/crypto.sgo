@@ -1,0 +1,307 @@
+// Copyright 2026 The S-Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+// QUIC v1 packet protection, header protection, and Retry integrity tag (RFC 9001 section 5).
+
+package quic
+
+import (
+	"sgo"
+	"std/bits"
+	"std/crypto/aes"
+	"std/crypto/chacha20poly1305"
+	"std/crypto/cipher"
+	"std/crypto/hkdf"
+	"std/crypto/sha256"
+	"std/crypto/sha512"
+	"std/encoding/binary"
+	"std/errors"
+	"std/hash"
+)
+
+const (
+	Version1 = 0x00000001
+
+	suiteAES128GCM        = 0x1301
+	suiteAES256GCM        = 0x1302
+	suiteChaCha20Poly1305 = 0x1303
+
+	aeadTagLen = 16
+)
+
+var quicV1InitialSalt = sgo.Freeze([]byte{
+	0x38, 0x76, 0x2c, 0xf7, 0xf5, 0x59, 0x34, 0xb3, 0x4d, 0x17,
+	0x9a, 0xe6, 0xa4, 0xc8, 0x0c, 0xad, 0xcc, 0xbb, 0x7f, 0x0a,
+})
+
+var quicV1RetryKey = sgo.Freeze([]byte{
+	0xbe, 0x0c, 0x69, 0x0b, 0x9f, 0x66, 0x57, 0x5a,
+	0x1d, 0x76, 0x6b, 0x54, 0xe3, 0x68, 0xc8, 0x4e,
+})
+
+var quicV1RetryNonce = sgo.Freeze([]byte{
+	0x46, 0x15, 0x99, 0xd3, 0x5d, 0x63, 0x2b, 0xf2,
+	0x23, 0x98, 0x25, 0xbb,
+})
+
+func hkdfHash(suite int) func() hash.Hash {
+	if suite == suiteAES256GCM {
+		return sha512.New384
+	}
+	return sha256.New
+}
+
+func hkdfHashLen(suite int) int {
+	if suite == suiteAES256GCM {
+		return 48
+	}
+	return 32
+}
+
+func hkdfExpandLabel(suite int, secret []byte, label string, length int) ([]byte, error) {
+	full := "tls13 " + label
+	info := make([]byte, 0, 2+1+len(full)+1)
+	hi := (length >> 8) & 0xff
+	lo := length & 0xff
+	info = append(info, byte(hi), byte(lo), byte(len(full)))
+	info = append(info, []byte(full)...)
+	info = append(info, 0)
+	return hkdf.Expand(hkdfHash(suite), secret, string(info), length)
+}
+
+type packetProtector struct {
+	suite   int
+	secret  []byte
+	key     []byte
+	iv      []byte
+	hpKey   []byte
+	aead    cipher.AEAD
+	hpBlock cipher.Block
+	ready   bool
+}
+
+func newPacketProtector(suite int, secret []byte) (*packetProtector, error) {
+	keyLen := 16
+	if suite == suiteAES256GCM || suite == suiteChaCha20Poly1305 {
+		keyLen = 32
+	} else if suite != suiteAES128GCM {
+		return nil, errors.New("quic: unsupported cipher suite")
+	}
+	key := check hkdfExpandLabel(suite, secret, "quic key", keyLen)
+	iv := check hkdfExpandLabel(suite, secret, "quic iv", 12)
+	hpKey := check hkdfExpandLabel(suite, secret, "quic hp", keyLen)
+	var aead cipher.AEAD = nil
+	var hpBlock cipher.Block = nil
+	if suite == suiteChaCha20Poly1305 {
+		aead = check chacha20poly1305.New(key)
+	} else {
+		blk := check aes.NewCipher(key)
+		aead = check cipher.NewGCM(blk)
+		hpBlock = check aes.NewCipher(hpKey)
+	}
+	return &packetProtector{
+		suite:   suite,
+		secret:  append([]byte{}, secret...),
+		key:     key,
+		iv:      iv,
+		hpKey:   hpKey,
+		aead:    aead,
+		hpBlock: hpBlock,
+		ready:   true,
+	}, nil
+}
+
+func copyFrozenBytes(f sgo.Frozen[[]byte]) []byte {
+	out := make([]byte, len(f.Get()))
+	for i, b := range f.Get() {
+		out[i] = b
+	}
+	return out
+}
+
+// deriveInitialProtectors derives client and server Initial packet protectors from DCID (RFC 9001 section 5.2).
+func deriveInitialProtectors(dcid []byte) (*packetProtector, *packetProtector, error) {
+	salt := copyFrozenBytes(quicV1InitialSalt)
+	initSecret := check hkdf.Extract(sha256.New, dcid, salt)
+	clientSec := check hkdfExpandLabel(suiteAES128GCM, initSecret, "client in", 32)
+	serverSec := check hkdfExpandLabel(suiteAES128GCM, initSecret, "server in", 32)
+	cp := check newPacketProtector(suiteAES128GCM, clientSec)
+	sp := check newPacketProtector(suiteAES128GCM, serverSec)
+	return cp, sp, nil
+}
+
+func (p *packetProtector) makeNonce(pn int) []byte {
+	nonce := make([]byte, 12)
+	copy(nonce, p.iv)
+	u := uint64(pn)
+	for i := 0; i < 8; i++ {
+		shift := uint64((7 - i) * 8)
+		nonce[4+i] = nonce[4+i] ^ byte((u>>shift)&0xff)
+	}
+	return nonce
+}
+
+func (p *packetProtector) seal(pn int, aad, plaintext []byte) []byte {
+	return p.aead.Seal([]byte{}, p.makeNonce(pn), plaintext, aad)
+}
+
+func (p *packetProtector) open(pn int, aad, ciphertext []byte) ([]byte, error) {
+	return p.aead.Open([]byte{}, p.makeNonce(pn), ciphertext, aad)
+}
+
+func (p *packetProtector) hpMask(sample []byte) ([]byte, error) {
+	if len(sample) < 16 {
+		return nil, errors.New("quic: header protection sample too short")
+	}
+	if p.suite == suiteChaCha20Poly1305 {
+		counter := binary.LittleEndian.Uint32(sample[0:4])
+		out := chacha20Block(p.hpKey, counter, sample[4:16])
+		return out[0:5], nil
+	}
+	mask := make([]byte, 16)
+	p.hpBlock.Encrypt(mask, sample[0:16])
+	return mask[0:5], nil
+}
+
+func (p *packetProtector) protectHeader(pkt []byte, pnOffset, pnLen int) error {
+	sampleOff := pnOffset + 4
+	if sampleOff+16 > len(pkt) {
+		return errors.New("quic: packet too short for header protection")
+	}
+	mask := check p.hpMask(pkt[sampleOff : sampleOff+16])
+	if pkt[0]&0x80 != 0 {
+		pkt[0] = pkt[0] ^ (mask[0] & 0x0f)
+	} else {
+		pkt[0] = pkt[0] ^ (mask[0] & 0x1f)
+	}
+	for i := 0; i < pnLen; i++ {
+		pkt[pnOffset+i] = pkt[pnOffset+i] ^ mask[1+i]
+	}
+	return nil
+}
+
+func (p *packetProtector) unprotectHeader(pkt []byte, pnOffset int) (int, int, error) {
+	sampleOff := pnOffset + 4
+	if sampleOff+16 > len(pkt) {
+		return 0, 0, errors.New("quic: packet too short for header unprotection")
+	}
+	mask := check p.hpMask(pkt[sampleOff : sampleOff+16])
+	if pkt[0]&0x80 != 0 {
+		pkt[0] = pkt[0] ^ (mask[0] & 0x0f)
+	} else {
+		pkt[0] = pkt[0] ^ (mask[0] & 0x1f)
+	}
+	pnLen := int(pkt[0]&0x03) + 1
+	if pnOffset+pnLen > len(pkt) {
+		return 0, 0, errors.New("quic: truncated packet number")
+	}
+	truncPN := 0
+	for i := 0; i < pnLen; i++ {
+		pkt[pnOffset+i] = pkt[pnOffset+i] ^ mask[1+i]
+		truncPN = (truncPN << 8) | int(pkt[pnOffset+i])
+	}
+	return pnLen, truncPN, nil
+}
+
+// decodePacketNumber reconstructs the full packet number per RFC 9000 Appendix A.3.
+func decodePacketNumber(largestPN, truncatedPN, pnLen int) int {
+	expected := largestPN + 1
+	pnBits := pnLen * 8
+	var one uint64 = 1
+	win := int(one << uint64(pnBits))
+	halfWin := win / 2
+	mask := win - 1
+	cand := (expected & (^mask)) | truncatedPN
+	if cand <= expected-halfWin && cand <= MaxVarint-win {
+		return cand + win
+	}
+	if cand > expected+halfWin && cand >= win {
+		return cand - win
+	}
+	return cand
+}
+
+// encodePacketNumber chooses a minimal 1..4 byte representation for pn given largestAcked.
+func encodePacketNumber(pn, largestAcked int) (int, []byte) {
+	numUnacked := pn + 1
+	if largestAcked >= 0 && pn > largestAcked {
+		numUnacked = pn - largestAcked
+	}
+	pnLen := 1
+	if numUnacked >= 128 {
+		pnLen = 2
+	}
+	if numUnacked >= 32768 {
+		pnLen = 3
+	}
+	if numUnacked >= 8388608 {
+		pnLen = 4
+	}
+	out := make([]byte, pnLen)
+	for i := 0; i < pnLen; i++ {
+		shift := (pnLen - 1 - i) * 8
+		out[i] = byte((pn >> shift) & 0xff)
+	}
+	return pnLen, out
+}
+
+// ComputeRetryIntegrityTag computes the 16-byte Retry Integrity Tag (RFC 9001 section 5.8).
+func ComputeRetryIntegrityTag(odcid, retryPacketWithoutTag []byte) ([]byte, error) {
+	if len(odcid) > 255 {
+		return nil, errors.New("quic: ODCID too long")
+	}
+	blk := check aes.NewCipher(copyFrozenBytes(quicV1RetryKey))
+	aead := check cipher.NewGCM(blk)
+	pseudo := make([]byte, 0, 1+len(odcid)+len(retryPacketWithoutTag))
+	pseudo = append(pseudo, byte(len(odcid)))
+	pseudo = append(pseudo, odcid...)
+	pseudo = append(pseudo, retryPacketWithoutTag...)
+	return aead.Seal([]byte{}, copyFrozenBytes(quicV1RetryNonce), []byte{}, pseudo), nil
+}
+
+// RFC 8439 ChaCha20 block function for QUIC ChaCha20 header protection (RFC 9001 section 5.4.4).
+func chachaAdd32(a, b uint32) uint32 {
+	const m32 uint64 = 0xffffffff
+	return uint32((uint64(a) + uint64(b)) & m32)
+}
+
+func chachaQR(a, b, c, d uint32) (uint32, uint32, uint32, uint32) {
+	a = chachaAdd32(a, b)
+	d = bits.RotateLeft32(d^a, 16)
+	c = chachaAdd32(c, d)
+	b = bits.RotateLeft32(b^c, 12)
+	a = chachaAdd32(a, b)
+	d = bits.RotateLeft32(d^a, 8)
+	c = chachaAdd32(c, d)
+	b = bits.RotateLeft32(b^c, 7)
+	return a, b, c, d
+}
+
+func chacha20Block(key []byte, counter uint32, nonce []byte) []byte {
+	s := [16]uint32{}
+	s[0], s[1], s[2], s[3] = 0x61707865, 0x3320646e, 0x79622d32, 0x6b206574
+	for i := 0; i < 8; i++ {
+		s[4+i] = binary.LittleEndian.Uint32(key[4*i : 4*i+4])
+	}
+	s[12] = counter
+	for i := 0; i < 3; i++ {
+		s[13+i] = binary.LittleEndian.Uint32(nonce[4*i : 4*i+4])
+	}
+	x := s
+	for i := 0; i < 10; i++ {
+		x[0], x[4], x[8], x[12] = chachaQR(x[0], x[4], x[8], x[12])
+		x[1], x[5], x[9], x[13] = chachaQR(x[1], x[5], x[9], x[13])
+		x[2], x[6], x[10], x[14] = chachaQR(x[2], x[6], x[10], x[14])
+		x[3], x[7], x[11], x[15] = chachaQR(x[3], x[7], x[11], x[15])
+		x[0], x[5], x[10], x[15] = chachaQR(x[0], x[5], x[10], x[15])
+		x[1], x[6], x[11], x[12] = chachaQR(x[1], x[6], x[11], x[12])
+		x[2], x[7], x[8], x[13] = chachaQR(x[2], x[7], x[8], x[13])
+		x[3], x[4], x[9], x[14] = chachaQR(x[3], x[4], x[9], x[14])
+	}
+	out := make([]byte, 64)
+	for i := 0; i < 16; i++ {
+		binary.LittleEndian.PutUint32(out[4*i:4*i+4], chachaAdd32(x[i], s[i]))
+	}
+	return out
+}

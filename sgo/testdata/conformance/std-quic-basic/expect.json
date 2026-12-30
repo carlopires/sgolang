@@ -1,0 +1,15 @@
+{
+ "kind": "lab",
+ "clauses": [
+  "SGO-STD-031",
+  "SGO-STD-040"
+ ],
+ "exit": 0,
+ "sweep": {
+  "seeds": "0..7",
+  "outcomes": [
+   "alpn=sgo-echo sni=quic.lab bidi1=bidi:one bidi2=bidi:two uni=uni:from-server dg=dg:pong\n"
+  ]
+ },
+ "note": "D217/D218: pure S-Go QUIC v1 client and server over deterministic lab PacketConn (TLS 1.3 ALPN/SNI, concurrent bidi streams, uni streams, RFC 9221 DATAGRAM) across 8 schedules."
+}

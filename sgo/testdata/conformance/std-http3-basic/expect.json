@@ -1,0 +1,14 @@
+{
+ "kind": "lab",
+ "clauses": [
+  "SGO-STD-041"
+ ],
+ "exit": 0,
+ "sweep": {
+  "seeds": "0..7",
+  "outcomes": [
+   "alpn=h3 get=200:sgo-h3:hello-h3 post=200:part1|part2|payload|ok:done wt=200:wt-ack:wt-hello\n"
+  ]
+ },
+ "note": "D219: pure S-Go HTTP/3 client and server over deterministic lab QUIC/UDP (concurrent GET, streaming POST with request+response trailers, RFC 9220 Extended CONNECT) across 8 schedules."
+}

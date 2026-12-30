@@ -1,3 +1,3 @@
 module example.com/comp-pointer-captured-method
 
-sgo 0.30.0
+sgo 0.31.0

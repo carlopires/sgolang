@@ -1,0 +1,86 @@
+// Copyright 2026 The S-Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+// Package quic implements QUIC version 1 (RFC 9000, RFC 9001, RFC 9002, RFC 9221) in pure S-Go
+// over *sgo.PacketConn with structured nursery ownership (SGO-STD-040, D218).
+
+package quic
+
+import "std/errors"
+
+// MaxVarint is the largest integer representable in a QUIC variable-length integer (2^62 - 1).
+const MaxVarint = 4611686018427387903
+
+// VarintLen returns the encoded byte length (1, 2, 4, or 8) of v in RFC 9000 section 16 format,
+// or -1 if v is negative or exceeds MaxVarint.
+func VarintLen(v int) int {
+	if v < 0 || v > MaxVarint {
+		return -1
+	}
+	if v < 64 {
+		return 1
+	}
+	if v < 16384 {
+		return 2
+	}
+	if v < 1073741824 {
+		return 4
+	}
+	return 8
+}
+
+// AppendVarint appends v encoded as a minimal QUIC variable-length integer to dst.
+func AppendVarint(dst []byte, v int) ([]byte, error) {
+	if v < 0 || v > MaxVarint {
+		return nil, errors.New("quic: varint out of range")
+	}
+	if v < 64 {
+		return append(dst, byte(v)), nil
+	}
+	if v < 16384 {
+		hi := (v >> 8) | 0x40
+		return append(dst, byte(hi), byte(v&0xff)), nil
+	}
+	if v < 1073741824 {
+		b0 := ((v >> 24) & 0x3f) | 0x80
+		b1 := (v >> 16) & 0xff
+		b2 := (v >> 8) & 0xff
+		b3 := v & 0xff
+		return append(dst, byte(b0), byte(b1), byte(b2), byte(b3)), nil
+	}
+	u := uint64(v)
+	b0 := byte(((u >> 56) & 0x3f) | 0xc0)
+	b1 := byte((u >> 48) & 0xff)
+	b2 := byte((u >> 40) & 0xff)
+	b3 := byte((u >> 32) & 0xff)
+	b4 := byte((u >> 24) & 0xff)
+	b5 := byte((u >> 16) & 0xff)
+	b6 := byte((u >> 8) & 0xff)
+	b7 := byte(u & 0xff)
+	return append(dst, b0, b1, b2, b3, b4, b5, b6, b7), nil
+}
+
+// ConsumeVarint decodes one QUIC variable-length integer from src, returning (value, bytesRead, ok).
+func ConsumeVarint(src []byte) (int, int, bool) {
+	if len(src) == 0 {
+		return 0, 0, false
+	}
+	prefix := int(src[0]) >> 6
+	n := 1
+	if prefix == 1 {
+		n = 2
+	} else if prefix == 2 {
+		n = 4
+	} else if prefix == 3 {
+		n = 8
+	}
+	if len(src) < n {
+		return 0, 0, false
+	}
+	u := uint64(src[0] & 0x3f)
+	for i := 1; i < n; i++ {
+		u = (u << 8) | uint64(src[i])
+	}
+	return int(u), n, true
+}

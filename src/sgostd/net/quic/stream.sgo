@@ -1,0 +1,321 @@
+// Copyright 2026 The S-Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+// Out-of-order byte stream reassembly buffer (shared by CRYPTO and STREAM frames) and
+// shareable Stream handle implementing std/io.ReadWriter (SGO-STD-040, D218).
+
+package quic
+
+import (
+	"std/errors"
+	"std/io"
+)
+
+type streamSegment struct {
+	offset int
+	data   []byte
+}
+
+// recvStreamBuf reassembles arbitrarily ordered and overlapping byte chunks at explicit offsets.
+type recvStreamBuf struct {
+	readPos    int
+	maxRecvEnd int
+	finKnown   bool
+	finalSize  int
+	segs       []streamSegment // sorted by offset, non-overlapping, starting >= readPos
+}
+
+func newRecvStreamBuf() *recvStreamBuf {
+	return &recvStreamBuf{segs: []streamSegment{}}
+}
+
+func (b *recvStreamBuf) insert(offset int, data []byte, fin bool) error {
+	if offset < 0 {
+		return errors.New("quic: negative stream offset")
+	}
+	end := offset + len(data)
+	if b.finKnown && end > b.finalSize {
+		return errors.New("quic: stream data past final size")
+	}
+	if fin {
+		if b.finKnown && b.finalSize != end {
+			return errors.New("quic: conflicting stream final size")
+		}
+		if end < b.maxRecvEnd {
+			return errors.New("quic: final size below received data")
+		}
+		b.finKnown = true
+		b.finalSize = end
+	}
+	if end > b.maxRecvEnd {
+		b.maxRecvEnd = end
+	}
+	// Trim any prefix already consumed by readPos.
+	if end <= b.readPos {
+		return nil
+	}
+	if offset < b.readPos {
+		skip := b.readPos - offset
+		data = data[skip:]
+		offset = b.readPos
+	}
+	if len(data) == 0 {
+		return nil
+	}
+	// Insert non-overlapping parts of [offset, end) against sorted existing segments.
+	out := make([]streamSegment, 0, len(b.segs)+1)
+	curOff := offset
+	curData := append([]byte{}, data...)
+	for i := 0; i < len(b.segs); i++ {
+		s := b.segs[i]
+		sEnd := s.offset + len(s.data)
+		if len(curData) == 0 || sEnd <= curOff {
+			out = append(out, s)
+			continue
+		}
+		curEnd := curOff + len(curData)
+		if curEnd <= s.offset {
+			out = append(out, streamSegment{offset: curOff, data: curData})
+			curData = nil
+			out = append(out, s)
+			continue
+		}
+		if curOff < s.offset {
+			prefixLen := s.offset - curOff
+			out = append(out, streamSegment{offset: curOff, data: append([]byte{}, curData[:prefixLen]...)})
+		}
+		out = append(out, s)
+		if curEnd > sEnd {
+			skip := sEnd - curOff
+			curData = append([]byte{}, curData[skip:]...)
+			curOff = sEnd
+		} else {
+			curData = nil
+		}
+	}
+	if len(curData) > 0 {
+		out = append(out, streamSegment{offset: curOff, data: curData})
+	}
+	// Merge adjacent segments.
+	merged := make([]streamSegment, 0, len(out))
+	for i := 0; i < len(out); i++ {
+		s := out[i]
+		if len(merged) > 0 {
+			last := merged[len(merged)-1]
+			if last.offset+len(last.data) == s.offset {
+				merged[len(merged)-1].data = append(last.data, s.data...)
+				continue
+			}
+		}
+		merged = append(merged, s)
+	}
+	b.segs = merged
+	return nil
+}
+
+func (b *recvStreamBuf) hasReadable() bool {
+	if len(b.segs) > 0 && b.segs[0].offset == b.readPos && len(b.segs[0].data) > 0 {
+		return true
+	}
+	return b.finKnown && b.readPos >= b.finalSize
+}
+
+func (b *recvStreamBuf) take(limit int) (string, bool) {
+	if limit <= 0 {
+		return "", false
+	}
+	if len(b.segs) > 0 && b.segs[0].offset == b.readPos {
+		seg := b.segs[0]
+		n := len(seg.data)
+		if n > limit {
+			n = limit
+		}
+		s := string(seg.data[:n])
+		b.readPos += n
+		if n == len(seg.data) {
+			b.segs = b.segs[1:]
+		} else {
+			b.segs[0] = streamSegment{offset: b.readPos, data: seg.data[n:]}
+		}
+		return s, false
+	}
+	if b.finKnown && b.readPos >= b.finalSize {
+		return "", true
+	}
+	return "", false
+}
+
+// Shareable channel protocol messages between Stream/Conn value handles and the connection actor.
+const (
+	ctlCloseWrite  = 1
+	ctlReset       = 2
+	ctlStopSending = 3
+)
+
+type streamReadReq struct {
+	streamID int
+	limit    int
+	reply    chan streamReadResp
+}
+
+type streamReadResp struct {
+	data string
+	err  error
+}
+
+type streamWriteReq struct {
+	streamID int
+	data     string
+	reply    chan streamWriteResp
+}
+
+type streamWriteResp struct {
+	n   int
+	err error
+}
+
+type streamCtlReq struct {
+	streamID int
+	kind     int
+	code     int
+	reply    chan error
+}
+
+// Stream is a shareable QUIC stream handle (bidirectional or unidirectional). Its value-receiver
+// Read and Write methods satisfy std/io.Reader, std/io.Writer, and std/io.ReadWriter directly,
+// observing task cancellation automatically on channel waits.
+type Stream struct {
+	valid   bool
+	id      int
+	readCh  chan streamReadReq
+	writeCh chan streamWriteReq
+	ctlCh   chan streamCtlReq
+	doneCh  chan int
+}
+
+// ID returns the QUIC stream identifier (RFC 9000 section 2.1).
+func (s Stream) ID() int {
+	return s.id
+}
+
+// Read reads up to limit bytes from the stream, returning io.EOF() once the peer's FIN is reached.
+func (s Stream) Read(limit int) (string, error) {
+	if !s.valid {
+		return "", errors.New("quic: zero Stream")
+	}
+	if limit <= 0 {
+		return "", nil
+	}
+	rep := make(chan streamReadResp, 1)
+	select {
+	case s.readCh <- streamReadReq{streamID: s.id, limit: limit, reply: rep}:
+	case <-s.doneCh:
+		return "", errors.New("quic: connection closed")
+	}
+	select {
+	case res := <-rep:
+		return res.data, res.err
+	case <-s.doneCh:
+		return "", errors.New("quic: connection closed")
+	}
+}
+
+// ReadAll reads from the stream until EOF, rejecting streams longer than limit bytes.
+func (s Stream) ReadAll(limit int) (string, error) {
+	out := []byte{}
+	for {
+		chunk, err := s.Read(16384)
+		if len(chunk) > 0 {
+			if len(out)+len(chunk) > limit {
+				return "", errors.New("quic: stream exceeded ReadAll limit")
+			}
+			out = append(out, []byte(chunk)...)
+		}
+		if err != nil {
+			if io.IsEOF(err) {
+				return string(out), nil
+			}
+			return "", err
+		}
+	}
+}
+
+// Write writes all of data to the stream, respecting QUIC stream and connection flow control.
+func (s Stream) Write(data string) (int, error) {
+	if !s.valid {
+		return 0, errors.New("quic: zero Stream")
+	}
+	if len(data) == 0 {
+		return 0, nil
+	}
+	rep := make(chan streamWriteResp, 1)
+	select {
+	case s.writeCh <- streamWriteReq{streamID: s.id, data: data, reply: rep}:
+	case <-s.doneCh:
+		return 0, errors.New("quic: connection closed")
+	}
+	select {
+	case res := <-rep:
+		return res.n, res.err
+	case <-s.doneCh:
+		return 0, errors.New("quic: connection closed")
+	}
+}
+
+// CloseWrite sends FIN on the write side of the stream.
+func (s Stream) CloseWrite() error {
+	if !s.valid {
+		return errors.New("quic: zero Stream")
+	}
+	rep := make(chan error, 1)
+	select {
+	case s.ctlCh <- streamCtlReq{streamID: s.id, kind: ctlCloseWrite, reply: rep}:
+	case <-s.doneCh:
+		return errors.New("quic: connection closed")
+	}
+	select {
+	case err := <-rep:
+		return err
+	case <-s.doneCh:
+		return errors.New("quic: connection closed")
+	}
+}
+
+// Reset sends RESET_STREAM with application error code on the write side of the stream.
+func (s Stream) Reset(code int) error {
+	if !s.valid {
+		return errors.New("quic: zero Stream")
+	}
+	rep := make(chan error, 1)
+	select {
+	case s.ctlCh <- streamCtlReq{streamID: s.id, kind: ctlReset, code: code, reply: rep}:
+	case <-s.doneCh:
+		return errors.New("quic: connection closed")
+	}
+	select {
+	case err := <-rep:
+		return err
+	case <-s.doneCh:
+		return errors.New("quic: connection closed")
+	}
+}
+
+// StopSending sends STOP_SENDING with application error code on the read side of the stream.
+func (s Stream) StopSending(code int) error {
+	if !s.valid {
+		return errors.New("quic: zero Stream")
+	}
+	rep := make(chan error, 1)
+	select {
+	case s.ctlCh <- streamCtlReq{streamID: s.id, kind: ctlStopSending, code: code, reply: rep}:
+	case <-s.doneCh:
+		return errors.New("quic: connection closed")
+	}
+	select {
+	case err := <-rep:
+		return err
+	case <-s.doneCh:
+		return errors.New("quic: connection closed")
+	}
+}

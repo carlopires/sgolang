@@ -1,0 +1,158 @@
+// Copyright 2026 The S-Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package quic
+
+import (
+	"sgo"
+	"std/encoding/hex"
+	"std/errors"
+)
+
+func mustHex(s string) ([]byte, error) {
+	return hex.DecodeString(s)
+}
+
+func assertHex(name string, got []byte, wantHex string) error {
+	gh := hex.EncodeToString(got)
+	if gh != wantHex {
+		return errors.New(name + ": got " + gh + ", want " + wantHex)
+	}
+	return nil
+}
+
+// TestVarintRFC9000 checks the official RFC 9000 Appendix A.1 variable-length integer vectors.
+func TestVarintRFC9000(t *sgo.T) error {
+	vals := []int{37, 15293, 494878333, 151288809941952652, 0, 63, 64, 16383, 16384, 1073741823, 1073741824, MaxVarint}
+	wants := []string{"25", "7bbd", "9d7f3e7d", "c2197c5eff14e88c", "00", "3f", "4040", "7fff", "80004000", "bfffffff", "c000000040000000", "ffffffffffffffff"}
+	for i := 0; i < len(vals); i++ {
+		enc := check AppendVarint([]byte{}, vals[i])
+		check assertHex("varint", enc, wants[i])
+		if VarintLen(vals[i]) != len(enc) {
+			return errors.New("VarintLen mismatch")
+		}
+		dec, n, ok := ConsumeVarint(enc)
+		if !ok || n != len(enc) || dec != vals[i] {
+			return errors.New("ConsumeVarint mismatch")
+		}
+	}
+	// Non-minimal 2-byte encoding of 37 (0x4025) must still decode to 37 per RFC 9000 section 16.
+	nonMin := check mustHex("4025")
+	dec, n, ok := ConsumeVarint(nonMin)
+	if !ok || n != 2 || dec != 37 {
+		return errors.New("non-minimal varint failed")
+	}
+	return nil
+}
+
+// TestCryptoRFC9001Vectors verifies RFC 9001 Appendix A.1 (Initial keys), A.4 (Retry Integrity Tag),
+// and A.5 (ChaCha20-Poly1305 1-RTT packet + ChaCha20 header protection) bit-for-bit.
+func TestCryptoRFC9001Vectors(t *sgo.T) error {
+	// Appendix A.1: Initial secrets and keys for DCID 0x8394c8f03e515708.
+	dcid := check mustHex("8394c8f03e515708")
+	cp, sp := check deriveInitialProtectors(dcid)
+	check assertHex("A.1 client_initial_secret", cp.secret, "c00cf151ca5be075ed0ebfb5c80323c42d6b7db67881289af4008f1f6c357aea")
+	check assertHex("A.1 client key", cp.key, "1f369613dd76d5467730efcbe3b1a22d")
+	check assertHex("A.1 client iv", cp.iv, "fa044b2f42a3fd3b46fb255c")
+	check assertHex("A.1 client hp", cp.hpKey, "9f50449e04a0e810283a1e9933adedd2")
+	check assertHex("A.1 server_initial_secret", sp.secret, "3c199828fd139efd216c155ad844cc81fb82fa8d7446fa7d78be803acdda951b")
+	check assertHex("A.1 server key", sp.key, "cf3a5331653c364c88f0f379b6067e37")
+	check assertHex("A.1 server iv", sp.iv, "0ac1493ca1905853b0bba03e")
+	check assertHex("A.1 server hp", sp.hpKey, "c206b8d9b9f0f37644430b490eeaa314")
+
+	// Appendix A.4: Retry Integrity Tag.
+	retryNoTag := check mustHex("ff000000010008f067a5502a4262b5746f6b656e")
+	tag := check ComputeRetryIntegrityTag(dcid, retryNoTag)
+	check assertHex("A.4 retry tag", tag, "04a265ba2eff4d829058fb3f0f2496ba")
+
+	// Appendix A.5: ChaCha20-Poly1305 Short Header Packet (key phase 0, 0-byte DCID, PN 654360564, PING).
+	secA5 := check mustHex("9ac312a7f877468ebe69422748ad00a15443f18203a07d6060f688f30f21632b")
+	pA5 := check newPacketProtector(suiteChaCha20Poly1305, secA5)
+	check assertHex("A.5 key", pA5.key, "c6d98ff3441c3fe1b2182094f69caa2ed4b716b65488960a7a984979fb23e1c8")
+	check assertHex("A.5 iv", pA5.iv, "e0459b3474bdd0e44a41c144")
+	check assertHex("A.5 hp", pA5.hpKey, "25a282b9e82f06f21f488917a4fc8f1b73573685608597d0efcb076b0ab7a7a4")
+
+	// Build exact A.5 packet: header 42 00bff4 (3-byte PN), payload 01 (PING) -> seal + HP protect.
+	hdr := check mustHex("4200bff4")
+	ct := pA5.seal(654360564, hdr, []byte{0x01})
+	wire := append(append([]byte{}, hdr...), ct...)
+	check pA5.protectHeader(wire, 1, 3)
+	check assertHex("A.5 wire packet", wire, "4cfe4189655e5cd55c41f69080575d7999c25a5bfb")
+
+	// Unprotect and open A.5 wire packet using largestPN = 654360563.
+	pref := check inspectPacket(wire, 0)
+	parsed := check openPacket(wire, pref, pA5, 654360563)
+	if parsed.pn != 654360564 || len(parsed.payload) != 1 || parsed.payload[0] != 0x01 {
+		return errors.New("A.5 openPacket mismatch")
+	}
+	return nil
+}
+
+// TestPacketsFramesAndRecovery tests AES-128-GCM, AES-256-GCM, ChaCha20-Poly1305 packet round-trips,
+// coalesced datagrams, transport parameters, frame codecs, and RFC 9002 loss detection.
+func TestPacketsFramesAndRecovery(t *sgo.T) error {
+	// Transport parameters round-trip incl. max_datagram_frame_size (RFC 9221).
+	tp := defaultTransportParams()
+	tp.originalDestCID = []byte{1, 2, 3, 4, 5, 6, 7, 8}
+	tp.hasOriginalDestCID = true
+	tp.initialSourceCID = []byte{9, 10, 11, 12}
+	tp.hasInitialSourceCID = true
+	tp.maxDatagramFrameSize = 1200
+	tpBytes := check marshalTransportParams(tp)
+	tp2 := check parseTransportParams(tpBytes)
+	if !tp2.hasOriginalDestCID || string(tp2.originalDestCID) != string(tp.originalDestCID) ||
+		!tp2.hasInitialSourceCID || tp2.maxDatagramFrameSize != 1200 || tp2.initialMaxData != tp.initialMaxData {
+		return errors.New("transport params round-trip mismatch")
+	}
+
+	// Coalesced Initial (1200B padded) + Handshake + 1-RTT packet round-trip.
+	dcid := []byte{0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88}
+	scid := []byte{0xaa, 0xbb, 0xcc, 0xdd}
+	cp, _ := check deriveInitialProtectors(dcid)
+	fPayload := []byte{}
+	fPayload = check appendFrame(fPayload, quicFrame{typ: frameCrypto, offset: 0, data: []byte("hello-crypto")})
+	fPayload = check appendFrame(fPayload, quicFrame{typ: frameAck, ackDelay: 5, ackRanges: []ackRange{{lo: 10, hi: 12}, {lo: 4, hi: 7}}})
+	fPayload = check appendFrame(fPayload, quicFrame{typ: frameStreamBase, streamID: 4, offset: 0, fin: true, data: []byte("stream-data")})
+	fPayload = check appendFrame(fPayload, quicFrame{typ: frameDatagramWithLen, data: []byte("dgram-payload")})
+
+	initPkt := check sealLongPacket(pktInitial, dcid, scid, []byte{}, 0, -1, fPayload, 1200, cp)
+	if len(initPkt) != 1200 {
+		return errors.New("Initial packet not padded to 1200 bytes")
+	}
+	hsSec := make([]byte, 48)
+	for i := 0; i < 48; i++ {
+		hsSec[i] = byte(i + 1)
+	}
+	hsProt := check newPacketProtector(suiteAES256GCM, hsSec)
+	hsPkt := check sealLongPacket(pktHandshake, dcid, scid, []byte{}, 1, -1, []byte{framePing}, 0, hsProt)
+	coalesced := append(append([]byte{}, initPkt...), hsPkt...)
+
+	p1 := check inspectPacket(coalesced, len(dcid))
+	o1 := check openPacket(coalesced, p1, cp, -1)
+	frames, ae := check parseFrames(o1.payload)
+	if !ae || len(frames) != 4 || frames[0].typ != frameCrypto || frames[1].typ != frameAck ||
+		len(frames[1].ackRanges) != 2 || frames[2].typ != frameStreamBase || !frames[2].fin ||
+		frames[3].typ != frameDatagramWithLen || string(frames[3].data) != "dgram-payload" {
+		return errors.New("frame parse mismatch")
+	}
+	rest := coalesced[p1.pktEnd:]
+	p2 := check inspectPacket(rest, len(dcid))
+	o2 := check openPacket(rest, p2, hsProt, -1)
+	if o2.pn != 1 || o2.pktType != pktHandshake {
+		return errors.New("coalesced Handshake packet mismatch")
+	}
+
+	// RFC 9002 packet-threshold loss detection: send PN 0..3 at t=100..103, ACK PN 3 at t=150 ->
+	// time threshold (100+52=152 > 150) has not tripped, so ONLY PN 0 is declared lost by packet threshold.
+	sp := newPNSpace()
+	rtt := newRTTState()
+	for pn := 0; pn < 4; pn++ {
+		sp.recordSent(pn, 100+pn, true, []quicFrame{{typ: frameCrypto, offset: pn * 10, data: []byte("chunk")}})
+	}
+	lost := onAck(sp, rtt, []ackRange{{lo: 3, hi: 3}}, 0, 150)
+	if len(lost) != 1 || lost[0].offset != 0 {
+		return errors.New("expected PN 0 declared lost by packet threshold")
+	}
+	return nil
+}

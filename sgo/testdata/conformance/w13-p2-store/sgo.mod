@@ -1,3 +1,3 @@
 module example.com/w13-p2-store
 
-sgo 0.30.0
+sgo 0.31.0

@@ -1,0 +1,240 @@
+// Copyright 2026 The S-Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+// Structured HTTP/3 client (ClientConn, RequestWriter, Response, StreamResponse).
+
+package http3
+
+import (
+	"sgo"
+	"std/errors"
+	"std/net/http"
+	"std/net/quic"
+)
+
+// ClientConfig configures an HTTP/3 client connection.
+type ClientConfig struct {
+	QUIC                  quic.ClientConfig
+	MaxHeaderBytes        int
+	EnableConnectProtocol bool
+	EnableDatagrams       bool
+}
+
+// Response is a complete buffered HTTP/3 response returned by ClientConn.Do.
+type Response struct {
+	Status   int
+	Header   http.Header
+	Trailers http.Header
+	Body     string
+}
+
+// StreamResponse is an incremental HTTP/3 response returned by (*RequestWriter).Response.
+type StreamResponse struct {
+	Status int
+	Header http.Header
+	Body   *BodyReader
+	Stream quic.Stream
+}
+
+// RequestWriter writes a streaming HTTP/3 request body, optional trailers, and reads the response.
+// Implements std/io.Writer.
+type RequestWriter struct {
+	stream         quic.Stream
+	maxHeaderBytes int
+	wroteTrailers  bool
+	closedWrite    bool
+	gotResponse    bool
+}
+
+// Write streams data immediately as an HTTP/3 DATA frame on the request stream.
+func (rw *RequestWriter) Write(data string) (int, error) {
+	if rw.closedWrite || rw.wroteTrailers {
+		return 0, errors.New("http3: write on closed request stream")
+	}
+	if len(data) == 0 {
+		return 0, nil
+	}
+	check writeFrame(rw.stream, FrameData, []byte(data))
+	return len(data), nil
+}
+
+// WriteTrailers emits a trailing HTTP/3 HEADERS frame on the request stream.
+func (rw *RequestWriter) WriteTrailers(trailers http.Header) error {
+	if rw.closedWrite || rw.wroteTrailers {
+		return errors.New("http3: trailers on closed request stream")
+	}
+	block := check encodeHeadersFromMap(nil, trailers)
+	check writeFrame(rw.stream, FrameHeaders, block)
+	rw.wroteTrailers = true
+	return nil
+}
+
+// CloseWrite signals end of the request body (QUIC stream FIN).
+func (rw *RequestWriter) CloseWrite() error {
+	if rw.closedWrite {
+		return nil
+	}
+	rw.closedWrite = true
+	return rw.stream.CloseWrite()
+}
+
+// Stream returns the underlying bidirectional QUIC stream (for Extended CONNECT / WebTransport).
+func (rw *RequestWriter) Stream() quic.Stream {
+	return rw.stream
+}
+
+// Response reads the server's HTTP/3 response headers (skipping any 1xx interim responses or
+// unknown/GREASE frames) and returns a StreamResponse for incremental body reading.
+func (rw *RequestWriter) Response() (*StreamResponse, error) {
+	if rw.gotResponse {
+		return nil, errors.New("http3: response already read")
+	}
+	for {
+		ft, fl := check readFrameHead(rw.stream)
+		if ft == FrameHeaders {
+			if fl > rw.maxHeaderBytes {
+				return nil, errors.New("http3: response headers exceed MaxHeaderBytes")
+			}
+			raw := check readExact(rw.stream, fl)
+			fields := check DecodeHeaders(raw, rw.maxHeaderBytes)
+			status, hdr := check decodeResponseHeaders(fields)
+			if status >= 100 && status < 200 {
+				continue
+			}
+			rw.gotResponse = true
+			return &StreamResponse{
+				Status: status,
+				Header: hdr,
+				Body:   newBodyReader(rw.stream, rw.maxHeaderBytes),
+				Stream: rw.stream,
+			}, nil
+		}
+		if ft == FrameData || ft == FrameSettings || ft == FrameGoaway || ft == FramePushPromise || isReservedH2Frame(ft) {
+			return nil, errors.New("http3: unexpected frame before response HEADERS")
+		}
+		check discardExact(rw.stream, fl)
+	}
+}
+
+// ClientConn is a shareable handle to an established HTTP/3 client connection. It contains only
+// immutable values and shareable handles/channels, so concurrent tasks inside its nursery may
+// issue requests in parallel without copy.
+type ClientConn struct {
+	conn           quic.Conn
+	ctrlStream     quic.Stream
+	maxHeaderBytes int
+	peerSettingsCh chan Settings
+}
+
+// NewClientConn initializes HTTP/3 control streams over an already-established QUIC connection.
+// Background peer uni-stream reading lives strictly inside the caller's nursery n.
+func NewClientConn(n *sgo.Nursery, conn quic.Conn, maxHeaderBytes int, enableConnect, enableDatagrams bool) (ClientConn, error) {
+	if maxHeaderBytes <= 0 {
+		maxHeaderBytes = 65536
+	}
+	localSettings := Settings{
+		MaxFieldSectionSize:   maxHeaderBytes,
+		EnableConnectProtocol: enableConnect,
+		EnableDatagrams:       enableDatagrams,
+	}
+	ctrlStream := check openControlStream(conn, localSettings)
+	peerSetCh := make(chan Settings, 1)
+	n.Spawn(func(ut *sgo.Context) error {
+		return runPeerUniStreams(ut, conn, peerSetCh)
+	})
+	return ClientConn{
+		conn:           conn,
+		ctrlStream:     ctrlStream,
+		maxHeaderBytes: maxHeaderBytes,
+		peerSettingsCh: peerSetCh,
+	}, nil
+}
+
+// Connect establishes a QUIC v1 + HTTP/3 client connection over pc to peer (canonical IP:PORT).
+// All connection tasks run strictly inside the caller's nursery n.
+func Connect(n *sgo.Nursery, c *sgo.Context, pc *sgo.PacketConn, peer string, ent *sgo.Entropy, clk *sgo.Clock, cfg ClientConfig) (ClientConn, error) {
+	check c.Checkpoint()
+	qcfg := cfg.QUIC
+	if len(qcfg.TLS.NextProtos) == 0 {
+		qcfg.TLS.NextProtos = []string{ALPN}
+	}
+	if cfg.EnableDatagrams && qcfg.MaxDatagramSize == 0 {
+		qcfg.MaxDatagramSize = 65535
+	}
+	conn := check quic.Connect(n, c, pc, peer, ent, clk, qcfg)
+	return NewClientConn(n, conn, cfg.MaxHeaderBytes, cfg.EnableConnectProtocol, cfg.EnableDatagrams)
+}
+
+// Conn returns the underlying QUIC v1 connection handle (e.g. for datagrams or ALPN inspection).
+func (cc ClientConn) Conn() quic.Conn {
+	return cc.conn
+}
+
+// OpenRequest opens a new HTTP/3 request stream and writes the initial HEADERS frame.
+// When protocol is non-empty, an RFC 9220 Extended CONNECT request is sent.
+func (cc ClientConn) OpenRequest(method, scheme, authority, path, protocol string, hdr http.Header) (*RequestWriter, error) {
+	if method == "" {
+		return nil, errors.New("http3: empty request method")
+	}
+	pseudo := []HeaderField{}
+	if method == "CONNECT" && protocol == "" {
+		if authority == "" {
+			return nil, errors.New("http3: CONNECT requires authority")
+		}
+		pseudo = []HeaderField{
+			{Name: ":method", Value: method},
+			{Name: ":authority", Value: authority},
+		}
+	} else {
+		if scheme == "" {
+			scheme = "https"
+		}
+		if path == "" {
+			path = "/"
+		}
+		pseudo = []HeaderField{
+			{Name: ":method", Value: method},
+			{Name: ":scheme", Value: scheme},
+		}
+		if authority != "" {
+			pseudo = append(pseudo, HeaderField{Name: ":authority", Value: authority})
+		}
+		pseudo = append(pseudo, HeaderField{Name: ":path", Value: path})
+		if protocol != "" {
+			pseudo = append(pseudo, HeaderField{Name: ":protocol", Value: protocol})
+		}
+	}
+	block := check encodeHeadersFromMap(pseudo, hdr)
+	stream := check cc.conn.OpenStream()
+	if err := writeFrame(stream, FrameHeaders, block); err != nil {
+		_ = stream.Reset(ErrRequestCancelled)
+		return nil, err
+	}
+	return &RequestWriter{
+		stream:         stream,
+		maxHeaderBytes: cc.maxHeaderBytes,
+	}, nil
+}
+
+// Do performs a complete buffered HTTP/3 request and returns the decoded response.
+func (cc ClientConn) Do(method, authority, path string, hdr http.Header, body string) (*Response, error) {
+	rw := check cc.OpenRequest(method, "https", authority, path, "", hdr)
+	if len(body) > 0 {
+		check rw.Write(body)
+	}
+	check rw.CloseWrite()
+	sr := check rw.Response()
+	data := check sr.Body.ReadAll(0)
+	return &Response{
+		Status:   sr.Status,
+		Header:   sr.Header,
+		Trailers: sr.Body.Trailers(),
+		Body:     data,
+	}, nil
+}
+
+// Close closes the underlying HTTP/3 QUIC connection cleanly with H3_NO_ERROR.
+func (cc ClientConn) Close() error {
+	return cc.conn.Close(ErrNoError, "")
+}

@@ -1,4 +1,4 @@
 module example.com/file-rename-sync
 
-sgo 0.30.0
+sgo 0.31.0
 grant dir data ./work rw

@@ -22,8 +22,9 @@ const (
 	extSupportedVersions   = 43
 	extCookie              = 44
 	extKeyShare            = 51
+	extQUICTransportParams = 57
 
-	groupX25519 = 0x001d
+	groupX25519  = 0x001d
 	versionTLS13 = 0x0304
 )
 
@@ -39,7 +40,9 @@ func u8(b []byte, v int) []byte {
 	return append(b, byte(v&0xff))
 }
 func u16(b []byte, v int) []byte { return append(b, byte((v>>8)&0xff), byte(v&0xff)) }
-func u24(b []byte, v int) []byte { return append(b, byte((v>>16)&0xff), byte((v>>8)&0xff), byte(v&0xff)) }
+func u24(b []byte, v int) []byte {
+	return append(b, byte((v>>16)&0xff), byte((v>>8)&0xff), byte(v&0xff))
+}
 
 func vec8(b, body []byte) []byte  { return append(u8(b, len(body)), body...) }
 func vec16(b, body []byte) []byte { return append(u16(b, len(body)), body...) }
@@ -103,13 +106,15 @@ func (r *reader) vec24() []byte { return r.take(r.u24()) }
 func (r *reader) empty() bool   { return r.ok && len(r.b) == 0 }
 
 type clientHello struct {
-	random     []byte
-	sessionID  []byte
-	serverName string
-	keyShare   []byte
-	alpn       []string
-	cookie     []byte
-	suites     []int
+	random                 []byte
+	sessionID              []byte
+	serverName             string
+	keyShare               []byte
+	alpn                   []string
+	cookie                 []byte
+	suites                 []int
+	quicTransportParams    []byte
+	hasQUICTransportParams bool
 }
 
 func (h clientHello) marshal() []byte {
@@ -147,24 +152,27 @@ func (h clientHello) marshal() []byte {
 	}
 	ks := vec16(u16([]byte{}, groupX25519), h.keyShare)
 	ext = extension(ext, extKeyShare, vec16([]byte{}, ks))
+	if h.hasQUICTransportParams {
+		ext = extension(ext, extQUICTransportParams, h.quicTransportParams)
+	}
 	b = vec16(b, ext)
 	return handshakeMessage(typeClientHello, b)
 }
 
 type serverHello struct {
-	random       []byte
-	sessionID    []byte
-	suite        int
-	version      int
-	keyShareGrp  int
-	keyShare     []byte
-	selectedGrp  int
-	hasSelGrp    bool
-	cookie       []byte
-	hasKeyShare  bool
-	hasVersion   bool
-	legacy       int
-	compression  int
+	random      []byte
+	sessionID   []byte
+	suite       int
+	version     int
+	keyShareGrp int
+	keyShare    []byte
+	selectedGrp int
+	hasSelGrp   bool
+	cookie      []byte
+	hasKeyShare bool
+	hasVersion  bool
+	legacy      int
+	compression int
 }
 
 func parseServerHello(body []byte) (serverHello, bool) {
@@ -217,24 +225,41 @@ func parseServerHello(body []byte) (serverHello, bool) {
 
 // parseEncryptedExtensions returns the ALPN protocol the server selected, if any.
 func parseEncryptedExtensions(body []byte) (string, bool) {
+	proto, _, _, ok := parseEncryptedExtensionsQUIC(body)
+	return proto, ok
+}
+
+// parseEncryptedExtensionsQUIC returns ALPN and any quic_transport_parameters extension (0x0039).
+func parseEncryptedExtensionsQUIC(body []byte) (string, []byte, bool, bool) {
 	r := newReader(body)
 	ext := newReader(r.vec16())
 	if !r.empty() {
-		return "", false
+		return "", []byte{}, false, false
 	}
 	proto := ""
+	quicTP := []byte{}
+	hasQUICTP := false
+	seen := map[int]bool{}
 	for ext.ok && len(ext.b) > 0 {
 		typ := ext.u16()
-		data := newReader(ext.vec16())
+		raw := ext.vec16()
+		if seen[typ] {
+			return "", []byte{}, false, false
+		}
+		seen[typ] = true
 		if typ == extALPN {
+			data := newReader(raw)
 			list := newReader(data.vec16())
 			proto = string(list.vec8())
 			if !list.empty() || !data.empty() || proto == "" {
-				return "", false
+				return "", []byte{}, false, false
 			}
+		} else if typ == extQUICTransportParams {
+			quicTP = append([]byte{}, raw...)
+			hasQUICTP = true
 		}
 	}
-	return proto, ext.ok
+	return proto, quicTP, hasQUICTP, ext.ok
 }
 
 // parseCertificate returns the certificate_list's DER certificates (RFC 8446 section 4.4.2).

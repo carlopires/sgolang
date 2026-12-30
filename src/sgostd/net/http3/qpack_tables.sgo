@@ -1,0 +1,226 @@
+// Copyright 2026 The S-Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+// Frozen RFC 9204 Appendix A QPACK static table (99 entries) and RFC 7541 Appendix B
+// canonical Huffman tables (SGO-STD-041, D219).
+
+package http3
+
+import "sgo"
+
+type staticEntry struct {
+	name  string
+	value string
+}
+
+type huffGroup struct {
+	bits    int
+	minCode uint32
+	count   uint32
+	base    int
+}
+
+// qpackStaticTable is the complete 99-entry static table from RFC 9204 Appendix A.
+var qpackStaticTable = sgo.Freeze([]staticEntry{
+	{name: ":authority", value: ""},                                                                   // 0
+	{name: ":path", value: "/"},                                                                       // 1
+	{name: "age", value: "0"},                                                                         // 2
+	{name: "content-disposition", value: ""},                                                          // 3
+	{name: "content-length", value: "0"},                                                              // 4
+	{name: "cookie", value: ""},                                                                       // 5
+	{name: "date", value: ""},                                                                         // 6
+	{name: "etag", value: ""},                                                                         // 7
+	{name: "if-modified-since", value: ""},                                                            // 8
+	{name: "if-none-match", value: ""},                                                                // 9
+	{name: "last-modified", value: ""},                                                                // 10
+	{name: "link", value: ""},                                                                         // 11
+	{name: "location", value: ""},                                                                     // 12
+	{name: "referer", value: ""},                                                                      // 13
+	{name: "set-cookie", value: ""},                                                                   // 14
+	{name: ":method", value: "CONNECT"},                                                               // 15
+	{name: ":method", value: "DELETE"},                                                                // 16
+	{name: ":method", value: "GET"},                                                                   // 17
+	{name: ":method", value: "HEAD"},                                                                  // 18
+	{name: ":method", value: "OPTIONS"},                                                               // 19
+	{name: ":method", value: "POST"},                                                                  // 20
+	{name: ":method", value: "PUT"},                                                                   // 21
+	{name: ":scheme", value: "http"},                                                                  // 22
+	{name: ":scheme", value: "https"},                                                                 // 23
+	{name: ":status", value: "103"},                                                                   // 24
+	{name: ":status", value: "200"},                                                                   // 25
+	{name: ":status", value: "304"},                                                                   // 26
+	{name: ":status", value: "404"},                                                                   // 27
+	{name: ":status", value: "503"},                                                                   // 28
+	{name: "accept", value: "*/*"},                                                                    // 29
+	{name: "accept", value: "application/dns-message"},                                                // 30
+	{name: "accept-encoding", value: "gzip, deflate, br"},                                             // 31
+	{name: "accept-ranges", value: "bytes"},                                                           // 32
+	{name: "access-control-allow-headers", value: "cache-control"},                                    // 33
+	{name: "access-control-allow-headers", value: "content-type"},                                     // 34
+	{name: "access-control-allow-origin", value: "*"},                                                 // 35
+	{name: "cache-control", value: "max-age=0"},                                                       // 36
+	{name: "cache-control", value: "max-age=2592000"},                                                 // 37
+	{name: "cache-control", value: "max-age=604800"},                                                  // 38
+	{name: "cache-control", value: "no-cache"},                                                        // 39
+	{name: "cache-control", value: "no-store"},                                                        // 40
+	{name: "cache-control", value: "public, max-age=31536000"},                                        // 41
+	{name: "content-encoding", value: "br"},                                                           // 42
+	{name: "content-encoding", value: "gzip"},                                                         // 43
+	{name: "content-type", value: "application/dns-message"},                                          // 44
+	{name: "content-type", value: "application/javascript"},                                           // 45
+	{name: "content-type", value: "application/json"},                                                 // 46
+	{name: "content-type", value: "application/x-www-form-urlencoded"},                                // 47
+	{name: "content-type", value: "image/gif"},                                                        // 48
+	{name: "content-type", value: "image/jpeg"},                                                       // 49
+	{name: "content-type", value: "image/png"},                                                        // 50
+	{name: "content-type", value: "text/css"},                                                         // 51
+	{name: "content-type", value: "text/html; charset=utf-8"},                                         // 52
+	{name: "content-type", value: "text/plain"},                                                       // 53
+	{name: "content-type", value: "text/plain;charset=utf-8"},                                         // 54
+	{name: "range", value: "bytes=0-"},                                                                // 55
+	{name: "strict-transport-security", value: "max-age=31536000"},                                    // 56
+	{name: "strict-transport-security", value: "max-age=31536000; includesubdomains"},                 // 57
+	{name: "strict-transport-security", value: "max-age=31536000; includesubdomains; preload"},        // 58
+	{name: "vary", value: "accept-encoding"},                                                          // 59
+	{name: "vary", value: "origin"},                                                                   // 60
+	{name: "x-content-type-options", value: "nosniff"},                                                // 61
+	{name: "x-xss-protection", value: "1; mode=block"},                                                // 62
+	{name: ":status", value: "100"},                                                                   // 63
+	{name: ":status", value: "204"},                                                                   // 64
+	{name: ":status", value: "206"},                                                                   // 65
+	{name: ":status", value: "302"},                                                                   // 66
+	{name: ":status", value: "400"},                                                                   // 67
+	{name: ":status", value: "403"},                                                                   // 68
+	{name: ":status", value: "421"},                                                                   // 69
+	{name: ":status", value: "425"},                                                                   // 70
+	{name: ":status", value: "500"},                                                                   // 71
+	{name: "accept-language", value: ""},                                                              // 72
+	{name: "access-control-allow-credentials", value: "FALSE"},                                        // 73
+	{name: "access-control-allow-credentials", value: "TRUE"},                                         // 74
+	{name: "access-control-allow-headers", value: "*"},                                                // 75
+	{name: "access-control-allow-methods", value: "get"},                                              // 76
+	{name: "access-control-allow-methods", value: "get, post, options"},                               // 77
+	{name: "access-control-allow-methods", value: "options"},                                          // 78
+	{name: "access-control-expose-headers", value: "content-length"},                                  // 79
+	{name: "access-control-request-headers", value: "content-type"},                                   // 80
+	{name: "access-control-request-method", value: "get"},                                             // 81
+	{name: "access-control-request-method", value: "post"},                                            // 82
+	{name: "alt-svc", value: "clear"},                                                                 // 83
+	{name: "authorization", value: ""},                                                                // 84
+	{name: "content-security-policy", value: "script-src 'none'; object-src 'none'; base-uri 'none'"}, // 85
+	{name: "early-data", value: "1"},                                                                  // 86
+	{name: "expect-ct", value: ""},                                                                    // 87
+	{name: "forwarded", value: ""},                                                                    // 88
+	{name: "if-range", value: ""},                                                                     // 89
+	{name: "origin", value: ""},                                                                       // 90
+	{name: "purpose", value: "prefetch"},                                                              // 91
+	{name: "server", value: ""},                                                                       // 92
+	{name: "timing-allow-origin", value: "*"},                                                         // 93
+	{name: "upgrade-insecure-requests", value: "1"},                                                   // 94
+	{name: "user-agent", value: ""},                                                                   // 95
+	{name: "x-forwarded-for", value: ""},                                                              // 96
+	{name: "x-frame-options", value: "deny"},                                                          // 97
+	{name: "x-frame-options", value: "sameorigin"},                                                    // 98
+})
+
+// huffmanCodes holds the 256 RFC 7541 Appendix B Huffman codes.
+var huffmanCodes = sgo.Freeze([]uint32{
+	0x1ff8, 0x7fffd8, 0xfffffe2, 0xfffffe3, 0xfffffe4, 0xfffffe5, 0xfffffe6, 0xfffffe7,
+	0xfffffe8, 0xffffea, 0x3ffffffc, 0xfffffe9, 0xfffffea, 0x3ffffffd, 0xfffffeb, 0xfffffec,
+	0xfffffed, 0xfffffee, 0xfffffef, 0xffffff0, 0xffffff1, 0xffffff2, 0x3ffffffe, 0xffffff3,
+	0xffffff4, 0xffffff5, 0xffffff6, 0xffffff7, 0xffffff8, 0xffffff9, 0xffffffa, 0xffffffb,
+	0x14, 0x3f8, 0x3f9, 0xffa, 0x1ff9, 0x15, 0xf8, 0x7fa,
+	0x3fa, 0x3fb, 0xf9, 0x7fb, 0xfa, 0x16, 0x17, 0x18,
+	0x0, 0x1, 0x2, 0x19, 0x1a, 0x1b, 0x1c, 0x1d,
+	0x1e, 0x1f, 0x5c, 0xfb, 0x7ffc, 0x20, 0xffb, 0x3fc,
+	0x1ffa, 0x21, 0x5d, 0x5e, 0x5f, 0x60, 0x61, 0x62,
+	0x63, 0x64, 0x65, 0x66, 0x67, 0x68, 0x69, 0x6a,
+	0x6b, 0x6c, 0x6d, 0x6e, 0x6f, 0x70, 0x71, 0x72,
+	0xfc, 0x73, 0xfd, 0x1ffb, 0x7fff0, 0x1ffc, 0x3ffc, 0x22,
+	0x7ffd, 0x3, 0x23, 0x4, 0x24, 0x5, 0x25, 0x26,
+	0x27, 0x6, 0x74, 0x75, 0x28, 0x29, 0x2a, 0x7,
+	0x2b, 0x76, 0x2c, 0x8, 0x9, 0x2d, 0x77, 0x78,
+	0x79, 0x7a, 0x7b, 0x7ffe, 0x7fc, 0x3ffd, 0x1ffd, 0xffffffc,
+	0xfffe6, 0x3fffd2, 0xfffe7, 0xfffe8, 0x3fffd3, 0x3fffd4, 0x3fffd5, 0x7fffd9,
+	0x3fffd6, 0x7fffda, 0x7fffdb, 0x7fffdc, 0x7fffdd, 0x7fffde, 0xffffeb, 0x7fffdf,
+	0xffffec, 0xffffed, 0x3fffd7, 0x7fffe0, 0xffffee, 0x7fffe1, 0x7fffe2, 0x7fffe3,
+	0x7fffe4, 0x1fffdc, 0x3fffd8, 0x7fffe5, 0x3fffd9, 0x7fffe6, 0x7fffe7, 0xffffef,
+	0x3fffda, 0x1fffdd, 0xfffe9, 0x3fffdb, 0x3fffdc, 0x7fffe8, 0x7fffe9, 0x1fffde,
+	0x7fffea, 0x3fffdd, 0x3fffde, 0xfffff0, 0x1fffdf, 0x3fffdf, 0x7fffeb, 0x7fffec,
+	0x1fffe0, 0x1fffe1, 0x3fffe0, 0x1fffe2, 0x7fffed, 0x3fffe1, 0x7fffee, 0x7fffef,
+	0xfffea, 0x3fffe2, 0x3fffe3, 0x3fffe4, 0x7ffff0, 0x3fffe5, 0x3fffe6, 0x7ffff1,
+	0x3ffffe0, 0x3ffffe1, 0xfffeb, 0x7fff1, 0x3fffe7, 0x7ffff2, 0x3fffe8, 0x1ffffec,
+	0x3ffffe2, 0x3ffffe3, 0x3ffffe4, 0x7ffffde, 0x7ffffdf, 0x3ffffe5, 0xfffff1, 0x1ffffed,
+	0x7fff2, 0x1fffe3, 0x3ffffe6, 0x7ffffe0, 0x7ffffe1, 0x3ffffe7, 0x7ffffe2, 0xfffff2,
+	0x1fffe4, 0x1fffe5, 0x3ffffe8, 0x3ffffe9, 0xffffffd, 0x7ffffe3, 0x7ffffe4, 0x7ffffe5,
+	0xfffec, 0xfffff3, 0xfffed, 0x1fffe6, 0x3fffe9, 0x1fffe7, 0x1fffe8, 0x7ffff3,
+	0x3fffea, 0x3fffeb, 0x1ffffee, 0x1ffffef, 0xfffff4, 0xfffff5, 0x3ffffea, 0x7ffff4,
+	0x3ffffeb, 0x7ffffe6, 0x3ffffec, 0x3ffffed, 0x7ffffe7, 0x7ffffe8, 0x7ffffe9, 0x7ffffea,
+	0x7ffffeb, 0xffffffe, 0x7ffffec, 0x7ffffed, 0x7ffffee, 0x7ffffef, 0x7fffff0, 0x3ffffee,
+})
+
+// huffmanCodeLen holds the bit lengths for each RFC 7541 Appendix B Huffman code.
+var huffmanCodeLen = sgo.Freeze([]byte{
+	13, 23, 28, 28, 28, 28, 28, 28, 28, 24, 30, 28, 28, 30, 28, 28,
+	28, 28, 28, 28, 28, 28, 30, 28, 28, 28, 28, 28, 28, 28, 28, 28,
+	6, 10, 10, 12, 13, 6, 8, 11, 10, 10, 8, 11, 8, 6, 6, 6,
+	5, 5, 5, 6, 6, 6, 6, 6, 6, 6, 7, 8, 15, 6, 12, 10,
+	13, 6, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7,
+	7, 7, 7, 7, 7, 7, 7, 7, 8, 7, 8, 13, 19, 13, 14, 6,
+	15, 5, 6, 5, 6, 5, 6, 6, 6, 5, 7, 7, 6, 6, 6, 5,
+	6, 7, 6, 5, 5, 6, 7, 7, 7, 7, 7, 15, 11, 14, 13, 28,
+	20, 22, 20, 20, 22, 22, 22, 23, 22, 23, 23, 23, 23, 23, 24, 23,
+	24, 24, 22, 23, 24, 23, 23, 23, 23, 21, 22, 23, 22, 23, 23, 24,
+	22, 21, 20, 22, 22, 23, 23, 21, 23, 22, 22, 24, 21, 22, 23, 23,
+	21, 21, 22, 21, 23, 22, 23, 23, 20, 22, 22, 22, 23, 22, 22, 23,
+	26, 26, 20, 19, 22, 23, 22, 25, 26, 26, 26, 27, 27, 26, 24, 25,
+	19, 21, 26, 27, 27, 26, 27, 24, 21, 21, 26, 26, 28, 27, 27, 27,
+	20, 24, 20, 21, 22, 21, 21, 23, 22, 22, 25, 25, 24, 24, 26, 23,
+	26, 27, 26, 26, 27, 27, 27, 27, 27, 28, 27, 27, 27, 27, 27, 26,
+})
+
+// huffmanGroups lists canonical code ranges ordered by bit length (5..30).
+var huffmanGroups = sgo.Freeze([]huffGroup{
+	{bits: 5, minCode: 0x0, count: 10, base: 0},
+	{bits: 6, minCode: 0x14, count: 26, base: 10},
+	{bits: 7, minCode: 0x5c, count: 32, base: 36},
+	{bits: 8, minCode: 0xf8, count: 6, base: 68},
+	{bits: 10, minCode: 0x3f8, count: 5, base: 74},
+	{bits: 11, minCode: 0x7fa, count: 3, base: 79},
+	{bits: 12, minCode: 0xffa, count: 2, base: 82},
+	{bits: 13, minCode: 0x1ff8, count: 6, base: 84},
+	{bits: 14, minCode: 0x3ffc, count: 2, base: 90},
+	{bits: 15, minCode: 0x7ffc, count: 3, base: 92},
+	{bits: 19, minCode: 0x7fff0, count: 3, base: 95},
+	{bits: 20, minCode: 0xfffe6, count: 8, base: 98},
+	{bits: 21, minCode: 0x1fffdc, count: 13, base: 106},
+	{bits: 22, minCode: 0x3fffd2, count: 26, base: 119},
+	{bits: 23, minCode: 0x7fffd8, count: 29, base: 145},
+	{bits: 24, minCode: 0xffffea, count: 12, base: 174},
+	{bits: 25, minCode: 0x1ffffec, count: 4, base: 186},
+	{bits: 26, minCode: 0x3ffffe0, count: 15, base: 190},
+	{bits: 27, minCode: 0x7ffffde, count: 19, base: 205},
+	{bits: 28, minCode: 0xfffffe2, count: 29, base: 224},
+	{bits: 30, minCode: 0x3ffffffc, count: 3, base: 253},
+})
+
+// huffmanSortedSyms maps canonical group offsets back to byte values.
+var huffmanSortedSyms = sgo.Freeze([]byte{
+	0x30, 0x31, 0x32, 0x61, 0x63, 0x65, 0x69, 0x6f, 0x73, 0x74, 0x20, 0x25, 0x2d, 0x2e, 0x2f, 0x33,
+	0x34, 0x35, 0x36, 0x37, 0x38, 0x39, 0x3d, 0x41, 0x5f, 0x62, 0x64, 0x66, 0x67, 0x68, 0x6c, 0x6d,
+	0x6e, 0x70, 0x72, 0x75, 0x3a, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48, 0x49, 0x4a, 0x4b, 0x4c,
+	0x4d, 0x4e, 0x4f, 0x50, 0x51, 0x52, 0x53, 0x54, 0x55, 0x56, 0x57, 0x59, 0x6a, 0x6b, 0x71, 0x76,
+	0x77, 0x78, 0x79, 0x7a, 0x26, 0x2a, 0x2c, 0x3b, 0x58, 0x5a, 0x21, 0x22, 0x28, 0x29, 0x3f, 0x27,
+	0x2b, 0x7c, 0x23, 0x3e, 0x00, 0x24, 0x40, 0x5b, 0x5d, 0x7e, 0x5e, 0x7d, 0x3c, 0x60, 0x7b, 0x5c,
+	0xc3, 0xd0, 0x80, 0x82, 0x83, 0xa2, 0xb8, 0xc2, 0xe0, 0xe2, 0x99, 0xa1, 0xa7, 0xac, 0xb0, 0xb1,
+	0xb3, 0xd1, 0xd8, 0xd9, 0xe3, 0xe5, 0xe6, 0x81, 0x84, 0x85, 0x86, 0x88, 0x92, 0x9a, 0x9c, 0xa0,
+	0xa3, 0xa4, 0xa9, 0xaa, 0xad, 0xb2, 0xb5, 0xb9, 0xba, 0xbb, 0xbd, 0xbe, 0xc4, 0xc6, 0xe4, 0xe8,
+	0xe9, 0x01, 0x87, 0x89, 0x8a, 0x8b, 0x8c, 0x8d, 0x8f, 0x93, 0x95, 0x96, 0x97, 0x98, 0x9b, 0x9d,
+	0x9e, 0xa5, 0xa6, 0xa8, 0xae, 0xaf, 0xb4, 0xb6, 0xb7, 0xbc, 0xbf, 0xc5, 0xe7, 0xef, 0x09, 0x8e,
+	0x90, 0x91, 0x94, 0x9f, 0xab, 0xce, 0xd7, 0xe1, 0xec, 0xed, 0xc7, 0xcf, 0xea, 0xeb, 0xc0, 0xc1,
+	0xc8, 0xc9, 0xca, 0xcd, 0xd2, 0xd5, 0xda, 0xdb, 0xee, 0xf0, 0xf2, 0xf3, 0xff, 0xcb, 0xcc, 0xd3,
+	0xd4, 0xd6, 0xdd, 0xde, 0xdf, 0xf1, 0xf4, 0xf5, 0xf6, 0xf7, 0xf8, 0xfa, 0xfb, 0xfc, 0xfd, 0xfe,
+	0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x0b, 0x0c, 0x0e, 0x0f, 0x10, 0x11, 0x12, 0x13, 0x14,
+	0x15, 0x17, 0x18, 0x19, 0x1a, 0x1b, 0x1c, 0x1d, 0x1e, 0x1f, 0x7f, 0xdc, 0xf9, 0x0a, 0x0d, 0x16,
+})

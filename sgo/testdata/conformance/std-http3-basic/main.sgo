@@ -1,0 +1,174 @@
+// Copyright 2026 The S-Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package main
+
+import (
+	"sgo"
+	"std/crypto/tls"
+	"std/crypto/x509"
+	"std/errors"
+	"std/fmt"
+	"std/io"
+	"std/net/http"
+	"std/net/http3"
+	"std/net/quic"
+)
+
+type appHandler struct{}
+
+func (h appHandler) ServeHTTP3(t *sgo.Context, w *http3.ResponseWriter, req *http3.Request) error {
+	if req.Method == "GET" && req.Path == "/hello" {
+		w.Header().Set("X-Engine", "sgo-h3")
+		check w.WriteHeader(200)
+		check io.WriteString(w, "hello-h3")
+		return nil
+	}
+	if req.Method == "POST" && req.Path == "/echo" {
+		body := check req.Body.ReadAll(4096)
+		reqTr := ""
+		if req.Body.Trailers() != nil {
+			reqTr = req.Body.Trailers().Get("X-Req-Trailer")
+		}
+		w.Header().Set("Content-Type", "text/plain")
+		check w.WriteHeader(200)
+		check io.WriteString(w, "part1|")
+		check io.WriteString(w, "part2|")
+		check io.WriteString(w, body+"|"+reqTr)
+		tr := http.Header{}
+		tr.Set("X-Resp-Trailer", "done")
+		return w.WriteTrailers(tr)
+	}
+	if req.Method == "CONNECT" && req.Protocol == "webtransport" && req.Path == "/wt" {
+		check w.WriteHeader(200)
+		s := w.Stream()
+		msg := check s.ReadAll(1024)
+		check io.WriteString(s, "wt-ack:"+msg)
+		return s.CloseWrite()
+	}
+	check w.WriteHeader(404)
+	check io.WriteString(w, "not found")
+	return nil
+}
+
+func main(root *sgo.Context) error {
+	ent := root.Entropy()
+	clk := root.Clock()
+	now := 1767323045
+
+	priv := check x509.GenerateEd25519Key(ent)
+	pub := check priv.Public()
+	der := check x509.CreateCertificate(&x509.Certificate{
+		SerialNumber:          []byte{2},
+		Subject:               x509.Name{CommonName: "h3.lab"},
+		NotBefore:             now - 3600,
+		NotAfter:              now + 86400,
+		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+		DNSNames:              []string{"h3.lab"},
+	}, nil, pub, priv)
+	ca := check x509.ParseCertificate(der)
+	pool := x509.NewCertPool()
+	pool.AddCert(ca)
+
+	srvCert := tls.Certificate{Certificate: [][]byte{der}, PrivateKey: priv}
+	srvPC := check root.ListenUDP("127.0.0.1:0")
+	srvAddr := check srvPC.LocalAddr()
+	cliPC := check root.DialUDP(srvAddr)
+
+	srvCertCh := make(chan tls.Certificate, 1)
+	srvCertCh <- sgo.Copy(srvCert)
+
+	outLine := ""
+	nursery (n) {
+		n.Spawn(func(st *sgo.Context) error {
+			cert := <-srvCertCh
+			srvCfg := http3.ServerConfig{
+				QUIC: quic.ServerConfig{
+					TLS: tls.ServerConfig{
+						Certificates: []tls.Certificate{cert},
+						CipherSuites: []int{0x1301},
+					},
+				},
+				EnableConnectProtocol: true,
+				EnableDatagrams:       true,
+			}
+			_ = http3.Serve(st, srvPC, ent, clk, srvCfg, appHandler{})
+			return nil
+		})
+
+		cliCfg := http3.ClientConfig{
+			QUIC: quic.ClientConfig{
+				TLS: tls.Config{
+					ServerName:   "h3.lab",
+					RootCAs:      pool,
+					Time:         now,
+					CipherSuites: []int{0x1301},
+				},
+			},
+			EnableConnectProtocol: true,
+			EnableDatagrams:       true,
+		}
+		cc := check http3.Connect(n, root, cliPC, srvAddr, ent, clk, cliCfg)
+
+		getCh := make(chan string, 1)
+		postCh := make(chan string, 1)
+		wtCh := make(chan string, 1)
+
+		nursery (work) {
+			work.Spawn(func(t *sgo.Context) error {
+				resp := check cc.Do("GET", "h3.lab", "/hello", nil, "")
+				getCh <- fmt.Sprintf("%d:%s:%s", []any{resp.Status, resp.Header.Get("X-Engine"), resp.Body})
+				return nil
+			})
+			work.Spawn(func(t *sgo.Context) error {
+				rw := check cc.OpenRequest("POST", "https", "h3.lab", "/echo", "", nil)
+				check rw.Write("pay")
+				check rw.Write("load")
+				tr := http.Header{}
+				tr.Set("X-Req-Trailer", "ok")
+				check rw.WriteTrailers(tr)
+				check rw.CloseWrite()
+				sr := check rw.Response()
+				body := check sr.Body.ReadAll(4096)
+				respTr := ""
+				if sr.Body.Trailers() != nil {
+					respTr = sr.Body.Trailers().Get("X-Resp-Trailer")
+				}
+				postCh <- fmt.Sprintf("%d:%s:%s", []any{sr.Status, body, respTr})
+				return nil
+			})
+			work.Spawn(func(t *sgo.Context) error {
+				rw := check cc.OpenRequest("CONNECT", "https", "h3.lab", "/wt", "webtransport", nil)
+				sr := check rw.Response()
+				if sr.Status != 200 {
+					return errors.New("unexpected CONNECT status")
+				}
+				s := sr.Stream
+				check io.WriteString(s, "wt-hello")
+				check s.CloseWrite()
+				reply := check s.ReadAll(1024)
+				wtCh <- fmt.Sprintf("%d:%s", []any{sr.Status, reply})
+				return nil
+			})
+		}
+
+		g := <-getCh
+		p := <-postCh
+		wtr := <-wtCh
+		outLine = fmt.Sprintf("alpn=%s get=%s post=%s wt=%s\n", []any{
+			cc.Conn().NegotiatedProtocol(),
+			g,
+			p,
+			wtr,
+		})
+		_ = cc.Close()
+		n.Cancel()
+	}
+
+	check root.Stdout().WriteString(outLine)
+	return nil
+}

@@ -1,0 +1,516 @@
+// Copyright 2026 The S-Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+// Structured HTTP/3 server, streaming BodyReader, and ResponseWriter (RFC 9114, RFC 9220).
+
+package http3
+
+import (
+	"sgo"
+	"std/errors"
+	"std/io"
+	"std/net/http"
+	"std/net/quic"
+	"std/strconv"
+)
+
+// BodyReader streams HTTP/3 DATA frames from a QUIC stream and parses optional trailing HEADERS.
+// Implements std/io.Reader; returns io.EOF() at end of body.
+type BodyReader struct {
+	stream         quic.Stream
+	rem            int
+	done           bool
+	maxHeaderBytes int
+	trailers       http.Header
+	err            error
+}
+
+func newBodyReader(s quic.Stream, maxHeaderBytes int) *BodyReader {
+	if maxHeaderBytes <= 0 {
+		maxHeaderBytes = 65536
+	}
+	return &BodyReader{
+		stream:         s,
+		maxHeaderBytes: maxHeaderBytes,
+	}
+}
+
+// Read returns up to limit decoded HTTP/3 body bytes (limit >= 1), or io.EOF() at end of body.
+func (b *BodyReader) Read(limit int) (string, error) {
+	if limit < 1 {
+		return "", errors.New("http3: BodyReader.Read limit must be positive")
+	}
+	if b.err != nil {
+		return "", b.err
+	}
+	if b.done {
+		return "", io.EOF()
+	}
+	for b.rem == 0 {
+		ft, fl, err := readFrameHead(b.stream)
+		if err != nil {
+			if io.IsEOF(err) {
+				b.done = true
+				return "", io.EOF()
+			}
+			b.err = err
+			return "", err
+		}
+		if ft == FrameData {
+			b.rem = fl
+			continue
+		}
+		if ft == FrameHeaders {
+			if fl > b.maxHeaderBytes {
+				b.err = errors.New("http3: trailers exceed MaxHeaderBytes")
+				return "", b.err
+			}
+			raw, rerr := readExact(b.stream, fl)
+			if rerr != nil {
+				b.err = rerr
+				return "", rerr
+			}
+			fields, derr := DecodeHeaders(raw, b.maxHeaderBytes)
+			if derr != nil {
+				b.err = derr
+				return "", derr
+			}
+			tr, terr := decodeTrailers(fields)
+			if terr != nil {
+				b.err = terr
+				return "", terr
+			}
+			b.trailers = tr
+			b.done = true
+			return "", io.EOF()
+		}
+		if ft == FrameSettings || ft == FrameGoaway || ft == FrameCancelPush || ft == FrameMaxPushID || isReservedH2Frame(ft) {
+			b.err = errors.New("http3: unexpected frame on request/response stream")
+			return "", b.err
+		}
+		// RFC 9114 section 9: skip unknown/GREASE frames.
+		if derr := discardExact(b.stream, fl); derr != nil {
+			b.err = derr
+			return "", derr
+		}
+	}
+
+	want := limit
+	if want > b.rem {
+		want = b.rem
+	}
+	chunk, err := b.stream.Read(want)
+	b.rem -= len(chunk)
+	if err != nil {
+		if io.IsEOF(err) && b.rem == 0 {
+			return chunk, nil
+		}
+		b.err = err
+		return chunk, err
+	}
+	return chunk, nil
+}
+
+// ReadAll reads the remainder of the HTTP/3 body up to maxBytes (defaults to 16 MiB if <= 0).
+func (b *BodyReader) ReadAll(maxBytes int) (string, error) {
+	if maxBytes <= 0 {
+		maxBytes = 16 * 1024 * 1024
+	}
+	out := []byte{}
+	for {
+		chunk, err := b.Read(16384)
+		if len(chunk) > 0 {
+			if len(out)+len(chunk) > maxBytes {
+				return "", errors.New("http3: body exceeds limit")
+			}
+			out = append(out, []byte(chunk)...)
+		}
+		if err != nil {
+			if io.IsEOF(err) {
+				return string(out), nil
+			}
+			return "", err
+		}
+	}
+}
+
+// Trailers returns any trailing headers received after the body reached EOF.
+func (b *BodyReader) Trailers() http.Header {
+	return b.trailers
+}
+
+// Request represents an incoming HTTP/3 request.
+type Request struct {
+	Method    string
+	Scheme    string
+	Authority string
+	Path      string
+	Protocol  string // non-empty for RFC 9220 Extended CONNECT (e.g. "webtransport")
+	Header    http.Header
+	Body      *BodyReader
+	Stream    quic.Stream
+}
+
+// ResponseWriter writes an HTTP/3 response header, streaming DATA frames, and optional trailers.
+// Implements std/io.Writer.
+type ResponseWriter struct {
+	stream        quic.Stream
+	header        http.Header
+	wroteHeader   bool
+	wroteTrailers bool
+	status        int
+}
+
+func newResponseWriter(s quic.Stream) *ResponseWriter {
+	return &ResponseWriter{
+		stream: s,
+		header: http.Header{},
+	}
+}
+
+// Header returns the response header map modified before WriteHeader.
+func (w *ResponseWriter) Header() http.Header {
+	return w.header
+}
+
+// WriteHeader sends an HTTP/3 HEADERS frame with :status and any set response headers.
+// Interim 1xx statuses may be sent before the final >= 200 status.
+func (w *ResponseWriter) WriteHeader(status int) error {
+	if status < 100 || status > 999 {
+		return errors.New("http3: invalid response status")
+	}
+	if w.wroteHeader {
+		return errors.New("http3: response header already written")
+	}
+	pseudo := []HeaderField{{Name: ":status", Value: strconv.Itoa(status)}}
+	block := check encodeHeadersFromMap(pseudo, w.header)
+	check writeFrame(w.stream, FrameHeaders, block)
+	if status >= 200 {
+		w.wroteHeader = true
+		w.status = status
+	}
+	return nil
+}
+
+// Write streams data immediately as an HTTP/3 DATA frame, sending 200 OK first if needed.
+func (w *ResponseWriter) Write(data string) (int, error) {
+	if w.wroteTrailers {
+		return 0, errors.New("http3: write after trailers")
+	}
+	if !w.wroteHeader {
+		check w.WriteHeader(200)
+	}
+	if len(data) == 0 {
+		return 0, nil
+	}
+	check writeFrame(w.stream, FrameData, []byte(data))
+	return len(data), nil
+}
+
+// WriteTrailers emits a trailing HTTP/3 HEADERS frame after the response body.
+func (w *ResponseWriter) WriteTrailers(trailers http.Header) error {
+	if w.wroteTrailers {
+		return errors.New("http3: trailers already written")
+	}
+	if !w.wroteHeader {
+		check w.WriteHeader(200)
+	}
+	block := check encodeHeadersFromMap(nil, trailers)
+	check writeFrame(w.stream, FrameHeaders, block)
+	w.wroteTrailers = true
+	return nil
+}
+
+// Stream returns the underlying bidirectional QUIC stream (for Extended CONNECT / WebTransport).
+func (w *ResponseWriter) Stream() quic.Stream {
+	return w.stream
+}
+
+// Handler processes incoming HTTP/3 requests on a server. Each request task receives its own
+// deep copy via sgo.Copy.
+type Handler interface {
+	ServeHTTP3(t *sgo.Context, w *ResponseWriter, req *Request) error
+}
+
+// ServerConfig configures an HTTP/3 server.
+type ServerConfig struct {
+	QUIC                  quic.ServerConfig
+	MaxHeaderBytes        int
+	EnableConnectProtocol bool
+	EnableDatagrams       bool
+}
+
+func openControlStream(conn quic.Conn, settings Settings) (quic.Stream, error) {
+	s := check conn.OpenUniStream()
+	typeBytes := check quic.AppendVarint([]byte{}, StreamTypeControl)
+	payload := check marshalSettings(settings)
+	buf := make([]byte, 0, len(typeBytes)+16+len(payload))
+	buf = append(buf, typeBytes...)
+	buf = check quic.AppendVarint(buf, FrameSettings)
+	buf = check quic.AppendVarint(buf, len(payload))
+	buf = append(buf, payload...)
+	check writeAll(s, string(buf))
+	return s, nil
+}
+
+func runPeerUniStreams(t *sgo.Context, conn quic.Conn, settingsCh chan Settings) error {
+	sawControl := false
+	sawQEnc := false
+	sawQDec := false
+	nursery (un) {
+	uniLoop:
+		for {
+			s, err := conn.AcceptUniStream()
+			if err != nil {
+				un.Cancel()
+				break uniLoop
+			}
+			stType, terr := readVarintFrom(s)
+			if terr != nil {
+				continue
+			}
+			switch stType {
+			case StreamTypeControl:
+				if sawControl {
+					_ = conn.Close(ErrStreamCreationError, "duplicate control stream")
+					un.Cancel()
+					break uniLoop
+				}
+				sawControl = true
+				un.Spawn(func(ct *sgo.Context) error {
+					first := true
+					for {
+						ft, fl, ferr := readFrameHead(s)
+						if ferr != nil {
+							return nil
+						}
+						if first {
+							first = false
+							if ft != FrameSettings {
+								_ = conn.Close(ErrMissingSettings, "expected SETTINGS")
+								return nil
+							}
+							if fl > 65536 {
+								_ = conn.Close(ErrSettingsError, "SETTINGS too large")
+								return nil
+							}
+							raw, rerr := readExact(s, fl)
+							if rerr != nil {
+								return nil
+							}
+							peerSet, perr := parseSettings(raw)
+							if perr != nil {
+								_ = conn.Close(ErrSettingsError, perr.Error())
+								return nil
+							}
+							select {
+							case settingsCh <- peerSet:
+							default:
+							}
+							continue
+						}
+						if ft == FrameSettings || ft == FrameData || ft == FrameHeaders || ft == FramePushPromise || isReservedH2Frame(ft) {
+							_ = conn.Close(ErrFrameUnexpected, "unexpected frame on control stream")
+							return nil
+						}
+						if derr := discardExact(s, fl); derr != nil {
+							return nil
+						}
+					}
+				})
+			case StreamTypeQPACKEncoder:
+				if sawQEnc {
+					_ = conn.Close(ErrStreamCreationError, "duplicate QPACK encoder stream")
+					un.Cancel()
+					break uniLoop
+				}
+				sawQEnc = true
+				un.Spawn(func(ct *sgo.Context) error {
+					// With QPACK_MAX_TABLE_CAPACITY=0, peer must not send encoder instructions.
+					for {
+						chunk, rerr := s.Read(1024)
+						if rerr != nil {
+							return nil
+						}
+						if len(chunk) > 0 {
+							_ = conn.Close(ErrGeneralProtocolError, "unexpected QPACK encoder data")
+							return nil
+						}
+					}
+				})
+			case StreamTypeQPACKDecoder:
+				if sawQDec {
+					_ = conn.Close(ErrStreamCreationError, "duplicate QPACK decoder stream")
+					un.Cancel()
+					break uniLoop
+				}
+				sawQDec = true
+				un.Spawn(func(ct *sgo.Context) error {
+					for {
+						_, rerr := s.Read(1024)
+						if rerr != nil {
+							return nil
+						}
+					}
+				})
+			default:
+				// RFC 9114 section 6.2: ignore unknown/GREASE unidirectional streams.
+				_ = s.StopSending(ErrNoError)
+			}
+		}
+	}
+	return nil
+}
+
+// ServeConn serves HTTP/3 requests on an established QUIC connection inside a structured nursery.
+func ServeConn(c *sgo.Context, conn quic.Conn, cfg ServerConfig, h Handler) error {
+	check c.Checkpoint()
+	if h == nil {
+		return errors.New("http3: nil Handler")
+	}
+	hdrLimit := cfg.MaxHeaderBytes
+	if hdrLimit <= 0 {
+		hdrLimit = 65536
+	}
+	maxHdr := hdrLimit
+	enableConnect := cfg.EnableConnectProtocol
+	localSettings := Settings{
+		MaxFieldSectionSize:   maxHdr,
+		EnableConnectProtocol: enableConnect,
+		EnableDatagrams:       cfg.EnableDatagrams,
+	}
+	// Open and retain the server Control stream for the lifetime of the connection.
+	ctrlStream := check openControlStream(conn, localSettings)
+	_ = ctrlStream
+
+	nursery (n) {
+		peerSetCh := make(chan Settings, 1)
+		n.Spawn(func(ut *sgo.Context) error {
+			return runPeerUniStreams(ut, conn, peerSetCh)
+		})
+
+		for {
+			stream, err := conn.AcceptStream()
+			if err != nil {
+				n.Cancel()
+				break
+			}
+			hCh := make(chan Handler, 1)
+			hCh <- sgo.Copy(h)
+			n.Spawn(func(rt *sgo.Context) error {
+				myH := <-hCh
+				serveRequestStream(rt, stream, maxHdr, enableConnect, myH)
+				return nil
+			})
+		}
+	}
+	return nil
+}
+
+func serveRequestStream(t *sgo.Context, stream quic.Stream, maxHdr int, enableConnect bool, h Handler) {
+	// Read initial HEADERS frame (skipping unknown/GREASE frames).
+	hdrRaw := []byte{}
+	for {
+		ft, fl, err := readFrameHead(stream)
+		if err != nil {
+			_ = stream.Reset(ErrRequestIncomplete)
+			return
+		}
+		if ft == FrameHeaders {
+			if fl > maxHdr {
+				_ = stream.Reset(ErrExcessiveLoad)
+				return
+			}
+			raw, rerr := readExact(stream, fl)
+			if rerr != nil {
+				_ = stream.Reset(ErrRequestIncomplete)
+				return
+			}
+			hdrRaw = raw
+			break
+		}
+		if ft == FrameData || ft == FrameSettings || ft == FrameGoaway || ft == FramePushPromise || isReservedH2Frame(ft) {
+			_ = stream.Reset(ErrFrameUnexpected)
+			return
+		}
+		if derr := discardExact(stream, fl); derr != nil {
+			_ = stream.Reset(ErrRequestIncomplete)
+			return
+		}
+	}
+
+	fields, derr := DecodeHeaders(hdrRaw, maxHdr)
+	if derr != nil {
+		_ = stream.Reset(ErrMessageError)
+		return
+	}
+	method, scheme, authority, path, protocol, hdr, verr := decodeRequestHeaders(fields, enableConnect)
+	if verr != nil {
+		_ = stream.Reset(ErrMessageError)
+		return
+	}
+
+	req := &Request{
+		Method:    method,
+		Scheme:    scheme,
+		Authority: authority,
+		Path:      path,
+		Protocol:  protocol,
+		Header:    hdr,
+		Body:      newBodyReader(stream, maxHdr),
+		Stream:    stream,
+	}
+	w := newResponseWriter(stream)
+	herr := h.ServeHTTP3(t, w, req)
+	if herr != nil {
+		if !w.wroteHeader {
+			_ = stream.Reset(ErrInternalError)
+			return
+		}
+		_ = stream.CloseWrite()
+		return
+	}
+	if !w.wroteHeader {
+		_ = w.WriteHeader(200)
+	}
+	_ = stream.CloseWrite()
+}
+
+type h3QuicAdapter struct {
+	maxHeaderBytes  int
+	enableConnect   bool
+	enableDatagrams bool
+	h               Handler
+}
+
+func (a h3QuicAdapter) ServeQUIC(t *sgo.Context, conn quic.Conn) error {
+	cfg := ServerConfig{
+		MaxHeaderBytes:        a.maxHeaderBytes,
+		EnableConnectProtocol: a.enableConnect,
+		EnableDatagrams:       a.enableDatagrams,
+	}
+	return ServeConn(t, conn, cfg, a.h)
+}
+
+// Serve accepts incoming QUIC v1 connections on UDP socket pc and serves HTTP/3 requests via h.
+func Serve(c *sgo.Context, pc *sgo.PacketConn, ent *sgo.Entropy, clk *sgo.Clock, cfg ServerConfig, h Handler) error {
+	check c.Checkpoint()
+	if h == nil {
+		return errors.New("http3: nil Handler")
+	}
+	qcfg := cfg.QUIC
+	if len(qcfg.TLS.NextProtos) == 0 {
+		qcfg.TLS.NextProtos = []string{ALPN}
+	}
+	if cfg.EnableDatagrams && qcfg.MaxDatagramSize == 0 {
+		qcfg.MaxDatagramSize = 65535
+	}
+	adapter := h3QuicAdapter{
+		maxHeaderBytes:  cfg.MaxHeaderBytes,
+		enableConnect:   cfg.EnableConnectProtocol,
+		enableDatagrams: cfg.EnableDatagrams,
+		h:               h,
+	}
+	return quic.Serve(c, pc, ent, clk, qcfg, adapter)
+}

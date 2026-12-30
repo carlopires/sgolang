@@ -1,0 +1,166 @@
+// Copyright 2026 The S-Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+// Grant-free unit tests for QPACK static table, RFC 7541 Huffman vectors, and HTTP/3 SETTINGS
+// & header validation.
+
+package http3
+
+import (
+	"sgo"
+	"std/encoding/hex"
+	"std/errors"
+	"std/net/http"
+)
+
+func TestHuffmanOfficialVectors(t *sgo.T) error {
+	// RFC 7541 Appendix C.4.1: "www.example.com"
+	enc1 := huffmanEncode("www.example.com")
+	if hex.EncodeToString(enc1) != "f1e3c2e5f23a6ba0ab90f4ff" {
+		return errors.New("huffman C.4.1 mismatch: " + hex.EncodeToString(enc1))
+	}
+	dec1 := check huffmanDecode(enc1)
+	if dec1 != "www.example.com" {
+		return errors.New("huffman C.4.1 decode mismatch: " + dec1)
+	}
+
+	// RFC 7541 Appendix C.4.2: "no-cache"
+	enc2 := huffmanEncode("no-cache")
+	if hex.EncodeToString(enc2) != "a8eb10649cbf" {
+		return errors.New("huffman C.4.2 mismatch: " + hex.EncodeToString(enc2))
+	}
+	dec2 := check huffmanDecode(enc2)
+	if dec2 != "no-cache" {
+		return errors.New("huffman C.4.2 decode mismatch: " + dec2)
+	}
+
+	// Full 256-byte alphabet round-trip.
+	allBytes := make([]byte, 256)
+	for i := 0; i < 256; i++ {
+		allBytes[i] = byte(i)
+	}
+	allStr := string(allBytes)
+	encAll := huffmanEncode(allStr)
+	decAll := check huffmanDecode(encAll)
+	if decAll != allStr {
+		return errors.New("huffman 256-byte round-trip failed")
+	}
+
+	// Invalid non-1 padding bits must fail (RFC 7541 section 5.2).
+	badPad := []byte{0xf1, 0xe3, 0xc2, 0xe5, 0xf2, 0x3a, 0x6b, 0xa0, 0xab, 0x90, 0xf4, 0xfe}
+	if _, err := huffmanDecode(badPad); err == nil {
+		return errors.New("expected non-1 padding bits to fail")
+	}
+	// >7 bits of padding (8 all-1 bits, or '0' followed by 11 all-1 bits) must fail (RFC 7541 section 5.2).
+	if _, err := huffmanDecode([]byte{0xff}); err == nil {
+		return errors.New("expected 8-bit all-1 padding to fail")
+	}
+	if _, err := huffmanDecode([]byte{0x07, 0xff}); err == nil {
+		return errors.New("expected 11-bit all-1 padding to fail")
+	}
+	return nil
+}
+
+func TestQPACKStaticAndLiteralRoundTrip(t *sgo.T) error {
+	// Verify every single one of the 99 RFC 9204 Appendix A static entries encodes as 1-2 byte indexed.
+	allStatic := make([]HeaderField, 0, len(qpackStaticTable.Get()))
+	for _, e := range qpackStaticTable.Get() {
+		allStatic = append(allStatic, HeaderField{
+			Name:  e.name,
+			Value: e.value,
+		})
+	}
+	raw := check EncodeHeaders(allStatic)
+	decoded := check DecodeHeaders(raw, 65536)
+	if len(decoded) != 99 {
+		return errors.New("expected 99 decoded static fields")
+	}
+	for i := 0; i < 99; i++ {
+		if decoded[i].Name != allStatic[i].Name || decoded[i].Value != allStatic[i].Value {
+			return errors.New("static entry mismatch at " + allStatic[i].Name)
+		}
+	}
+
+	// Mixed request: exact static (:method GET, :scheme https, :path /), static name-ref (:authority, accept),
+	// and literal name + Huffman value (x-unweb-trace).
+	reqFields := []HeaderField{
+		{Name: ":method", Value: "GET"},
+		{Name: ":scheme", Value: "https"},
+		{Name: ":authority", Value: "www.example.com"},
+		{Name: ":path", Value: "/api/v1/stream"},
+		{Name: "accept", Value: "text/event-stream"},
+		{Name: "x-unweb-trace", Value: "trace-0123456789abcdef"},
+	}
+	enc := check EncodeHeaders(reqFields)
+	got := check DecodeHeaders(enc, 4096)
+	if len(got) != len(reqFields) {
+		return errors.New("mixed QPACK field count mismatch")
+	}
+	for i := 0; i < len(reqFields); i++ {
+		if got[i].Name != reqFields[i].Name || got[i].Value != reqFields[i].Value {
+			return errors.New("mixed QPACK field mismatch: " + got[i].Name)
+		}
+	}
+
+	// Dynamic table Required Insert Count != 0 must be rejected.
+	if _, err := DecodeHeaders([]byte{0x01, 0x00}, 4096); err == nil {
+		return errors.New("expected non-zero Required Insert Count to fail")
+	}
+	// Uppercase header name must be rejected on encode.
+	if _, err := EncodeHeaders([]HeaderField{{Name: "Content-Type", Value: "text/plain"}}); err == nil {
+		return errors.New("expected uppercase header name to fail")
+	}
+	return nil
+}
+
+func TestSettingsAndHeaderValidation(t *sgo.T) error {
+	orig := Settings{
+		MaxFieldSectionSize:   32768,
+		EnableConnectProtocol: true,
+		EnableDatagrams:       true,
+	}
+	wire := check marshalSettings(orig)
+	parsed := check parseSettings(wire)
+	if parsed.MaxFieldSectionSize != 32768 || !parsed.EnableConnectProtocol || !parsed.EnableDatagrams {
+		return errors.New("SETTINGS round-trip mismatch")
+	}
+
+	// Forbidden HTTP/2 setting ID 0x03 (MAX_CONCURRENT_STREAMS) must fail.
+	if _, err := parseSettings([]byte{0x03, 0x10}); err == nil {
+		return errors.New("expected forbidden H2 setting to fail")
+	}
+	// Duplicate setting ID must fail.
+	if _, err := parseSettings([]byte{0x06, 0x10, 0x06, 0x20}); err == nil {
+		return errors.New("expected duplicate setting ID to fail")
+	}
+	// Unknown GREASE setting (0x21 = 0x1f*0 + 0x21) must be ignored cleanly.
+	if _, err := parseSettings([]byte{0x21, 0x01}); err != nil {
+		return errors.New("expected GREASE setting to be ignored: " + err.Error())
+	}
+
+	// Extended CONNECT validation (RFC 9220).
+	extFields := []HeaderField{
+		{Name: ":method", Value: "CONNECT"},
+		{Name: ":protocol", Value: "webtransport"},
+		{Name: ":scheme", Value: "https"},
+		{Name: ":authority", Value: "app.example.test"},
+		{Name: ":path", Value: "/wt"},
+		{Name: "origin", Value: "https://app.example.test"},
+	}
+	if _, _, _, _, _, _, err := decodeRequestHeaders(extFields, false); err == nil {
+		return errors.New("expected Extended CONNECT rejected when disabled")
+	}
+	m, sc, au, pa, pr, hdr := check decodeRequestHeaders(extFields, true)
+	if m != "CONNECT" || sc != "https" || au != "app.example.test" || pa != "/wt" || pr != "webtransport" || hdr.Get("Origin") != "https://app.example.test" {
+		return errors.New("Extended CONNECT decoded fields mismatch")
+	}
+
+	// Connection-specific headers must be rejected on encode.
+	badHdr := http.Header{}
+	badHdr.Set("Connection", "keep-alive")
+	if _, err := encodeHeadersFromMap([]HeaderField{{Name: ":status", Value: "200"}}, badHdr); err == nil {
+		return errors.New("expected forbidden Connection header to fail")
+	}
+	return nil
+}

@@ -1663,3 +1663,28 @@ Context: `SGO-NET-001` / `SGO-NET-002` denied UDP sockets to user code (UDP exis
 - **Operations**: `ReadFrom(limit int) (string, string, error)` (cancellable on netpoll; returns `(payload, canonicalPeerIPPort, err)`, preserving 0-byte datagrams), `WriteTo(data, addr string) (int, error)` (cancellable; checks `grant connect udp:...` on every send for unconnected sockets, or exact peer match on connected sockets; checks family match and max payload 65507 bytes), `LocalAddr() (string, error)`, `PeerAddr() (string, error)` (connected peer or `Unsupported` on unconnected sockets), `Close() error`, `MoveTo(s sgo.Scope) error`.
 - **Lab configuration**: deterministic in-memory UDP fabric (`sgoFakePacketConn`) with deterministic ephemeral ports, channel-backed datagram queues (cancellable and deadlock-checked), wildcard bind (`0.0.0.0:PORT`, `[::]:PORT`) delivery, and exact trace replay.
 
+## D217 — `std/crypto/tls`: QUIC-TLS 1.3 handshake state machine (`QUICConn`) · APPROVED 2026-12-29 (user)
+
+Context: QUIC (RFC 9001) runs TLS 1.3 handshake messages directly inside QUIC `CRYPTO` frames across encryption levels (Initial, Handshake, Application) with extension `0x0039` (`quic_transport_parameters`) and no TLS record framing or ChangeCipherSpec.
+
+**Decision.** Amend `SGO-STD-031` (v4) to add a pure, zero-I/O QUIC-TLS 1.3 handshake state machine in `std/crypto/tls`: `QUICEncryptionLevelInitial` / `Handshake` / `Application`, `QUICNoEvent` / `QUICSetReadSecret` / `QUICSetWriteSecret` / `QUICWriteData` / `QUICHandshakeDone`, `QUICEvent`, `QUICConn`, `QUICClient(ent, cfg, transportParams)`, `QUICServer(ent, cfg, transportParams)`, `NextEvent`, `HandleData`, `PeerTransportParameters`, `NegotiatedProtocol`, `ServerName`, `CipherSuite`, and `PeerCertificates`. Reuses `std/crypto/tls`'s RFC 8446 message parsers/builders, key schedule, X.509 verification, SNI `CertSelector`, ALPN negotiation, and ECDSA/Ed25519/RSA-PSS signature code while enforcing RFC 9001 §4.1/§8.2 (empty `legacy_session_id` and mandatory `quic_transport_parameters`).
+
+## D218 — `std/net/quic`: pure S-Go QUIC v1 transport (RFC 9000, 9001, 9002, 9221) · APPROVED 2026-12-29 (user)
+
+Context: Real-world modern network servers such as `unweb` require QUIC v1 over `*sgo.PacketConn` for HTTP/3 and WebTransport. S-Go forbids hidden background goroutines and shared mutable state (`SGO-SPAWN-001`, `SGO-COMP-004`).
+
+**Decision.** Add `std/net/quic` (`SGO-STD-040`) as pure S-Go source built on `*sgo.PacketConn`, `std/crypto/tls.QUICConn`, `std/crypto/aes`, `std/crypto/cipher`, `std/crypto/chacha20poly1305`, `std/crypto/hkdf`, and caller-supplied `*sgo.Entropy` and `*sgo.Clock`:
+- Exact RFC 9000/9001 wire format: variable-length integers, Initial/Handshake/1-RTT packet encoding & coalescing, 1200-byte Client Initial padding, AES-128-GCM / AES-256-GCM / ChaCha20-Poly1305 AEAD packet protection, AES-ECB & ChaCha20 header protection, Retry integrity tag, packet-number reconstruction, transport parameters (including RFC 9221 `max_datagram_frame_size`), out-of-order stream reassembly, connection and per-stream flow control (`MAX_DATA`/`MAX_STREAM_DATA`/`MAX_STREAMS`), RFC 9002 RTT estimation & PTO loss retransmission, and RFC 9221 `DATAGRAM` frames.
+- Structured concurrency first: `Connect(n *sgo.Nursery, c *sgo.Context, pc *sgo.PacketConn, peer string, ent *sgo.Entropy, clk *sgo.Clock, cfg ClientConfig) (Conn, error)` owns its UDP reader and connection actor task strictly inside the caller's nursery `n` (with an inner nursery cancelled on `Conn.Close`); `Serve(c *sgo.Context, pc *sgo.PacketConn, ent *sgo.Entropy, clk *sgo.Clock, cfg ServerConfig, h Handler) error` runs one UDP reader and one actor task + handler task per connection inside its own nursery. `Conn` and `Stream` are shareable value handles holding only immutable metadata and channels (zero mutable fields, zero locks), so streams can be fanned out concurrently across tasks inside user nurseries without `sgo.Copy` and `Stream` directly implements `io.ReadWriter` (`Read`/`Write`) with automatic cancellation.
+- Verified against official RFC 9000 Appendix A and RFC 9001 Appendix A.1–A.5 wire vectors, live loopback IPv4/IPv6 UDP interop, simulated packet-loss recovery, and deterministic `sgo lab` multi-seed sweeps.
+
+## D219 — `std/net/http3`: pure S-Go HTTP/3 (RFC 9114, 9204, 9220) · APPROVED 2026-12-29 (user)
+
+Context: Building HTTP/3 and WebTransport servers/clients (such as `unweb`) in S-Go requires RFC 9114 framing and RFC 9204 QPACK header compression over `std/net/quic`.
+
+**Decision.** Add `std/net/http3` (`SGO-STD-041`) as pure S-Go source over `std/net/quic` and `std/net/http`:
+- QPACK (`RFC 9204`, zero dynamic table for zero head-of-line blocking): full frozen 99-entry RFC 9204 Appendix A static table, full frozen RFC 7541 Appendix B Huffman encoder/decoder, strict HTTP/3 pseudo-header (`:method`, `:scheme`, `:authority`, `:path`, `:status`, `:protocol`) and lowercase header validation.
+- HTTP/3 framing (`RFC 9114`): unidirectional Control and QPACK streams, `SETTINGS` (including RFC 9220 `SETTINGS_ENABLE_CONNECT_PROTOCOL` and RFC 9297 `SETTINGS_H3_DATAGRAM`), `HEADERS`, `DATA`, trailers, `GOAWAY`, `MAX_PUSH_ID`, and unknown/GREASE frame/stream skipping.
+- Structured client and server: `Serve` / `ServeConn` with `Handler.ServeHTTP3(t, w, req)` (one task per request stream inside a connection nursery, streaming `ResponseWriter` with `WriteHeader`/`Write`/`WriteTrailers`/`Stream()`), and `ClientConn` (`Connect` / `NewClientConn`, `Do` buffered and `OpenRequest` streaming, plus Extended CONNECT `:protocol` support). Verified in both live UDP and deterministic `sgo lab` sweeps.
+
+
