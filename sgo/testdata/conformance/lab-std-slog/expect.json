@@ -1,0 +1,14 @@
+{
+ "kind": "lab",
+ "clauses": [
+  "SGO-STD-042"
+ ],
+ "exit": 0,
+ "sweep": {
+  "seeds": "0..7",
+  "outcomes": [
+   "count=4 ts_ok=true drained=true\n"
+  ]
+ },
+ "note": "D222: deterministic 8-seed lab sweep verifying std/log/slog StartChan with virtual WallClock, concurrent With child loggers, Flush barrier, and drain-on-cancel."
+}

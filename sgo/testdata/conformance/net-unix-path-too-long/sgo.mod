@@ -1,4 +1,4 @@
 module example.com/net-unix-path-too-long
 
-sgo 0.32.0
+sgo 0.33.0
 grant listen unix:/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx

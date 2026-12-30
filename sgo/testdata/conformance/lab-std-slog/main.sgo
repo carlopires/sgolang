@@ -1,0 +1,79 @@
+// Deterministic lab conformance fixture for SGO-STD-042 (std/log/slog): verifies virtual
+// WallClock stamping, concurrent shareable With child loggers, Flush, and drain-on-cancel.
+package main
+
+import (
+	"sgo"
+	"std/encoding/json"
+	"std/errors"
+	"std/log/slog"
+	"std/strconv"
+	"std/strings"
+)
+
+func drain(ch chan string) []string {
+	out := []string{}
+	for {
+		done := false
+		select {
+		case s := <-ch:
+			out = append(out, s)
+		default:
+			done = true
+		}
+		if done {
+			break
+		}
+	}
+	return out
+}
+
+func main(root *sgo.Context) error {
+	wc := root.WallClock()
+	out := make(chan string, 32)
+
+	nursery (n) {
+		log := check slog.StartChan(n, out, wc, slog.Options{
+			Level:      slog.LevelInfo,
+			Format:     slog.FormatJSON,
+			TimeFormat: slog.TimeUnix,
+			TimeKey:    "ts_unix_seconds",
+			MessageKey: "event",
+		})
+		nursery (workers) {
+			a := log.With([]slog.Attr{slog.String("worker", "a")})
+			b := log.With([]slog.Attr{slog.String("worker", "b")})
+			workers.Spawn(func(t *sgo.Context) error {
+				a.Info("work", []slog.Attr{slog.Int("n", 1)})
+				return nil
+			})
+			workers.Spawn(func(t *sgo.Context) error {
+				b.Info("work", []slog.Attr{slog.Int("n", 2)})
+				return nil
+			})
+		}
+		log.Flush()
+		log.Warn("stopping", nil)
+		log.Info("stopped", nil)
+		n.Cancel()
+	}
+
+	lines := drain(out)
+	tsOK := len(lines) == 4
+	hasStopped := false
+	for i := 0; i < len(lines); i++ {
+		v := check json.ParseString(strings.TrimSpace(lines[i]))
+		tv, ok := v.Get("ts_unix_seconds")
+		if !ok || tv.Kind() != json.Number {
+			tsOK = false
+		}
+		ev, _ := v.Get("event")
+		if s, _ := ev.Str(); s == "stopped" {
+			hasStopped = true
+		}
+	}
+	if !tsOK || !hasStopped {
+		return errors.New("unexpected lab slog output")
+	}
+	return root.Stdout().WriteString("count=" + strconv.Itoa(len(lines)) + " ts_ok=true drained=true\n")
+}

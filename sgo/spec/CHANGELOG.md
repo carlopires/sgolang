@@ -2,6 +2,16 @@
 
 Amendments of frozen clauses and version changes of the specification (status rules in `README.md`). Each entry names the clauses whose version changed and why.
 
+## 0.33.0 — 2026-12-30
+
+Structured JSON and logfmt logging package `std/log/slog` built for S-Go's explicit capability model and structured concurrency (W39; D222). Every program valid under 0.32.0 keeps its meaning: the release adds one standard-library package with zero ambient globals.
+
+New clauses:
+
+- SGO-STD-042 (v1) — `std/log/slog`: structured logging with typed `Attr` constructors (`String`, `Int`, `Uint64`, `Float64`, `Bool`, `Strings`, `Err`), severity levels (`LevelDebug`, `LevelInfo`, `LevelWarn`, `LevelError`, `LevelString`, `ParseLevel`), single-pass RFC 8259 JSON (`FormatJSON`) and logfmt (`FormatText`) rendering (`FormatRecord`), configurable timestamp formats (`TimeRFC3339`, `TimeRFC3339Millis`, `TimeUnix`, `TimeUnixMs`, `TimeNone`) and key names (`TimeKey`, `LevelKey`, `MessageKey`), nursery-owned shareable actor `Logger` handles (`Start`, `StartNoClock`, `StartFile`, `StartChan`, `StartChanNoClock`, immutable pre-encoded `With`, `Flush`, drain-on-cancel), and task-local synchronous `SyncLogger` (`New`, `Log`, `LogAt`, `With`).
+
+Checked via `src/sgostd/log/slog` package tests (`TestLevelsAndParse`, `TestFormatJSONAndText`, `TestSyncLoggerAndWith`, `TestConcurrentActorLoggerAndDrain`) and 2 new conformance fixtures (`std-slog-basic` and 8-seed deterministic `lab-std-slog`).
+
 ## 0.32.0 — 2026-12-30
 
 Directory-confined Unix domain socket wildcard grants and WebTransport-over-HTTP/3 session multiplexing in `std/net/http3`, plus external QUIC/HTTP/3 interop hardening (W38; D220–D221). Every program valid under 0.31.0 keeps its meaning: the release extends Unix endpoint grant syntax, `Dialer` attenuation, and `std/net/http3`.

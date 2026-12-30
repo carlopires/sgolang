@@ -1,0 +1,208 @@
+// Copyright 2026 The S-Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+// Package slog provides structured, level-filtered JSON and logfmt logging designed for S-Go's
+// explicit capability model and structured concurrency (SGO-STD-042, D222).
+package slog
+
+import (
+	"std/errors"
+	"std/strconv"
+	"std/strings"
+)
+
+// Log severity levels. Higher numeric values indicate greater severity.
+const (
+	LevelDebug = -4
+	LevelInfo  = 0
+	LevelWarn  = 4
+	LevelError = 8
+)
+
+// Output wire formats.
+const (
+	FormatJSON = 0
+	FormatText = 1
+)
+
+// Timestamp rendering modes when a wall clock or explicit timestamp is provided.
+const (
+	TimeRFC3339       = 0
+	TimeRFC3339Millis = 1
+	TimeUnix          = 2
+	TimeUnixMs        = 3
+	TimeNone          = 4
+)
+
+// Attribute value kinds.
+const (
+	KindString  = 0
+	KindInt     = 1
+	KindUint64  = 2
+	KindFloat64 = 3
+	KindBool    = 4
+	KindStrings = 5
+)
+
+// Options configures a Logger or SyncLogger. The zero value logs INFO and above as RFC 8259 JSON
+// lines with RFC 3339 UTC timestamps, standard keys ("time", "level", "msg"), and a 256-entry
+// actor buffer.
+type Options struct {
+	Level      int
+	Format     int
+	TimeFormat int
+	TimeKey    string
+	LevelKey   string
+	MessageKey string
+	BufferSize int
+}
+
+// Attr is a single typed structured-logging key-value attribute. An Attr with an empty Key is
+// ignored when formatting a record.
+type Attr struct {
+	Key     string
+	Kind    int
+	Str     string
+	Int     int
+	Uint64  uint64
+	Float64 float64
+	Bool    bool
+	Strings []string
+}
+
+// String constructs a string attribute.
+func String(key, value string) Attr {
+	return Attr{Key: key, Kind: KindString, Str: value}
+}
+
+// Int constructs a signed integer attribute.
+func Int(key string, value int) Attr {
+	return Attr{Key: key, Kind: KindInt, Int: value}
+}
+
+// Uint64 constructs an unsigned 64-bit integer attribute.
+func Uint64(key string, value uint64) Attr {
+	return Attr{Key: key, Kind: KindUint64, Uint64: value}
+}
+
+// Float64 constructs a floating-point attribute.
+func Float64(key string, value float64) Attr {
+	return Attr{Key: key, Kind: KindFloat64, Float64: value}
+}
+
+// Bool constructs a boolean attribute.
+func Bool(key string, value bool) Attr {
+	return Attr{Key: key, Kind: KindBool, Bool: value}
+}
+
+// Strings constructs a string-slice attribute.
+func Strings(key string, values []string) Attr {
+	cp := make([]string, len(values))
+	for i := 0; i < len(values); i++ {
+		cp[i] = values[i]
+	}
+	return Attr{Key: key, Kind: KindStrings, Strings: cp}
+}
+
+// Err constructs an "error" string attribute from err, or an empty ignored Attr when err is nil.
+func Err(err error) Attr {
+	if err == nil {
+		return Attr{}
+	}
+	return Attr{Key: "error", Kind: KindString, Str: err.Error()}
+}
+
+// LevelString returns the canonical text representation of level (e.g. "INFO", "WARN+2").
+func LevelString(level int) string {
+	base := LevelInfo
+	name := "INFO"
+	if level < LevelInfo {
+		base = LevelDebug
+		name = "DEBUG"
+	} else if level < LevelWarn {
+		base = LevelInfo
+		name = "INFO"
+	} else if level < LevelError {
+		base = LevelWarn
+		name = "WARN"
+	} else {
+		base = LevelError
+		name = "ERROR"
+	}
+	diff := level - base
+	if diff == 0 {
+		return name
+	}
+	if diff > 0 {
+		return name + "+" + strconv.Itoa(diff)
+	}
+	return name + strconv.Itoa(diff)
+}
+
+// ParseLevel parses a case-insensitive level name ("DEBUG", "INFO", "WARN", "WARNING", "ERROR")
+// with an optional signed integer offset (e.g. "DEBUG+1", "INFO-2").
+func ParseLevel(s string) (int, error) {
+	trimmed := strings.TrimSpace(s)
+	if trimmed == "" {
+		return 0, errors.New("slog: empty log level")
+	}
+	upper := strings.ToUpperASCII(trimmed)
+	name := upper
+	offset := 0
+	idx := strings.IndexByte(upper, '+')
+	if mIdx := strings.IndexByte(upper, '-'); mIdx >= 0 && (idx < 0 || mIdx < idx) {
+		idx = mIdx
+	}
+	if idx >= 0 {
+		name = upper[:idx]
+		off, err := strconv.Atoi(upper[idx:])
+		if err != nil {
+			return 0, errors.New("slog: invalid log level offset: " + trimmed)
+		}
+		offset = off
+	}
+	base := 0
+	switch name {
+	case "DEBUG":
+		base = LevelDebug
+	case "INFO":
+		base = LevelInfo
+	case "WARN", "WARNING":
+		base = LevelWarn
+	case "ERROR":
+		base = LevelError
+	default:
+		return 0, errors.New("slog: unknown log level: " + trimmed)
+	}
+	return base + offset, nil
+}
+
+func normalizeOptions(opts Options) Options {
+	out := opts
+	if out.Format != FormatText {
+		out.Format = FormatJSON
+	}
+	if out.TimeFormat < TimeRFC3339 || out.TimeFormat > TimeNone {
+		out.TimeFormat = TimeRFC3339
+	}
+	if out.TimeKey == "" {
+		out.TimeKey = "time"
+	}
+	if out.LevelKey == "" {
+		out.LevelKey = "level"
+	}
+	if out.MessageKey == "" {
+		out.MessageKey = "msg"
+	}
+	if out.BufferSize <= 0 {
+		out.BufferSize = 256
+	}
+	return out
+}
+
+func normalizeOptionsNoClock(opts Options) Options {
+	out := normalizeOptions(opts)
+	out.TimeFormat = TimeNone
+	return out
+}

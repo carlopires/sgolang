@@ -1,7 +1,7 @@
 {
  "schema_version": 1,
  "clause": "SGO-TCB-002",
- "spec_version": "0.32.0",
+ "spec_version": "0.33.0",
  "allowlist_digest": "c102a01eef5bee6bfcc621eb1a04cee99d6c75343e0a2db9f2dd1b2c66cd9988",
  "approval": {
   "decision": "Runtime admitted as trusted target code by exact source identity",

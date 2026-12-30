@@ -1706,3 +1706,12 @@ Context: Real-world HTTP/3 servers (such as `unweb`'s realtime admin/WebTranspor
 - **External QUIC/TLS interop fixes:** Allow cookie-less TLS 1.3 `HelloRetryRequest` with `selected_group` in `std/crypto/tls` `QUICConn`, and adopt 0-byte server SCIDs on the first decrypted Initial packet in `std/net/quic`.
 
 
+## D222 — `std/log/slog`: structured JSON and logfmt logging · APPROVED 2026-12-30 (user)
+
+Context: Real S-Go services (such as `unweb-sgo`) need structured logging across concurrent tasks and structs without ambient globals (`SGO-PROC-003`) and without duplicating custom actor boilerplate around `*sgo.Writer` and `*sgo.WallClock` (`SGO-COMP-002`).
+
+**Decision.** Add `SGO-STD-042` (`std/log/slog`) in pure S-Go:
+- **Typed attributes & levels:** `Attr` with constructors `String`, `Int`, `Uint64`, `Float64`, `Bool`, `Strings`, `Err` (skipping `Err(nil)` and empty keys), passed as explicit `[]Attr` slices (matching `std/fmt`, no reflection or variadics); severity levels `LevelDebug` (`-4`), `LevelInfo` (`0`), `LevelWarn` (`4`), `LevelError` (`8`), `LevelString`, and `ParseLevel`.
+- **Single-pass formatting:** RFC 8259 JSON (`FormatJSON`, UTF-8-safe with `NaN`/`±Inf` rendered as strings) and logfmt (`FormatText`), with configurable `TimeFormat` (`TimeRFC3339`, `TimeRFC3339Millis`, `TimeUnix`, `TimeUnixMs`, `TimeNone`) and keys (`TimeKey`, `LevelKey`, `MessageKey`), exposed via pure `FormatRecord`.
+- **Shareable nursery-owned `Logger`:** `Start`, `StartNoClock`, `StartFile`, `StartChan`, and `StartChanNoClock` launch a single-task actor via `n.Start`/`*sgo.Ready` and return a shareable `Logger` handle (`SGO-COMP-004`, zero-value safe no-op) that may be stored in structs and shared across tasks without `sgo.Copy`. `With(attrs)` pre-encodes bound attributes once into an immutable `string` fragment. `Flush()` synchronizes with the actor, and deferred cleanup drains buffered records on nursery cancellation so final shutdown logs are preserved.
+- **Task-local `SyncLogger`:** `New(w io.Writer, opts Options)` writes synchronously without a nursery (`Log`, `LogAt`, `Debug`, `Info`, `Warn`, `Error`, `With`), supporting single-task CLIs and in-memory unit tests.

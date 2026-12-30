@@ -1,0 +1,308 @@
+// Copyright 2026 The S-Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package slog
+
+import (
+	"std/math"
+	"std/strconv"
+	"std/strings"
+	"std/time"
+	"std/utf8"
+)
+
+// FormatRecord renders a single complete log line (terminated with '\n') in JSON or logfmt text
+// format without requiring a nursery or capabilities.
+func FormatRecord(opts Options, tsMs int, hasTime bool, level int, msg string, attrs []Attr) string {
+	norm := normalizeOptions(opts)
+	part := formatAttrsPart(norm.Format, attrs)
+	return assembleRecord(norm, tsMs, hasTime, level, msg, part)
+}
+
+func formatAttrsPart(format int, attrs []Attr) string {
+	if len(attrs) == 0 {
+		return ""
+	}
+	var sb strings.Builder = strings.Builder{}
+	if format == FormatText {
+		for i := 0; i < len(attrs); i++ {
+			a := attrs[i]
+			if a.Key == "" {
+				continue
+			}
+			_ = sb.WriteByte(' ')
+			appendTextKey(&sb, a.Key)
+			_ = sb.WriteByte('=')
+			appendTextAttrVal(&sb, a)
+		}
+		return sb.String()
+	}
+	for i := 0; i < len(attrs); i++ {
+		a := attrs[i]
+		if a.Key == "" {
+			continue
+		}
+		_ = sb.WriteByte(',')
+		appendJSONString(&sb, a.Key)
+		_ = sb.WriteByte(':')
+		appendJSONAttrVal(&sb, a)
+	}
+	return sb.String()
+}
+
+func assembleRecord(opts Options, tsMs int, hasTime bool, level int, msg, attrsPart string) string {
+	var sb strings.Builder = strings.Builder{}
+	if opts.Format == FormatText {
+		first := true
+		if hasTime && opts.TimeFormat != TimeNone {
+			appendTextKey(&sb, opts.TimeKey)
+			_ = sb.WriteByte('=')
+			appendTextTime(&sb, opts.TimeFormat, tsMs)
+			first = false
+		}
+		if !first {
+			_ = sb.WriteByte(' ')
+		}
+		appendTextKey(&sb, opts.LevelKey)
+		_ = sb.WriteByte('=')
+		_, _ = sb.WriteString(LevelString(level))
+		_ = sb.WriteByte(' ')
+		appendTextKey(&sb, opts.MessageKey)
+		_ = sb.WriteByte('=')
+		appendTextString(&sb, msg)
+		if attrsPart != "" {
+			_, _ = sb.WriteString(attrsPart)
+		}
+		_ = sb.WriteByte('\n')
+		return sb.String()
+	}
+
+	_ = sb.WriteByte('{')
+	first := true
+	if hasTime && opts.TimeFormat != TimeNone {
+		appendJSONString(&sb, opts.TimeKey)
+		_ = sb.WriteByte(':')
+		appendJSONTime(&sb, opts.TimeFormat, tsMs)
+		first = false
+	}
+	if !first {
+		_ = sb.WriteByte(',')
+	}
+	appendJSONString(&sb, opts.LevelKey)
+	_ = sb.WriteByte(':')
+	appendJSONString(&sb, LevelString(level))
+	_ = sb.WriteByte(',')
+	appendJSONString(&sb, opts.MessageKey)
+	_ = sb.WriteByte(':')
+	appendJSONString(&sb, msg)
+	if attrsPart != "" {
+		_, _ = sb.WriteString(attrsPart)
+	}
+	_, _ = sb.WriteString("}\n")
+	return sb.String()
+}
+
+func unixSecondsFromMs(tsMs int) int {
+	sec := tsMs / 1000
+	if tsMs < 0 && tsMs%1000 != 0 {
+		sec--
+	}
+	return sec
+}
+
+func appendJSONTime(sb *strings.Builder, mode, tsMs int) {
+	switch mode {
+	case TimeRFC3339:
+		appendJSONString(sb, time.FormatRFC3339(unixSecondsFromMs(tsMs)))
+	case TimeRFC3339Millis:
+		appendJSONString(sb, time.FormatRFC3339Millis(tsMs))
+	case TimeUnix:
+		_, _ = sb.WriteString(strconv.Itoa(unixSecondsFromMs(tsMs)))
+	case TimeUnixMs:
+		_, _ = sb.WriteString(strconv.Itoa(tsMs))
+	}
+}
+
+func appendTextTime(sb *strings.Builder, mode, tsMs int) {
+	switch mode {
+	case TimeRFC3339:
+		_, _ = sb.WriteString(time.FormatRFC3339(unixSecondsFromMs(tsMs)))
+	case TimeRFC3339Millis:
+		_, _ = sb.WriteString(time.FormatRFC3339Millis(tsMs))
+	case TimeUnix:
+		_, _ = sb.WriteString(strconv.Itoa(unixSecondsFromMs(tsMs)))
+	case TimeUnixMs:
+		_, _ = sb.WriteString(strconv.Itoa(tsMs))
+	}
+}
+
+func appendJSONAttrVal(sb *strings.Builder, a Attr) {
+	switch a.Kind {
+	case KindString:
+		appendJSONString(sb, a.Str)
+	case KindInt:
+		_, _ = sb.WriteString(strconv.Itoa(a.Int))
+	case KindUint64:
+		appendUint64(sb, a.Uint64)
+	case KindFloat64:
+		if math.IsNaN(a.Float64) {
+			appendJSONString(sb, "NaN")
+		} else if math.IsInf(a.Float64, 1) {
+			appendJSONString(sb, "+Inf")
+		} else if math.IsInf(a.Float64, -1) {
+			appendJSONString(sb, "-Inf")
+		} else {
+			_, _ = sb.WriteString(strconv.FormatFloat(a.Float64, 'g', -1))
+		}
+	case KindBool:
+		if a.Bool {
+			_, _ = sb.WriteString("true")
+		} else {
+			_, _ = sb.WriteString("false")
+		}
+	case KindStrings:
+		_ = sb.WriteByte('[')
+		for i := 0; i < len(a.Strings); i++ {
+			if i > 0 {
+				_ = sb.WriteByte(',')
+			}
+			appendJSONString(sb, a.Strings[i])
+		}
+		_ = sb.WriteByte(']')
+	default:
+		_, _ = sb.WriteString("null")
+	}
+}
+
+func appendTextAttrVal(sb *strings.Builder, a Attr) {
+	switch a.Kind {
+	case KindString:
+		appendTextString(sb, a.Str)
+	case KindInt:
+		_, _ = sb.WriteString(strconv.Itoa(a.Int))
+	case KindUint64:
+		appendUint64(sb, a.Uint64)
+	case KindFloat64:
+		if math.IsNaN(a.Float64) {
+			_, _ = sb.WriteString("NaN")
+		} else if math.IsInf(a.Float64, 1) {
+			_, _ = sb.WriteString("+Inf")
+		} else if math.IsInf(a.Float64, -1) {
+			_, _ = sb.WriteString("-Inf")
+		} else {
+			_, _ = sb.WriteString(strconv.FormatFloat(a.Float64, 'g', -1))
+		}
+	case KindBool:
+		if a.Bool {
+			_, _ = sb.WriteString("true")
+		} else {
+			_, _ = sb.WriteString("false")
+		}
+	case KindStrings:
+		var inner strings.Builder = strings.Builder{}
+		_ = inner.WriteByte('[')
+		for i := 0; i < len(a.Strings); i++ {
+			if i > 0 {
+				_ = inner.WriteByte(',')
+			}
+			_, _ = inner.WriteString(a.Strings[i])
+		}
+		_ = inner.WriteByte(']')
+		appendTextString(sb, inner.String())
+	default:
+		_, _ = sb.WriteString("null")
+	}
+}
+
+func appendUint64(sb *strings.Builder, v uint64) {
+	const digits = "0123456789"
+	if v == 0 {
+		_ = sb.WriteByte('0')
+		return
+	}
+	var buf [20]byte = [20]byte{}
+	i := len(buf)
+	for v > 0 {
+		i--
+		buf[i] = digits[int(v%10)]
+		v /= 10
+	}
+	_, _ = sb.WriteString(string(buf[i:]))
+}
+
+func needsTextQuoting(s string) bool {
+	if s == "" {
+		return true
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c <= ' ' || c == '"' || c == '=' || c == '\\' || c == 0x7f {
+			return true
+		}
+	}
+	return false
+}
+
+func appendTextKey(sb *strings.Builder, key string) {
+	if needsTextQuoting(key) {
+		appendJSONString(sb, key)
+		return
+	}
+	_, _ = sb.WriteString(key)
+}
+
+func appendTextString(sb *strings.Builder, s string) {
+	if needsTextQuoting(s) {
+		appendJSONString(sb, s)
+		return
+	}
+	_, _ = sb.WriteString(s)
+}
+
+// appendJSONString writes an RFC 8259 JSON-quoted string, replacing invalid UTF-8 with U+FFFD.
+func appendJSONString(sb *strings.Builder, s string) {
+	const hexDigits = "0123456789abcdef"
+	_ = sb.WriteByte('"')
+	i := 0
+	for i < len(s) {
+		b := s[i]
+		if b < 0x80 {
+			switch b {
+			case '"':
+				_, _ = sb.WriteString(`\"`)
+			case '\\':
+				_, _ = sb.WriteString(`\\`)
+			case 0x08:
+				_, _ = sb.WriteString(`\b`)
+			case 0x0c:
+				_, _ = sb.WriteString(`\f`)
+			case '\n':
+				_, _ = sb.WriteString(`\n`)
+			case '\r':
+				_, _ = sb.WriteString(`\r`)
+			case '\t':
+				_, _ = sb.WriteString(`\t`)
+			default:
+				if b < 0x20 {
+					_, _ = sb.WriteString(`\u00`)
+					_ = sb.WriteByte(hexDigits[b>>4])
+					_ = sb.WriteByte(hexDigits[b&0x0f])
+				} else {
+					_ = sb.WriteByte(b)
+				}
+			}
+			i++
+			continue
+		}
+		r, size := utf8.DecodeRuneInString(s[i:])
+		if r == utf8.RuneError && size == 1 {
+			_, _ = sb.WriteString(`\ufffd`)
+			i++
+			continue
+		}
+		_, _ = sb.WriteString(s[i : i+size])
+		i += size
+	}
+	_ = sb.WriteByte('"')
+}

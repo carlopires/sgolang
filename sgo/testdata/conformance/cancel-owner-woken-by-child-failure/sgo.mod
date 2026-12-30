@@ -1,3 +1,3 @@
 module example.com/cancel-owner-woken-by-child-failure
 
-sgo 0.32.0
+sgo 0.33.0

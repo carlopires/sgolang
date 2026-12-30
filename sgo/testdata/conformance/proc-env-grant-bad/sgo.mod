@@ -1,5 +1,5 @@
 module example.com/proc-env-grant-bad
 
-sgo 0.32.0
+sgo 0.33.0
 
 grant env lower

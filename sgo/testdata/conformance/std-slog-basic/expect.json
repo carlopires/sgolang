@@ -1,0 +1,8 @@
+{
+ "kind": "run",
+ "clauses": [
+  "SGO-STD-042"
+ ],
+ "exit": 0,
+ "stdout": "{\"level\":\"INFO\",\"msg\":\"boot\",\"service\":\"demo\",\"port\":8080}\n{\"level\":\"WARN\",\"msg\":\"retry\",\"service\":\"demo\",\"attempt\":2,\"error\":\"timeout\"}\nlevel=INFO msg=sync_ok host=local\nfile_ok=true\n"
+}

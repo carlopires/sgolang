@@ -1,6 +1,6 @@
 module example.com/lab-net-unix-wildcard
 
-sgo 0.32.0
+sgo 0.33.0
 app unwebtest
 grant listen unix:handlers/*
 grant connect unix:handlers/*

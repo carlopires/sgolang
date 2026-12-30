@@ -1,0 +1,59 @@
+// Conformance fixture for SGO-STD-042 (std/log/slog): actor Logger (StartNoClock, StartFile with
+// WallClock), SyncLogger, With scoped attrs, level filtering, Flush, and drain-on-cancel.
+package main
+
+import (
+	"sgo"
+	"std/encoding/json"
+	"std/errors"
+	"std/log/slog"
+	"std/strings"
+)
+
+func main(root *sgo.Context) error {
+	wc := root.WallClock()
+	state := root.Dir("state")
+
+	// 1. StartNoClock writing JSON lines to stdout + With + level filtering + drain-on-cancel.
+	nursery (n) {
+		base := check slog.StartNoClock(n, root.Stdout(), slog.Options{
+			Level:  slog.LevelInfo,
+			Format: slog.FormatJSON,
+		})
+		svc := base.With([]slog.Attr{slog.String("service", "demo")})
+		svc.Debug("ignored", nil)
+		svc.Info("boot", []slog.Attr{slog.Int("port", 8080)})
+		svc.Flush()
+		svc.Warn("retry", []slog.Attr{slog.Int("attempt", 2), slog.Err(errors.New("timeout"))})
+		n.Cancel()
+	}
+
+	// 2. SyncLogger writing logfmt text directly to stdout without a nursery.
+	sl := slog.New(root.Stdout(), slog.Options{Level: slog.LevelInfo, Format: slog.FormatText})
+	check sl.Info("sync_ok", []slog.Attr{slog.String("host", "local")})
+
+	// 3. StartFile writing timestamped JSON to a granted state file.
+	nursery (fn) {
+		f := check state.Create(fn, "app.log")
+		flog := check slog.StartFile(fn, f, wc, slog.Options{
+			Format:     slog.FormatJSON,
+			TimeFormat: slog.TimeRFC3339,
+		})
+		flog.Info("file_event", []slog.Attr{slog.Bool("ok", true)})
+		flog.Flush()
+		fn.Cancel()
+	}
+	raw := check state.ReadFile("app.log")
+	v := check json.ParseString(strings.TrimSpace(raw))
+	tv, hasT := v.Get("time")
+	mv, hasM := v.Get("msg")
+	tStr, _ := tv.Str()
+	mStr, _ := mv.Str()
+	if !hasT || !strings.HasSuffix(tStr, "Z") || !hasM || mStr != "file_event" {
+		return errors.New("unexpected file log record: " + raw)
+	}
+	if _, err := slog.ParseLevel("bogus"); err == nil {
+		return errors.New("expected ParseLevel error for bogus level")
+	}
+	return root.Stdout().WriteString("file_ok=true\n")
+}

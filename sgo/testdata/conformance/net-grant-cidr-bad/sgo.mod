@@ -1,4 +1,4 @@
 module example.com/net-grant-cidr-bad
 
-sgo 0.32.0
+sgo 0.33.0
 grant connect 10.1.2.3/8:80

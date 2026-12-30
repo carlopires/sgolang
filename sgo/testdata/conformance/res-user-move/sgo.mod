@@ -1,5 +1,5 @@
 module example.com/res-user-move
 
-sgo 0.32.0
+sgo 0.33.0
 grant listen 127.0.0.1:47932
 grant connect 127.0.0.1:47932

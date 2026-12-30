@@ -1,0 +1,231 @@
+// Copyright 2026 The S-Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package slog
+
+import (
+	"sgo"
+	"std/encoding/json"
+	"std/errors"
+	"std/math"
+	"std/strings"
+)
+
+type memWriter struct {
+	b strings.Builder
+}
+
+func (m *memWriter) Write(s string) (int, error) {
+	return m.b.WriteString(s)
+}
+
+func TestLevelsAndParse(t *sgo.T) error {
+	if LevelString(LevelDebug) != "DEBUG" || LevelString(LevelInfo) != "INFO" ||
+		LevelString(LevelWarn) != "WARN" || LevelString(LevelError) != "ERROR" {
+		return errors.New("standard level names mismatch")
+	}
+	if LevelString(LevelInfo+2) != "INFO+2" || LevelString(LevelDebug-1) != "DEBUG-1" {
+		return errors.New("offset level names mismatch")
+	}
+
+	lv1 := check ParseLevel("debug")
+	lv2 := check ParseLevel("WARNING")
+	lv3 := check ParseLevel("info+3")
+	lv4 := check ParseLevel("error-2")
+	if lv1 != LevelDebug || lv2 != LevelWarn || lv3 != LevelInfo+3 || lv4 != LevelError-2 {
+		return errors.New("ParseLevel values mismatch")
+	}
+	if _, err := ParseLevel(""); err == nil {
+		return errors.New("expected error for empty level")
+	}
+	if _, err := ParseLevel("verbose"); err == nil {
+		return errors.New("expected error for unknown level")
+	}
+	if _, err := ParseLevel("info+bad"); err == nil {
+		return errors.New("expected error for bad level offset")
+	}
+	return nil
+}
+
+func TestFormatJSONAndText(t *sgo.T) error {
+	// 2026-12-30T15:00:00.125Z -> unix sec 1798642800
+	tsMs := 1798642800125
+	attrs := []Attr{
+		String("host", "git.local.test"),
+		Int("port", 443),
+		Uint64("bytes", 18446744073709551615),
+		Float64("ratio", 1.5),
+		Float64("nan_val", math.NaN()),
+		Float64("inf_val", math.Inf(1)),
+		Bool("tls", true),
+		Strings("channels", []string{"realtime", "access_log"}),
+		Err(errors.New("boom\n\"quoted\"")),
+		Err(nil),
+		String("", "ignored-empty-key"),
+	}
+
+	jsLine := FormatRecord(Options{Format: FormatJSON, TimeFormat: TimeRFC3339Millis}, tsMs, true, LevelWarn, "listener_event", attrs)
+	if !strings.HasSuffix(jsLine, "\n") {
+		return errors.New("JSON record missing trailing newline")
+	}
+	parsed := check json.ParseString(strings.TrimSpace(jsLine))
+	if tv, _ := parsed.Get("time"); tv.Kind() != json.String {
+		return errors.New("missing JSON time string")
+	} else if s, _ := tv.Str(); s != "2026-12-30T15:00:00.125Z" {
+		return errors.New("unexpected RFC3339Millis: " + s)
+	}
+	if lv, _ := parsed.Get("level"); lv.Kind() != json.String {
+		return errors.New("missing JSON level")
+	} else if s, _ := lv.Str(); s != "WARN" {
+		return errors.New("unexpected level: " + s)
+	}
+	if mv, _ := parsed.Get("msg"); mv.Kind() != json.String {
+		return errors.New("missing JSON msg")
+	} else if s, _ := mv.Str(); s != "listener_event" {
+		return errors.New("unexpected msg: " + s)
+	}
+	if ev, _ := parsed.Get("error"); ev.Kind() != json.String {
+		return errors.New("missing JSON error attr")
+	} else if s, _ := ev.Str(); s != "boom\n\"quoted\"" {
+		return errors.New("unexpected escaped error: " + s)
+	}
+	if nv, _ := parsed.Get("nan_val"); nv.Kind() != json.String {
+		return errors.New("expected NaN formatted as JSON string")
+	}
+	if _, hasEmpty := parsed.Get(""); hasEmpty {
+		return errors.New("empty-key Attr should have been skipped")
+	}
+
+	// Custom keys + Unix seconds (e.g. unweb-server schema).
+	customLine := FormatRecord(Options{
+		Format:     FormatJSON,
+		TimeFormat: TimeUnix,
+		TimeKey:    "ts_unix_seconds",
+		MessageKey: "event",
+	}, tsMs, true, LevelInfo, "server_starting", []Attr{Int("hosts", 2)})
+	cp := check json.ParseString(strings.TrimSpace(customLine))
+	tsVal, _ := cp.Get("ts_unix_seconds")
+	if n, ok := tsVal.Int(); !ok || n != 1798642800 {
+		return errors.New("custom ts_unix_seconds mismatch")
+	}
+	evVal, _ := cp.Get("event")
+	if s, ok := evVal.Str(); !ok || s != "server_starting" {
+		return errors.New("custom event key mismatch")
+	}
+
+	// Logfmt text format.
+	txt := FormatRecord(Options{Format: FormatText, TimeFormat: TimeRFC3339}, tsMs, true, LevelInfo, "hello world", []Attr{
+		String("host", "example.com"),
+		String("empty", ""),
+		Int("n", 7),
+		Bool("ok", false),
+	})
+	want := "time=2026-12-30T15:00:00Z level=INFO msg=\"hello world\" host=example.com empty=\"\" n=7 ok=false\n"
+	if txt != want {
+		return errors.New("text format mismatch:\ngot:  " + txt + "want: " + want)
+	}
+	return nil
+}
+
+func TestSyncLoggerAndWith(t *sgo.T) error {
+	mw := &memWriter{}
+	base := New(mw, Options{Level: LevelInfo, Format: FormatText, TimeFormat: TimeUnix})
+	if base.Enabled(LevelDebug) || !base.Enabled(LevelInfo) {
+		return errors.New("Enabled mismatch")
+	}
+	check base.Debug("filtered-out", nil)
+	child := base.With([]Attr{String("host", "git.test"), Int("binding_id", 2)})
+	check child.Info("ready", []Attr{Int("port", 8443)})
+	check base.Warn("parent-clean", nil)
+	check child.LogAt(1700000000000, LevelError, "failed", []Attr{Err(errors.New("timeout"))})
+
+	lines := strings.Split(strings.TrimSpace(mw.b.String()), "\n")
+	if len(lines) != 3 {
+		return errors.New("expected 3 log lines, got: " + mw.b.String())
+	}
+	if lines[0] != "level=INFO msg=ready host=git.test binding_id=2 port=8443" {
+		return errors.New("line 0 mismatch: " + lines[0])
+	}
+	if lines[1] != "level=WARN msg=parent-clean" {
+		return errors.New("line 1 mismatch (parent mutated?): " + lines[1])
+	}
+	if lines[2] != "time=1700000000 level=ERROR msg=failed host=git.test binding_id=2 error=timeout" {
+		return errors.New("line 2 mismatch: " + lines[2])
+	}
+	return nil
+}
+
+func drainChanStrings(ch chan string) []string {
+	out := []string{}
+	for {
+		done := false
+		select {
+		case line := <-ch:
+			out = append(out, line)
+		default:
+			done = true
+		}
+		if done {
+			break
+		}
+	}
+	return out
+}
+
+func TestConcurrentActorLoggerAndDrain(t *sgo.T) error {
+	// Zero-value Logger is a safe no-op.
+	var noop Logger = Logger{}
+	if noop.Enabled(LevelError) {
+		return errors.New("zero Logger should not be enabled")
+	}
+	noop.Error("ignored", []Attr{Int("x", 1)})
+	noop.Flush()
+
+	out := make(chan string, 64)
+	flushed := []string{}
+	nursery (n) {
+		log := check StartChanNoClock(n, out, Options{Level: LevelInfo, Format: FormatJSON})
+		log.Debug("dropped-by-level", nil)
+
+		// Multiple concurrent writers sharing scoped child loggers without sgo.Copy.
+		nursery (workers) {
+			for w := 0; w < 3; w++ {
+				wid := w
+				wlog := log.With([]Attr{Int("worker", wid)})
+				workers.Spawn(func(wt *sgo.Context) error {
+					wlog.Info("step", []Attr{Int("seq", 1)})
+					wlog.Warn("step", []Attr{Int("seq", 2)})
+					return nil
+				})
+			}
+		}
+		log.Flush()
+		flushed = drainChanStrings(out)
+		if len(flushed) != 6 {
+			return errors.New("expected 6 flushed records before drain test")
+		}
+
+		// Emit final records immediately before cancelling n; defer drain must preserve them.
+		log.Info("shutdown_1", nil)
+		log.Info("shutdown_2", nil)
+		n.Cancel()
+	}
+
+	drained := drainChanStrings(out)
+	if len(drained) != 2 {
+		return errors.New("expected 2 drained records after cancel")
+	}
+	hasStop2 := false
+	for i := 0; i < len(drained); i++ {
+		v := check json.ParseString(strings.TrimSpace(drained[i]))
+		mv, _ := v.Get("msg")
+		if s, _ := mv.Str(); s == "shutdown_2" {
+			hasStop2 = true
+		}
+	}
+	if !hasStop2 {
+		return errors.New("shutdown_2 was lost during drain-on-cancel")
+	}
+	return nil
+}

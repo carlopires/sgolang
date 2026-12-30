@@ -1,3 +1,3 @@
 module example.com/test-main-refused
 
-sgo 0.32.0
+sgo 0.33.0

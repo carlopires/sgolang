@@ -1,4 +1,4 @@
 module example.com/std-io-streams
 
-sgo 0.32.0
+sgo 0.33.0
 grant dir data data ro

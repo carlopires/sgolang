@@ -1,0 +1,476 @@
+// Copyright 2026 The S-Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package slog
+
+import (
+	"sgo"
+	"std/io"
+)
+
+const (
+	logOpEmit  = 1
+	logOpFlush = 2
+)
+
+type logCmd struct {
+	op        int
+	level     int
+	msg       string
+	attrsPart string
+	flushAck  chan int
+}
+
+// Logger is a shareable, structured-concurrency handle to a nursery-owned logging actor
+// (SGO-COMP-004). It may be embedded in structs and shared freely across tasks without sgo.Copy.
+// The zero value is a valid no-op logger.
+type Logger struct {
+	valid    bool
+	minLevel int
+	format   int
+	basePart string
+	ch       chan logCmd
+	doneCh   chan int
+}
+
+// Start launches a logger actor inside n writing structured lines to w (*sgo.Writer, such as
+// root.Stderr() or root.Stdout()) stamped with wc. Pending buffered records are drained before
+// the actor exits when n is cancelled.
+func Start(n *sgo.Nursery, w *sgo.Writer, wc *sgo.WallClock, opts Options) (Logger, error) {
+	norm := normalizeOptions(opts)
+	ch := make(chan logCmd, norm.BufferSize)
+	doneCh := make(chan int)
+	check n.Start(func(t *sgo.Context, ready *sgo.Ready) error {
+		defer func() {
+			drainWriter(ch, w, wc, true, norm)
+			close(doneCh)
+		}()
+		ready.Signal()
+		for {
+			cmd := <-ch
+			applyWriterCmd(cmd, w, wc, true, norm)
+		}
+	})
+	return Logger{
+		valid:    true,
+		minLevel: norm.Level,
+		format:   norm.Format,
+		ch:       ch,
+		doneCh:   doneCh,
+	}, nil
+}
+
+// StartNoClock launches a logger actor inside n writing structured lines to w without requiring
+// a WallClock capability; timestamps are omitted.
+func StartNoClock(n *sgo.Nursery, w *sgo.Writer, opts Options) (Logger, error) {
+	norm := normalizeOptionsNoClock(opts)
+	ch := make(chan logCmd, norm.BufferSize)
+	doneCh := make(chan int)
+	check n.Start(func(t *sgo.Context, ready *sgo.Ready) error {
+		defer func() {
+			drainWriterNoClock(ch, w, norm)
+			close(doneCh)
+		}()
+		ready.Signal()
+		for {
+			cmd := <-ch
+			applyWriterCmdNoClock(cmd, w, norm)
+		}
+	})
+	return Logger{
+		valid:    true,
+		minLevel: norm.Level,
+		format:   norm.Format,
+		ch:       ch,
+		doneCh:   doneCh,
+	}, nil
+}
+
+// StartFile launches a logger actor inside n writing structured lines to f (*sgo.File) stamped
+// with wc. The file f must belong to n or an enclosing scope.
+func StartFile(n *sgo.Nursery, f *sgo.File, wc *sgo.WallClock, opts Options) (Logger, error) {
+	norm := normalizeOptions(opts)
+	ch := make(chan logCmd, norm.BufferSize)
+	doneCh := make(chan int)
+	check n.Start(func(t *sgo.Context, ready *sgo.Ready) error {
+		defer func() {
+			drainFile(ch, f, wc, norm)
+			close(doneCh)
+		}()
+		ready.Signal()
+		for {
+			cmd := <-ch
+			applyFileCmd(cmd, f, wc, norm)
+		}
+	})
+	return Logger{
+		valid:    true,
+		minLevel: norm.Level,
+		format:   norm.Format,
+		ch:       ch,
+		doneCh:   doneCh,
+	}, nil
+}
+
+// StartChan launches a logger actor inside n sending each formatted log line to out stamped with
+// wc. Useful for deterministic testing, sgo lab verification, and custom log fan-out.
+func StartChan(n *sgo.Nursery, out chan string, wc *sgo.WallClock, opts Options) (Logger, error) {
+	norm := normalizeOptions(opts)
+	ch := make(chan logCmd, norm.BufferSize)
+	doneCh := make(chan int)
+	check n.Start(func(t *sgo.Context, ready *sgo.Ready) error {
+		defer func() {
+			drainChan(ch, out, wc, norm)
+			close(doneCh)
+		}()
+		ready.Signal()
+		for {
+			cmd := <-ch
+			applyChanCmd(cmd, out, wc, norm)
+		}
+	})
+	return Logger{
+		valid:    true,
+		minLevel: norm.Level,
+		format:   norm.Format,
+		ch:       ch,
+		doneCh:   doneCh,
+	}, nil
+}
+
+// StartChanNoClock launches a logger actor inside n sending each formatted log line to out
+// without requiring a WallClock capability; timestamps are omitted.
+func StartChanNoClock(n *sgo.Nursery, out chan string, opts Options) (Logger, error) {
+	norm := normalizeOptionsNoClock(opts)
+	ch := make(chan logCmd, norm.BufferSize)
+	doneCh := make(chan int)
+	check n.Start(func(t *sgo.Context, ready *sgo.Ready) error {
+		defer func() {
+			drainChanNoClock(ch, out, norm)
+			close(doneCh)
+		}()
+		ready.Signal()
+		for {
+			cmd := <-ch
+			applyChanCmdNoClock(cmd, out, norm)
+		}
+	})
+	return Logger{
+		valid:    true,
+		minLevel: norm.Level,
+		format:   norm.Format,
+		ch:       ch,
+		doneCh:   doneCh,
+	}, nil
+}
+
+func applyWriterCmd(cmd logCmd, w *sgo.Writer, wc *sgo.WallClock, hasClock bool, opts Options) {
+	if cmd.op == logOpFlush {
+		select {
+		case cmd.flushAck <- 1:
+		default:
+		}
+		return
+	}
+	tsMs := 0
+	if hasClock && opts.TimeFormat != TimeNone {
+		tsMs = wc.Now()
+	}
+	line := assembleRecord(opts, tsMs, hasClock, cmd.level, cmd.msg, cmd.attrsPart)
+	_ = w.WriteString(line)
+}
+
+func drainWriter(ch chan logCmd, w *sgo.Writer, wc *sgo.WallClock, hasClock bool, opts Options) {
+	for {
+		select {
+		case cmd := <-ch:
+			applyWriterCmd(cmd, w, wc, hasClock, opts)
+		default:
+			return
+		}
+	}
+}
+
+func applyWriterCmdNoClock(cmd logCmd, w *sgo.Writer, opts Options) {
+	if cmd.op == logOpFlush {
+		select {
+		case cmd.flushAck <- 1:
+		default:
+		}
+		return
+	}
+	line := assembleRecord(opts, 0, false, cmd.level, cmd.msg, cmd.attrsPart)
+	_ = w.WriteString(line)
+}
+
+func drainWriterNoClock(ch chan logCmd, w *sgo.Writer, opts Options) {
+	for {
+		select {
+		case cmd := <-ch:
+			applyWriterCmdNoClock(cmd, w, opts)
+		default:
+			return
+		}
+	}
+}
+
+func applyFileCmd(cmd logCmd, f *sgo.File, wc *sgo.WallClock, opts Options) {
+	if cmd.op == logOpFlush {
+		select {
+		case cmd.flushAck <- 1:
+		default:
+		}
+		return
+	}
+	tsMs := 0
+	if opts.TimeFormat != TimeNone {
+		tsMs = wc.Now()
+	}
+	line := assembleRecord(opts, tsMs, true, cmd.level, cmd.msg, cmd.attrsPart)
+	_, _ = f.Write(line)
+}
+
+func drainFile(ch chan logCmd, f *sgo.File, wc *sgo.WallClock, opts Options) {
+	for {
+		select {
+		case cmd := <-ch:
+			applyFileCmd(cmd, f, wc, opts)
+		default:
+			return
+		}
+	}
+}
+
+func applyChanCmd(cmd logCmd, out chan string, wc *sgo.WallClock, opts Options) {
+	if cmd.op == logOpFlush {
+		select {
+		case cmd.flushAck <- 1:
+		default:
+		}
+		return
+	}
+	tsMs := 0
+	if opts.TimeFormat != TimeNone {
+		tsMs = wc.Now()
+	}
+	line := assembleRecord(opts, tsMs, true, cmd.level, cmd.msg, cmd.attrsPart)
+	out <- line
+}
+
+func drainChan(ch chan logCmd, out chan string, wc *sgo.WallClock, opts Options) {
+	for {
+		select {
+		case cmd := <-ch:
+			if cmd.op == logOpFlush {
+				select {
+				case cmd.flushAck <- 1:
+				default:
+				}
+				continue
+			}
+			tsMs := 0
+			if opts.TimeFormat != TimeNone {
+				tsMs = wc.Now()
+			}
+			line := assembleRecord(opts, tsMs, true, cmd.level, cmd.msg, cmd.attrsPart)
+			select {
+			case out <- line:
+			default:
+			}
+		default:
+			return
+		}
+	}
+}
+
+func applyChanCmdNoClock(cmd logCmd, out chan string, opts Options) {
+	if cmd.op == logOpFlush {
+		select {
+		case cmd.flushAck <- 1:
+		default:
+		}
+		return
+	}
+	line := assembleRecord(opts, 0, false, cmd.level, cmd.msg, cmd.attrsPart)
+	out <- line
+}
+
+func drainChanNoClock(ch chan logCmd, out chan string, opts Options) {
+	for {
+		select {
+		case cmd := <-ch:
+			if cmd.op == logOpFlush {
+				select {
+				case cmd.flushAck <- 1:
+				default:
+				}
+				continue
+			}
+			line := assembleRecord(opts, 0, false, cmd.level, cmd.msg, cmd.attrsPart)
+			select {
+			case out <- line:
+			default:
+			}
+		default:
+			return
+		}
+	}
+}
+
+// Enabled reports whether l is active and emits records at level.
+func (l Logger) Enabled(level int) bool {
+	return l.valid && level >= l.minLevel
+}
+
+// With returns a derived shareable Logger with attrs pre-encoded and attached to every record.
+// The original Logger is not modified.
+func (l Logger) With(attrs []Attr) Logger {
+	if !l.valid || len(attrs) == 0 {
+		return l
+	}
+	extra := formatAttrsPart(l.format, attrs)
+	if extra == "" {
+		return l
+	}
+	return Logger{
+		valid:    l.valid,
+		minLevel: l.minLevel,
+		format:   l.format,
+		basePart: l.basePart + extra,
+		ch:       l.ch,
+		doneCh:   l.doneCh,
+	}
+}
+
+// Log emits a structured log record at level if Enabled(level) is true.
+func (l Logger) Log(level int, msg string, attrs []Attr) {
+	if !l.valid || level < l.minLevel {
+		return
+	}
+	part := l.basePart
+	if len(attrs) > 0 {
+		extra := formatAttrsPart(l.format, attrs)
+		if extra != "" {
+			part = part + extra
+		}
+	}
+	select {
+	case l.ch <- logCmd{op: logOpEmit, level: level, msg: msg, attrsPart: part}:
+	case <-l.doneCh:
+	}
+}
+
+// Debug emits a structured record at LevelDebug.
+func (l Logger) Debug(msg string, attrs []Attr) {
+	l.Log(LevelDebug, msg, attrs)
+}
+
+// Info emits a structured record at LevelInfo.
+func (l Logger) Info(msg string, attrs []Attr) {
+	l.Log(LevelInfo, msg, attrs)
+}
+
+// Warn emits a structured record at LevelWarn.
+func (l Logger) Warn(msg string, attrs []Attr) {
+	l.Log(LevelWarn, msg, attrs)
+}
+
+// Error emits a structured record at LevelError.
+func (l Logger) Error(msg string, attrs []Attr) {
+	l.Log(LevelError, msg, attrs)
+}
+
+// Flush waits until every record previously submitted to l has been written by its actor, or
+// returns immediately if l is a no-op logger or its actor has already stopped.
+func (l Logger) Flush() {
+	if !l.valid {
+		return
+	}
+	ack := make(chan int, 1)
+	select {
+	case l.ch <- logCmd{op: logOpFlush, flushAck: ack}:
+	case <-l.doneCh:
+		return
+	}
+	select {
+	case <-ack:
+	case <-l.doneCh:
+	}
+}
+
+// SyncLogger is a task-local synchronous structured logger writing directly to any io.Writer
+// without spawning an actor task. Suitable for single-task CLIs and unit tests.
+type SyncLogger struct {
+	w        io.Writer
+	opts     Options
+	basePart string
+}
+
+// New constructs a task-local SyncLogger writing to w.
+func New(w io.Writer, opts Options) *SyncLogger {
+	return &SyncLogger{
+		w:    w,
+		opts: normalizeOptions(opts),
+	}
+}
+
+// Enabled reports whether l emits records at level.
+func (l *SyncLogger) Enabled(level int) bool {
+	return level >= l.opts.Level
+}
+
+// With returns a derived SyncLogger with attrs pre-encoded and attached to every record.
+func (l *SyncLogger) With(attrs []Attr) *SyncLogger {
+	extra := formatAttrsPart(l.opts.Format, attrs)
+	return &SyncLogger{
+		w:        l.w,
+		opts:     l.opts,
+		basePart: l.basePart + extra,
+	}
+}
+
+// Log writes a structured record without a timestamp.
+func (l *SyncLogger) Log(level int, msg string, attrs []Attr) error {
+	return l.write(0, false, level, msg, attrs)
+}
+
+// LogAt writes a structured record stamped with tsMs (milliseconds since the Unix epoch).
+func (l *SyncLogger) LogAt(tsMs int, level int, msg string, attrs []Attr) error {
+	return l.write(tsMs, true, level, msg, attrs)
+}
+
+// Debug writes a LevelDebug record without a timestamp.
+func (l *SyncLogger) Debug(msg string, attrs []Attr) error {
+	return l.write(0, false, LevelDebug, msg, attrs)
+}
+
+// Info writes a LevelInfo record without a timestamp.
+func (l *SyncLogger) Info(msg string, attrs []Attr) error {
+	return l.write(0, false, LevelInfo, msg, attrs)
+}
+
+// Warn writes a LevelWarn record without a timestamp.
+func (l *SyncLogger) Warn(msg string, attrs []Attr) error {
+	return l.write(0, false, LevelWarn, msg, attrs)
+}
+
+// Error writes a LevelError record without a timestamp.
+func (l *SyncLogger) Error(msg string, attrs []Attr) error {
+	return l.write(0, false, LevelError, msg, attrs)
+}
+
+func (l *SyncLogger) write(tsMs int, hasTime bool, level int, msg string, attrs []Attr) error {
+	if level < l.opts.Level {
+		return nil
+	}
+	part := l.basePart
+	if len(attrs) > 0 {
+		extra := formatAttrsPart(l.opts.Format, attrs)
+		if extra != "" {
+			part = part + extra
+		}
+	}
+	line := assembleRecord(l.opts, tsMs, hasTime, level, msg, part)
+	return io.WriteString(l.w, line)
+}

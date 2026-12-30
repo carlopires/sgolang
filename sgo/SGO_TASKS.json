@@ -1368,6 +1368,28 @@
       "blockers": [],
       "commit": "w38",
       "completion_note": "Frozen spec 0.32.0 (D220-D221): directory-confined single-component Unix wildcard grants (unix:DIR/*, unix:@runtime/*) with Dialer subsumption attenuation, full WebTransport-over-HTTP/3 session multiplexing in std/net/http3 (0x41 bidi, 0x54 uni, RFC 9297 datagrams, capsule 0x2843, WebTransport SETTINGS, single-task wtHub actor), and external QUIC/H3 interop fixes (QPACK 0x20 tolerance, cookie-less QUIC-TLS HRR, 0-byte server SCID adoption). Verified via full 47-step EC2 linux/amd64 spot gate."
+    },
+    {
+      "id": "W39",
+      "title": "Structured JSON and logfmt logging (std/log/slog)",
+      "depends_on": [
+        "W38"
+      ],
+      "risk": "low",
+      "status": "passed",
+      "plan_section": "sgo/docs/w39-plan.md (D222)",
+      "deliverables": [
+        "Pure-S-Go std/log/slog package (SGO-STD-042, D222): typed Attr constructors, severity levels + ParseLevel, single-pass RFC 8259 JSON and logfmt formatting, shareable nursery-owned actor Logger with pre-encoded With, Flush, and drain-on-cancel, plus task-local SyncLogger",
+        "Unit tests (src/sgostd/log/slog/slog_test.sgo) and conformance fixtures (std-slog-basic, lab-std-slog 8-seed deterministic lab sweep)",
+        "Spec 0.33.0 freeze and full EC2 linux/amd64 spot gate"
+      ],
+      "acceptance_case_ids": [],
+      "evidence": [
+        "sgo/evidence/w39/README.md"
+      ],
+      "blockers": [],
+      "commit": "w39",
+      "completion_note": "Frozen spec 0.33.0 (D222): added std/log/slog (SGO-STD-042) with typed Attr constructors, levels, single-pass JSON/logfmt formatting, nursery-owned shareable actor Logger (Start/StartNoClock/StartFile/StartChan/StartChanNoClock, immutable With, Flush, drain-on-cancel), and task-local SyncLogger. Verified via full EC2 linux/amd64 spot gate."
     }
   ],
   "language_policy": "One specification-defined S-Go language; no Go compatibility path. Bare go rejected; explicit nursery capabilities; missing contracts rejected transitively. Host/reference tools are external build dependencies.",
