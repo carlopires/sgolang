@@ -1,0 +1,66 @@
+// Copyright 2026 The S-Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package main
+
+import (
+	"sgo"
+	"std/crypto/x509"
+	"std/encoding/asn1"
+	"std/fmt"
+)
+
+func main(root *sgo.Context) error {
+	ent := root.Entropy()
+	caPriv := check x509.GenerateECDSAKey("P-256", ent)
+	caPub := check caPriv.Public()
+	leafPriv := check x509.GenerateEd25519Key(ent)
+	leafPub := check leafPriv.Public()
+
+	// PKCS#8 + SEC1 round-trips.
+	p8 := check x509.MarshalPKCS8PrivateKey(caPriv)
+	caPriv2 := check x509.ParsePKCS8PrivateKey(p8)
+	sec1 := check x509.MarshalECPrivateKey(caPriv)
+	caPriv3 := check x509.ParseECPrivateKey(sec1)
+	ep8 := check x509.MarshalPKCS8PrivateKey(leafPriv)
+	leafPriv2 := check x509.ParsePKCS8PrivateKey(ep8)
+
+	now := 1767323045
+	caDER := check x509.CreateCertificate(&x509.Certificate{
+		SerialNumber:          []byte{1},
+		Subject:               x509.Name{CommonName: "S-Go Root"},
+		NotBefore:             now - 3600,
+		NotAfter:              now + 86400,
+		KeyUsage:              x509.KeyUsageCertSign,
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+	}, nil, caPub, caPriv2)
+	caCert := check x509.ParseCertificate(caDER)
+
+	leafDER := check x509.CreateCertificate(&x509.Certificate{
+		SerialNumber: []byte{2},
+		Subject:      x509.Name{CommonName: "app.test"},
+		NotBefore:    now - 3600,
+		NotAfter:     now + 86400,
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		DNSNames:     []string{"app.test"},
+	}, caCert, leafPub, caPriv3)
+	leafCert := check x509.ParseCertificate(leafDER)
+
+	pool := x509.NewCertPool()
+	pool.AddCert(caCert)
+	chains := check leafCert.Verify(x509.VerifyOptions{DNSName: "app.test", Roots: pool, CurrentTime: now})
+
+	csrDER := check x509.CreateCertificateRequest(&x509.CertificateRequest{
+		Subject:  x509.Name{CommonName: "app.test"},
+		DNSNames: []string{"app.test"},
+	}, leafPriv2)
+	s := asn1.String(csrDER)
+	var seq asn1.String = asn1.String{}
+	csrOK := s.ReadASN1(&seq, asn1.SEQUENCE) && s.Empty()
+
+	check fmt.Fprintf(root.Stdout(), "chains=%d cn=%s csr=%t\n", []any{len(chains), leafCert.Subject.CommonName, csrOK})
+	return nil
+}

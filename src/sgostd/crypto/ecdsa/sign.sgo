@@ -1,0 +1,266 @@
+// Copyright 2026 The S-Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+// Constant-time ECDSA key generation, public key derivation, and deterministic RFC 6979 signing
+// on NIST curves P-224, P-256, P-384, and P-521 (SGO-STD-025 v2, D211).
+
+package ecdsa
+
+import (
+	"sgo"
+	"std/bits"
+	"std/crypto/bigmod"
+	"std/crypto/hmac"
+	"std/crypto/sha256"
+	"std/crypto/sha512"
+	"std/errors"
+	"std/hash"
+)
+
+// Size returns the byte length of a coordinate and private scalar on c (28, 32, 48, or 66).
+func (c *Curve) Size() int {
+	return c.size
+}
+
+func selectBytes(a, b []byte, cond int) []byte {
+	m64, _ := bits.Sub64(0, uint64(cond&1), 0)
+	m := byte(m64 & 0xff)
+	out := make([]byte, len(a))
+	for i := 0; i < len(a); i++ {
+		out[i] = (a[i] &^ m) | (b[i] & m)
+	}
+	return out
+}
+
+func (c *Curve) selectNat(a, b *bigmod.Nat, cond int) *bigmod.Nat {
+	sel := selectBytes(a.Bytes(c.p), b.Bytes(c.p), cond)
+	n, _ := bigmod.NewNat().SetBytes(sel, c.p)
+	return n
+}
+
+func (c *Curve) cswapPoint(p0, p1 *point, cond int) (*point, *point) {
+	x0 := c.selectNat(p0.x, p1.x, cond)
+	y0 := c.selectNat(p0.y, p1.y, cond)
+	z0 := c.selectNat(p0.z, p1.z, cond)
+	x1 := c.selectNat(p1.x, p0.x, cond)
+	y1 := c.selectNat(p1.y, p0.y, cond)
+	z1 := c.selectNat(p1.z, p0.z, cond)
+	return &point{x: x0, y: y0, z: z0}, &point{x: x1, y: y1, z: z1}
+}
+
+// mulCT computes k * p using a constant-time Montgomery ladder over the complete addition
+// formulas of c.add; every bit of k executes identical operations with branchless selection.
+func (c *Curve) mulCT(k []byte, base *point) *point {
+	r0 := c.identity()
+	r1 := &point{x: c.copyNat(base.x), y: c.copyNat(base.y), z: c.copyNat(base.z)}
+	for i := 0; i < len(k); i++ {
+		for j := 7; j >= 0; j-- {
+			bit := int((k[i] >> j) & 1)
+			r0, r1 = c.cswapPoint(r0, r1, bit)
+			r1 = c.add(r0, r1)
+			r0 = c.add(r0, r0)
+			r0, r1 = c.cswapPoint(r0, r1, bit)
+		}
+	}
+	return r0
+}
+
+func (c *Curve) toAffine(p1 *point) ([]byte, []byte, bool) {
+	if p1.z.IsZero() == 1 {
+		return nil, nil, false
+	}
+	pb := c.p.Nat().Bytes(c.p)
+	pmin2, _ := bigmod.NewNat().SetOverflowingBytes(pb, c.p)
+	two, _ := bigmod.NewNat().SetUint(2, c.p)
+	pmin2.Sub(two, c.p)
+	zinv := bigmod.NewNat().Exp(p1.z, pmin2.Bytes(c.p), c.p)
+	x := c.copyNat(p1.x).Mul(zinv, c.p)
+	y := c.copyNat(p1.y).Mul(zinv, c.p)
+	return x.Bytes(c.p), y.Bytes(c.p), true
+}
+
+func (c *Curve) parsePrivateScalar(priv []byte) (*bigmod.Nat, error) {
+	if len(priv) == 0 || len(priv) > c.n.Size() {
+		return nil, errors.New("ecdsa: invalid private key length")
+	}
+	d, err := bigmod.NewNat().SetBytes(priv, c.n)
+	if err != nil || d.IsZero() == 1 {
+		return nil, errors.New("ecdsa: invalid private key")
+	}
+	return d, nil
+}
+
+// GenerateKey generates a uniform ECDSA private scalar in [1, n-1] (FIPS 186-5 A.2.1 rejection
+// sampling) using ent, returning c.Size() big-endian bytes.
+func GenerateKey(c *Curve, ent *sgo.Entropy) ([]byte, error) {
+	nSize := c.n.Size()
+	excess := nSize*8 - c.n.BitLen()
+	allOnes := 0xff
+	mask := byte(allOnes >> excess)
+	for tries := 0; tries < 128; tries++ {
+		raw := []byte(ent.Bytes(nSize))
+		raw[0] = raw[0] & mask
+		d, err := bigmod.NewNat().SetBytes(raw, c.n)
+		if err == nil && d.IsZero() == 0 {
+			return d.Bytes(c.n), nil
+		}
+	}
+	return nil, errors.New("ecdsa: failed to generate key")
+}
+
+// PublicKey derives the uncompressed public key 0x04 || X || Y for private scalar priv on c.
+func PublicKey(c *Curve, priv []byte) ([]byte, error) {
+	d := check c.parsePrivateScalar(priv)
+	g := &point{x: c.copyNat(c.gx), y: c.copyNat(c.gy), z: c.nat(1)}
+	q := c.mulCT(d.Bytes(c.n), g)
+	xb, yb, ok := c.toAffine(q)
+	if !ok {
+		return nil, errors.New("ecdsa: invalid public key")
+	}
+	out := make([]byte, 0, 1+2*c.size)
+	out = append(out, 4)
+	out = append(out, xb...)
+	out = append(out, yb...)
+	return out, nil
+}
+
+func (c *Curve) rfc6979HashFunc() (func() hash.Hash, int) {
+	if c.size == 48 {
+		return sha512.New384, 48
+	}
+	if c.size == 66 {
+		return sha512.New, 64
+	}
+	return sha256.New, 32
+}
+
+func hmacBytes(hf func() hash.Hash, key []byte, parts [][]byte) []byte {
+	m := hmac.New(hf, key)
+	for i := 0; i < len(parts); i++ {
+		_, _ = m.Write(parts[i])
+	}
+	return m.Sum([]byte{})
+}
+
+func (c *Curve) bits2intBytes(b []byte) []byte {
+	rlen := c.n.Size()
+	out := make([]byte, rlen)
+	if len(b) >= rlen {
+		copy(out, b[:rlen])
+		excess := rlen*8 - c.n.BitLen()
+		if excess > 0 {
+			for i := rlen - 1; i >= 0; i-- {
+				v := int(out[i]) >> excess
+				if i > 0 {
+					v = v | ((int(out[i-1]) << (8 - excess)) & 0xff)
+				}
+				out[i] = byte(v)
+			}
+		}
+		return out
+	}
+	copy(out[rlen-len(b):], b)
+	return out
+}
+
+// Sign signs hash with private scalar priv on c using deterministic RFC 6979 nonces and
+// constant-time scalar multiplication, returning big-endian (r, s) of length c.Size().
+func Sign(c *Curve, priv []byte, digest []byte) ([]byte, []byte, error) {
+	d := check c.parsePrivateScalar(priv)
+	e := c.hashToNat(digest)
+	bx := d.Bytes(c.n)
+	bh := e.Bytes(c.n)
+
+	hf, hlen := c.rfc6979HashFunc()
+	v := make([]byte, hlen)
+	for i := 0; i < hlen; i++ {
+		v[i] = 0x01
+	}
+	kKey := make([]byte, hlen)
+	kKey = hmacBytes(hf, kKey, [][]byte{v, {0x00}, bx, bh})
+	v = hmacBytes(hf, kKey, [][]byte{v})
+	kKey = hmacBytes(hf, kKey, [][]byte{v, {0x01}, bx, bh})
+	v = hmacBytes(hf, kKey, [][]byte{v})
+
+	rlen := c.n.Size()
+	g := &point{x: c.copyNat(c.gx), y: c.copyNat(c.gy), z: c.nat(1)}
+	// Precompute n - 2 for modular inversion mod n.
+	two, _ := bigmod.NewNat().SetUint(2, c.n)
+	nb := c.n.Nat().Bytes(c.n)
+	nmin2, _ := bigmod.NewNat().SetOverflowingBytes(nb, c.n)
+	nmin2.Sub(two, c.n)
+	nmin2Bytes := nmin2.Bytes(c.n)
+
+	for tries := 0; tries < 1024; tries++ {
+		tBuf := make([]byte, 0, rlen+hlen)
+		for len(tBuf) < rlen {
+			v = hmacBytes(hf, kKey, [][]byte{v})
+			tBuf = append(tBuf, v...)
+		}
+		kb := c.bits2intBytes(tBuf)
+		kn, kerr := bigmod.NewNat().SetBytes(kb, c.n)
+		if kerr == nil && kn.IsZero() == 0 {
+			pt := c.mulCT(kn.Bytes(c.n), g)
+			xb, _, ok := c.toAffine(pt)
+			if ok {
+				rn, rerr := bigmod.NewNat().SetOverflowingBytes(xb, c.n)
+				if rerr == nil && rn.IsZero() == 0 {
+					kinv := bigmod.NewNat().Exp(kn, nmin2Bytes, c.n)
+					rd, _ := bigmod.NewNat().SetBytes(rn.Bytes(c.n), c.n)
+					rd.Mul(d, c.n)
+					sum, _ := bigmod.NewNat().SetBytes(e.Bytes(c.n), c.n)
+					sum.Add(rd, c.n)
+					sn := kinv.Mul(sum, c.n)
+					if sn.IsZero() == 0 {
+						return rn.Bytes(c.n), sn.Bytes(c.n), nil
+					}
+				}
+			}
+		}
+		kKey = hmacBytes(hf, kKey, [][]byte{v, {0x00}})
+		v = hmacBytes(hf, kKey, [][]byte{v})
+	}
+	return nil, nil, errors.New("ecdsa: failed to generate signature")
+}
+
+func appendDERLength(dst []byte, n int) []byte {
+	if n < 0x80 {
+		return append(dst, byte(n))
+	}
+	if n < 0x100 {
+		return append(dst, 0x81, byte(n))
+	}
+	return append(dst, 0x82, byte(n>>8), byte(n&0xff))
+}
+
+func appendDERPositiveInt(dst []byte, v []byte) []byte {
+	v = trimZeros(v)
+	if len(v) == 0 {
+		return append(dst, 0x02, 0x01, 0x00)
+	}
+	extra := 0
+	if v[0]&0x80 != 0 {
+		extra = 1
+	}
+	dst = append(dst, 0x02)
+	dst = appendDERLength(dst, len(v)+extra)
+	if extra == 1 {
+		dst = append(dst, 0x00)
+	}
+	return append(dst, v...)
+}
+
+// SignASN1 signs digest with private scalar priv on c and returns the canonical ASN.1 DER
+// SEQUENCE { INTEGER r, INTEGER s } signature.
+func SignASN1(c *Curve, priv []byte, digest []byte) ([]byte, error) {
+	r, s := check Sign(c, priv, digest)
+	body := make([]byte, 0, len(r)+len(s)+8)
+	body = appendDERPositiveInt(body, r)
+	body = appendDERPositiveInt(body, s)
+	out := make([]byte, 0, len(body)+4)
+	out = append(out, 0x30)
+	out = appendDERLength(out, len(body))
+	out = append(out, body...)
+	return out, nil
+}

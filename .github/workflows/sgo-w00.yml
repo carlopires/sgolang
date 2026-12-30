@@ -129,6 +129,8 @@ jobs:
         run: sgo/scripts/test-std-crypto.py --seed 1 && sgo/scripts/test-std-crypto.py --seed 2
       - name: TLS 1.3 client against Go crypto/tls (SGO-STD-031)
         run: sgo/scripts/test-tls.py
+      - name: ECDSA sign, X.509 keys/CSR/certs, and TLS 1.3 server against Go (SGO-STD-025, 028, 029, 031)
+        run: sgo/scripts/test-tls-server.py
       - name: std/encoding/pem against Go (SGO-STD-032)
         run: sgo/scripts/test-std-pem.py --seed 1 && sgo/scripts/test-std-pem.py --seed 2
       - name: std/net/netip against Go net/netip (SGO-STD-035)

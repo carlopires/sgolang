@@ -1,5 +1,5 @@
 module example.com/service
 
-sgo 0.28.0
+sgo 0.29.0
 grant listen unix:svc.sock
 grant connect unix:svc.sock

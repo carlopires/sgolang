@@ -1,0 +1,621 @@
+// Copyright 2026 The S-Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+// TLS 1.3 server handshake (RFC 8446), PEM certificate/key loader, dynamic SNI/ALPN
+// CertSelector, and HelloRetryRequest support (SGO-STD-031 v3, D214).
+
+package tls
+
+import (
+	"sgo"
+	"std/crypto/curve25519"
+	"std/crypto/ecdsa"
+	"std/crypto/ed25519"
+	"std/crypto/hmac"
+	"std/crypto/x509"
+	"std/encoding/pem"
+	"std/errors"
+)
+
+// Certificate is a server certificate chain (DER bytes, leaf first) paired with its leaf private key.
+type Certificate struct {
+	Certificate [][]byte
+	PrivateKey  x509.PrivateKey
+}
+
+// ClientHelloInfo carries the client's SNI host name, offered ALPN protocols, and offered
+// cipher suites to a CertSelector during the TLS 1.3 handshake.
+type ClientHelloInfo struct {
+	ServerName   string
+	ALPNProtos   []string
+	CipherSuites []int
+}
+
+// CertSelector selects the server Certificate for an incoming TLS 1.3 ClientHello (e.g., for
+// multi-domain SNI, live ACME certificate reload, or acme-tls/1 challenges). Implementations
+// holding only channels or shareable data can be copied per connection task with sgo.Copy.
+type CertSelector interface {
+	SelectCertificate(hello ClientHelloInfo) (Certificate, error)
+}
+
+// ServerConfig configures the server side of a TLS 1.3 connection.
+type ServerConfig struct {
+	// Certificates holds static server certificate chains (leaf first). Used when Selector is nil.
+	Certificates []Certificate
+	// Selector optionally chooses a Certificate dynamically from ClientHelloInfo.
+	Selector CertSelector
+	// NextProtos lists the ALPN protocols supported by the server, in preference order.
+	NextProtos []string
+	// CipherSuites lists the TLS 1.3 cipher suite IDs supported, in preference order; empty
+	// offers TLS_AES_128_GCM_SHA256, TLS_CHACHA20_POLY1305_SHA256, TLS_AES_256_GCM_SHA384.
+	CipherSuites []int
+}
+
+// LoadX509KeyPair parses a PEM-encoded certificate chain ("CERTIFICATE" blocks) and private key
+// ("PRIVATE KEY" PKCS#8 or "EC PRIVATE KEY" SEC 1) and checks that the leaf certificate matches
+// the private key.
+func LoadX509KeyPair(certPEM, keyPEM []byte) (Certificate, error) {
+	ders := [][]byte{}
+	rest := certPEM
+	for len(rest) > 0 {
+		blk, rem := pem.Decode(rest)
+		if blk == nil {
+			break
+		}
+		rest = rem
+		if blk.Type == "CERTIFICATE" {
+			ders = append(ders, blk.Bytes)
+		}
+	}
+	if len(ders) == 0 {
+		return Certificate{}, errors.New("tls: failed to find any PEM data in certificate input")
+	}
+	leaf := check x509.ParseCertificate(ders[0])
+
+	var keyBlk *pem.Block = nil
+	krest := keyPEM
+	for len(krest) > 0 {
+		blk, rem := pem.Decode(krest)
+		if blk == nil {
+			break
+		}
+		krest = rem
+		if blk.Type == "PRIVATE KEY" || blk.Type == "EC PRIVATE KEY" {
+			keyBlk = blk
+			break
+		}
+	}
+	if keyBlk == nil {
+		return Certificate{}, errors.New("tls: failed to find any PEM data in key input")
+	}
+	var priv x509.PrivateKey = x509.PrivateKey{}
+	if keyBlk.Type == "EC PRIVATE KEY" {
+		priv = check x509.ParseECPrivateKey(keyBlk.Bytes)
+	} else {
+		priv = check x509.ParsePKCS8PrivateKey(keyBlk.Bytes)
+	}
+	pub := check priv.Public()
+	if pub.Algorithm != leaf.PublicKey.Algorithm || pub.Curve != leaf.PublicKey.Curve || string(pub.Key) != string(leaf.PublicKey.Key) {
+		return Certificate{}, errors.New("tls: private key does not match public key")
+	}
+	return Certificate{Certificate: ders, PrivateKey: priv}, nil
+}
+
+type keyShareEntry struct {
+	group int
+	data  []byte
+}
+
+type parsedClientHello struct {
+	legacyVersion int
+	random        []byte
+	sessionID     []byte
+	suites        []int
+	serverName    string
+	alpn          []string
+	groups        []int
+	sigAlgs       []int
+	versions      []int
+	keyShares     []keyShareEntry
+}
+
+func parseClientHello(body []byte) (parsedClientHello, bool) {
+	ch := parsedClientHello{
+		legacyVersion: 0,
+		random:        []byte{},
+		sessionID:     []byte{},
+		suites:        []int{},
+		serverName:    "",
+		alpn:          []string{},
+		groups:        []int{},
+		sigAlgs:       []int{},
+		versions:      []int{},
+		keyShares:     []keyShareEntry{},
+	}
+	r := newReader(body)
+	ch.legacyVersion = r.u16()
+	ch.random = r.take(32)
+	ch.sessionID = r.vec8()
+	if len(ch.sessionID) > 32 {
+		return ch, false
+	}
+	csRaw := r.vec16()
+	if len(csRaw) == 0 || len(csRaw)%2 != 0 {
+		return ch, false
+	}
+	csr := newReader(csRaw)
+	for len(csr.b) > 0 {
+		ch.suites = append(ch.suites, csr.u16())
+	}
+	comp := r.vec8()
+	hasNullComp := false
+	for i := 0; i < len(comp); i++ {
+		if comp[i] == 0 {
+			hasNullComp = true
+		}
+	}
+	if !hasNullComp {
+		return ch, false
+	}
+	if !r.ok {
+		return ch, false
+	}
+	if len(r.b) == 0 {
+		// No extensions -> cannot be TLS 1.3 (missing supported_versions).
+		return ch, true
+	}
+	ext := newReader(r.vec16())
+	if !r.empty() {
+		return ch, false
+	}
+	seen := map[int]bool{}
+	for ext.ok && len(ext.b) > 0 {
+		typ := ext.u16()
+		data := newReader(ext.vec16())
+		if seen[typ] {
+			return ch, false
+		}
+		seen[typ] = true
+		switch typ {
+		case extServerName:
+			list := newReader(data.vec16())
+			if !data.empty() || len(list.b) == 0 {
+				return ch, false
+			}
+			for list.ok && len(list.b) > 0 {
+				nt := list.u8()
+				nv := list.vec16()
+				if len(nv) == 0 {
+					return ch, false
+				}
+				if nt == 0 && ch.serverName == "" {
+					ch.serverName = string(nv)
+				}
+			}
+			if !list.ok {
+				return ch, false
+			}
+		case extALPN:
+			list := newReader(data.vec16())
+			if !data.empty() || len(list.b) == 0 {
+				return ch, false
+			}
+			for list.ok && len(list.b) > 0 {
+				p := list.vec8()
+				if len(p) == 0 {
+					return ch, false
+				}
+				ch.alpn = append(ch.alpn, string(p))
+			}
+			if !list.ok {
+				return ch, false
+			}
+		case extSupportedGroups:
+			list := newReader(data.vec16())
+			if !data.empty() || len(list.b) == 0 || len(list.b)%2 != 0 {
+				return ch, false
+			}
+			for list.ok && len(list.b) > 0 {
+				ch.groups = append(ch.groups, list.u16())
+			}
+		case extSignatureAlgorithms:
+			list := newReader(data.vec16())
+			if !data.empty() || len(list.b) == 0 || len(list.b)%2 != 0 {
+				return ch, false
+			}
+			for list.ok && len(list.b) > 0 {
+				ch.sigAlgs = append(ch.sigAlgs, list.u16())
+			}
+		case extSupportedVersions:
+			list := newReader(data.vec8())
+			if !data.empty() || len(list.b) == 0 || len(list.b)%2 != 0 {
+				return ch, false
+			}
+			for list.ok && len(list.b) > 0 {
+				ch.versions = append(ch.versions, list.u16())
+			}
+		case extKeyShare:
+			list := newReader(data.vec16())
+			if !data.empty() {
+				return ch, false
+			}
+			seenGrp := map[int]bool{}
+			for list.ok && len(list.b) > 0 {
+				g := list.u16()
+				kd := list.vec16()
+				if seenGrp[g] {
+					return ch, false
+				}
+				seenGrp[g] = true
+				ch.keyShares = append(ch.keyShares, keyShareEntry{group: g, data: kd})
+			}
+			if !list.ok {
+				return ch, false
+			}
+		}
+	}
+	return ch, ext.ok
+}
+
+func containsInt(xs []int, target int) bool {
+	for i := 0; i < len(xs); i++ {
+		if xs[i] == target {
+			return true
+		}
+	}
+	return false
+}
+
+func findKeyShare(entries []keyShareEntry, group int) ([]byte, bool) {
+	for i := 0; i < len(entries); i++ {
+		if entries[i].group == group {
+			return entries[i].data, true
+		}
+	}
+	return nil, false
+}
+
+func marshalServerHello(random, sessionID []byte, suiteID int, keyShareGrp int, keyShareData []byte, hrrGroup int) []byte {
+	b := u16([]byte{}, 0x0303)
+	b = append(b, random...)
+	b = vec8(b, sessionID)
+	b = u16(b, suiteID)
+	b = u8(b, 0)
+	ext := []byte{}
+	ext = extension(ext, extSupportedVersions, u16([]byte{}, versionTLS13))
+	if hrrGroup != 0 {
+		ext = extension(ext, extKeyShare, u16([]byte{}, hrrGroup))
+	} else {
+		ks := vec16(u16([]byte{}, keyShareGrp), keyShareData)
+		ext = extension(ext, extKeyShare, ks)
+	}
+	b = vec16(b, ext)
+	return handshakeMessage(typeServerHello, b)
+}
+
+func marshalEncryptedExtensions(alpn string) []byte {
+	ext := []byte{}
+	if alpn != "" {
+		protoList := vec16([]byte{}, vec8([]byte{}, []byte(alpn)))
+		ext = extension(ext, extALPN, protoList)
+	}
+	return handshakeMessage(typeEncryptedExtensions, vec16([]byte{}, ext))
+}
+
+func marshalCertificate(ders [][]byte) []byte {
+	list := []byte{}
+	for i := 0; i < len(ders); i++ {
+		list = vec24(list, ders[i])
+		list = u16(list, 0) // empty per-certificate extensions
+	}
+	body := vec8([]byte{}, []byte{}) // empty certificate_request_context
+	body = vec24(body, list)
+	return handshakeMessage(typeCertificate, body)
+}
+
+func marshalCertificateVerify(scheme int, sig []byte) []byte {
+	body := u16([]byte{}, scheme)
+	body = vec16(body, sig)
+	return handshakeMessage(typeCertificateVerify, body)
+}
+
+func serverSign(priv x509.PrivateKey, signed []byte) (int, []byte, error) {
+	if priv.Algorithm == x509.Ed25519 {
+		if len(priv.Key) != ed25519.PrivateKeySize {
+			return 0, nil, errors.New("tls: invalid Ed25519 private key")
+		}
+		return 0x0807, ed25519.Sign(priv.Key, signed), nil
+	}
+	if priv.Algorithm == x509.ECDSA {
+		switch priv.Curve {
+		case "P-256":
+			sig := check ecdsa.SignASN1(ecdsa.P256(), priv.Key, digestFor(256, signed))
+			return 0x0403, sig, nil
+		case "P-384":
+			sig := check ecdsa.SignASN1(ecdsa.P384(), priv.Key, digestFor(384, signed))
+			return 0x0503, sig, nil
+		case "P-521":
+			sig := check ecdsa.SignASN1(ecdsa.P521(), priv.Key, digestFor(512, signed))
+			return 0x0603, sig, nil
+		}
+		return 0, nil, errors.New("tls: unsupported ECDSA curve " + priv.Curve)
+	}
+	return 0, nil, errors.New("tls: unsupported server certificate key algorithm " + priv.Algorithm.String())
+}
+
+func serverSchemeForKey(priv x509.PrivateKey) (int, error) {
+	if priv.Algorithm == x509.Ed25519 {
+		return 0x0807, nil
+	}
+	if priv.Algorithm == x509.ECDSA {
+		switch priv.Curve {
+		case "P-256":
+			return 0x0403, nil
+		case "P-384":
+			return 0x0503, nil
+		case "P-521":
+			return 0x0603, nil
+		}
+		return 0, errors.New("tls: unsupported ECDSA curve " + priv.Curve)
+	}
+	return 0, errors.New("tls: unsupported server certificate key algorithm " + priv.Algorithm.String())
+}
+
+func selectStaticCert(certs []Certificate, serverName string) (Certificate, error) {
+	if len(certs) == 0 {
+		return Certificate{}, errors.New("tls: no certificates configured")
+	}
+	if serverName != "" && len(certs) > 1 {
+		for i := 0; i < len(certs); i++ {
+			if len(certs[i].Certificate) == 0 {
+				continue
+			}
+			leaf, err := x509.ParseCertificate(certs[i].Certificate[0])
+			if err == nil && leaf.VerifyHostname(serverName) == nil {
+				return certs[i], nil
+			}
+		}
+	}
+	return certs[0], nil
+}
+
+// Server runs a TLS 1.3 server handshake over c and returns the connection, which owns c.
+// ent supplies the server random and ephemeral X25519 key.
+func Server(c *sgo.Conn, ent *sgo.Entropy, cfg ServerConfig) (*Conn, error) {
+	t := &Conn{
+		c:          c,
+		in:         plainHalf(),
+		out:        plainHalf(),
+		hsBuf:      []byte{},
+		appBuf:     []byte{},
+		protocol:   "",
+		serverName: "",
+		suite:      suite{id: 0, keyLen: 0, hash: 0, name: ""},
+		peers:      []*x509.Certificate{},
+		isServer:   true,
+		closed:     false,
+		sentClose:  false,
+		rerr:       "",
+	}
+	if cfg.Selector == nil && len(cfg.Certificates) == 0 {
+		return t, errors.New("tls: no certificates configured")
+	}
+	pref := []suite{}
+	if len(cfg.CipherSuites) == 0 {
+		pref = suites()
+	} else {
+		for i := 0; i < len(cfg.CipherSuites); i++ {
+			s, ok := suiteByID(cfg.CipherSuites[i])
+			if !ok {
+				return t, errors.New("tls: unsupported TLS 1.3 cipher suite " + hexInt(cfg.CipherSuites[i]))
+			}
+			pref = append(pref, s)
+		}
+	}
+	if err := t.serverHandshake(ent, cfg, pref); err != nil {
+		return t, err
+	}
+	return t, nil
+}
+
+func (t *Conn) serverHandshake(ent *sgo.Entropy, cfg ServerConfig, pref []suite) error {
+	msg := check t.readHandshake()
+	if int(msg[0]) != typeClientHello {
+		return t.fail(alertUnexpectedMessage, unexpected(int(msg[0]), "*tls.clientHelloMsg"))
+	}
+	ch, ok := parseClientHello(msg[4:])
+	if !ok {
+		return t.sendAlert(alertDecodeError)
+	}
+	if !containsInt(ch.versions, versionTLS13) {
+		return t.fail(alertProtocolVersion, errors.New("tls: client offered only unsupported versions"))
+	}
+	t.haveVers = true
+	tr := append([]byte{}, msg...)
+
+	// Choose cipher suite in server preference order.
+	chosen := suite{id: 0, keyLen: 0, hash: 0, name: ""}
+	for i := 0; i < len(pref); i++ {
+		if containsInt(ch.suites, pref[i].id) {
+			chosen = pref[i]
+			break
+		}
+	}
+	if chosen.id == 0 {
+		return t.fail(alertHandshakeFailure, errors.New("tls: no cipher suite supported by both client and server"))
+	}
+
+	// Find X25519 key share, issuing a HelloRetryRequest if client supports X25519 without sharing it yet.
+	clientShare, haveShare := findKeyShare(ch.keyShares, groupX25519)
+	sentCCS := false
+	if !haveShare {
+		if !containsInt(ch.groups, groupX25519) {
+			return t.fail(alertHandshakeFailure, errors.New("tls: client does not support X25519"))
+		}
+		firstHash := newHash(chosen.hash)
+		_, _ = firstHash.Write(tr)
+		hrr := marshalServerHello([]byte(helloRetryRandom), ch.sessionID, chosen.id, 0, nil, groupX25519)
+		check t.writeRecord(recordTypeHandshake, hrr)
+		if len(ch.sessionID) > 0 {
+			check t.c.Write(string(t.out.seal(recordTypeChangeCipherSpec, []byte{1})))
+			sentCCS = true
+		}
+		tr = u24([]byte{254}, hashSize(chosen.hash))
+		tr = append(tr, firstHash.Sum([]byte{})...)
+		tr = append(tr, hrr...)
+
+		msg2 := check t.readHandshake()
+		if int(msg2[0]) != typeClientHello {
+			return t.fail(alertUnexpectedMessage, unexpected(int(msg2[0]), "*tls.clientHelloMsg"))
+		}
+		ch2, ok2 := parseClientHello(msg2[4:])
+		if !ok2 {
+			return t.sendAlert(alertDecodeError)
+		}
+		if !containsInt(ch2.versions, versionTLS13) || string(ch2.sessionID) != string(ch.sessionID) || !containsInt(ch2.suites, chosen.id) {
+			return t.fail(alertIllegalParameter, errors.New("tls: client changed parameters in second ClientHello"))
+		}
+		share2, okShare := findKeyShare(ch2.keyShares, groupX25519)
+		if !okShare {
+			return t.fail(alertIllegalParameter, errors.New("tls: client did not send requested X25519 key share"))
+		}
+		clientShare = share2
+		ch = ch2
+		tr = append(tr, msg2...)
+	}
+	if len(clientShare) != 32 {
+		return t.fail(alertIllegalParameter, errors.New("tls: invalid client X25519 key share"))
+	}
+
+	// Select certificate (dynamic CertSelector or static SNI match).
+	var cert Certificate = Certificate{}
+	if cfg.Selector != nil {
+		info := ClientHelloInfo{ServerName: ch.serverName, ALPNProtos: ch.alpn, CipherSuites: ch.suites}
+		sel, serr := cfg.Selector.SelectCertificate(info)
+		if serr != nil {
+			return t.fail(alertInternalError, serr)
+		}
+		cert = sel
+	} else {
+		sel, serr := selectStaticCert(cfg.Certificates, ch.serverName)
+		if serr != nil {
+			return t.fail(alertInternalError, serr)
+		}
+		cert = sel
+	}
+	if len(cert.Certificate) == 0 {
+		return t.fail(alertInternalError, errors.New("tls: selected empty certificate chain"))
+	}
+	scheme, schErr := serverSchemeForKey(cert.PrivateKey)
+	if schErr != nil {
+		return t.fail(alertInternalError, schErr)
+	}
+	if !containsInt(ch.sigAlgs, scheme) {
+		return t.fail(alertHandshakeFailure, errors.New("tls: peer does not support server certificate signature algorithm"))
+	}
+
+	// Negotiate ALPN.
+	proto := ""
+	if len(cfg.NextProtos) > 0 && len(ch.alpn) > 0 {
+		for i := 0; i < len(cfg.NextProtos); i++ {
+			for j := 0; j < len(ch.alpn); j++ {
+				if cfg.NextProtos[i] == ch.alpn[j] {
+					proto = cfg.NextProtos[i]
+					break
+				}
+			}
+			if proto != "" {
+				break
+			}
+		}
+		if proto == "" {
+			return t.fail(alertNoApplicationProto, errors.New("tls: client requested unsupported application protocols"))
+		}
+	}
+
+	// Ephemeral X25519 key share + shared secret.
+	srvPriv := []byte(ent.Bytes(32))
+	srvPub, pubErr := curve25519.X25519(srvPriv, curve25519.Basepoint())
+	if pubErr != nil {
+		return t.fail(alertInternalError, pubErr)
+	}
+	shared, shErr := curve25519.X25519(srvPriv, clientShare)
+	if shErr != nil {
+		return t.fail(alertIllegalParameter, errors.New("tls: invalid client X25519 key share"))
+	}
+
+	// ServerHello.
+	srvRandom := []byte(ent.Bytes(32))
+	if string(srvRandom) == helloRetryRandom {
+		srvRandom[0] = srvRandom[0] ^ 1
+	}
+	sh := marshalServerHello(srvRandom, ch.sessionID, chosen.id, groupX25519, srvPub, 0)
+	check t.writeRecord(recordTypeHandshake, sh)
+	tr = append(tr, sh...)
+	if !sentCCS && len(ch.sessionID) > 0 {
+		ph := plainHalf()
+		check t.c.Write(string(ph.seal(recordTypeChangeCipherSpec, []byte{1})))
+	}
+
+	// Switch to handshake traffic keys.
+	t.suite = chosen
+	hs := earlySecret(chosen.hash, []byte{}).handshakeSecret(shared)
+	cHS := hs.derive(clientHandshakeTrafficLabel, transcriptHash(chosen.hash, tr))
+	sHS := hs.derive(serverHandshakeTrafficLabel, transcriptHash(chosen.hash, tr))
+	check t.out.setTrafficSecret(chosen, sHS)
+	check t.in.setTrafficSecret(chosen, cHS)
+
+	// EncryptedExtensions.
+	ee := marshalEncryptedExtensions(proto)
+	check t.writeRecord(recordTypeHandshake, ee)
+	tr = append(tr, ee...)
+
+	// Certificate.
+	certMsg := marshalCertificate(cert.Certificate)
+	check t.writeRecord(recordTypeHandshake, certMsg)
+	tr = append(tr, certMsg...)
+
+	// CertificateVerify.
+	signed := make([]byte, 0, 64+34+hashSize(chosen.hash))
+	for i := 0; i < 64; i++ {
+		signed = append(signed, 0x20)
+	}
+	signed = append(signed, []byte("TLS 1.3, server CertificateVerify")...)
+	signed = append(signed, 0)
+	signed = append(signed, transcriptHash(chosen.hash, tr).Sum([]byte{})...)
+	usedScheme, sig, sigErr := serverSign(cert.PrivateKey, signed)
+	if sigErr != nil {
+		return t.fail(alertInternalError, sigErr)
+	}
+	cv := marshalCertificateVerify(usedScheme, sig)
+	check t.writeRecord(recordTypeHandshake, cv)
+	tr = append(tr, cv...)
+
+	// Server Finished.
+	sfin := handshakeMessage(typeFinished, finishedMAC(chosen.hash, sHS, transcriptHash(chosen.hash, tr)))
+	check t.writeRecord(recordTypeHandshake, sfin)
+	tr = append(tr, sfin...)
+
+	// Derive application traffic secrets and switch server write key.
+	master := hs.masterSecret()
+	cAP := master.derive(clientApplicationTrafficLabel, transcriptHash(chosen.hash, tr))
+	sAP := master.derive(serverApplicationTrafficLabel, transcriptHash(chosen.hash, tr))
+	check t.out.setTrafficSecret(chosen, sAP)
+
+	// Read and verify client Finished.
+	cfin := check t.readHandshake()
+	if int(cfin[0]) != typeFinished {
+		return t.fail(alertUnexpectedMessage, unexpected(int(cfin[0]), "*tls.finishedMsg"))
+	}
+	wantClientFin := finishedMAC(chosen.hash, cHS, transcriptHash(chosen.hash, tr))
+	if !hmac.Equal(wantClientFin, cfin[4:]) {
+		return t.fail(alertDecryptError, errors.New("tls: invalid client finished hash"))
+	}
+	check t.in.setTrafficSecret(chosen, cAP)
+
+	t.protocol = proto
+	t.serverName = ch.serverName
+	t.done = true
+	return nil
+}

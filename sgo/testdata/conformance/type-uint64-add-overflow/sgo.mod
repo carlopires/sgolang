@@ -1,3 +1,3 @@
 module example.com/type-uint64-add-overflow
 
-sgo 0.28.0
+sgo 0.29.0

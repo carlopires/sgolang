@@ -1,4 +1,4 @@
 module example.com/mod-version-malformed
 
-sgo 0.28.0
+sgo 0.29.0
 require example.com/lib 1.0

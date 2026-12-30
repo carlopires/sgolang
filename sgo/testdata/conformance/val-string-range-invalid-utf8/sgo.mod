@@ -1,3 +1,3 @@
 module example.com/val-string-range-invalid-utf8
 
-sgo 0.28.0
+sgo 0.29.0

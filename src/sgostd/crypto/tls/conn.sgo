@@ -28,22 +28,24 @@ type Config struct {
 	CipherSuites []int
 }
 
-// A Conn is a TLS 1.3 client connection over a *sgo.Conn it owns.
+// A Conn is a TLS 1.3 client or server connection over a *sgo.Conn it owns.
 type Conn struct {
-	c         *sgo.Conn
-	in        halfConn
-	out       halfConn
-	hsBuf     []byte
-	appBuf    []byte
-	protocol  string
-	suite     suite
-	peers     []*x509.Certificate
-	closed    bool
-	sentClose bool
-	rerr      string
-	haveVers  bool
-	done      bool
-	retry     int
+	c          *sgo.Conn
+	in         halfConn
+	out        halfConn
+	hsBuf      []byte
+	appBuf     []byte
+	protocol   string
+	serverName string
+	suite      suite
+	peers      []*x509.Certificate
+	isServer   bool
+	closed     bool
+	sentClose  bool
+	rerr       string
+	haveVers   bool
+	done       bool
+	retry      int
 }
 
 // The fatal alerts (RFC 8446 section 6), with Go's texts.
@@ -295,6 +297,9 @@ func (t *Conn) postHandshake() error {
 		msg := t.hsBuf[:n]
 		t.hsBuf = t.hsBuf[n:]
 		if int(msg[0]) == typeNewSessionTicket {
+			if t.isServer {
+				return t.fail(alertUnexpectedMessage, errors.New("tls: unexpected NewSessionTicket from client"))
+			}
 			continue
 		}
 		if int(msg[0]) != typeKeyUpdate {
@@ -337,9 +342,14 @@ func (t *Conn) Close() error {
 	return t.c.Close()
 }
 
-// NegotiatedProtocol is the ALPN protocol the server selected, or "".
+// NegotiatedProtocol is the ALPN protocol selected during the handshake, or "".
 func (t *Conn) NegotiatedProtocol() string {
 	return t.protocol
+}
+
+// ServerName is the SNI host name sent by the client (or requested by Client), or "".
+func (t *Conn) ServerName() string {
+	return t.serverName
 }
 
 // CipherSuite is the IANA name of the negotiated cipher suite.

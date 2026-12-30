@@ -2,6 +2,19 @@
 
 Amendments of frozen clauses and version changes of the specification (status rules in `README.md`). Each entry names the clauses whose version changed and why.
 
+## 0.29.0 — 2026-12-29
+
+ECDSA signing, reflection-free ASN.1 DER builder, X.509 private keys, CSRs, and certificate creation, and TLS 1.3 server with SNI and ALPN (W34; D211–D214). Every program valid under 0.28.0 keeps its meaning: the release extends four existing standard packages.
+
+Amended clauses:
+
+- SGO-STD-025 (v2) — `std/crypto/ecdsa`: adds `(*Curve).Size`, FIPS 186-5 `GenerateKey`, constant-time Montgomery-ladder `PublicKey`, and deterministic RFC 6979 `Sign` and `SignASN1` on P-224, P-256, P-384, and P-521.
+- SGO-STD-028 (v2) — `std/encoding/asn1`: adds reflection-free DER `Builder` (`NewBuilder`, `Bytes`, `AddBytes`, `AddASN1`, `AddASN1Boolean`, `AddASN1Int`, `AddASN1BigIntBytes`, `AddASN1ObjectIdentifier`, `AddASN1BitString`, `AddASN1BitStringBytes`, `AddASN1OctetString`, `AddASN1NULL`, `AddASN1String`, `AddASN1UTCTime`, `AddASN1GeneralizedTime`, `AddASN1Time`).
+- SGO-STD-029 (v4) — `std/crypto/x509`: adds `PrivateKey`, `(PrivateKey).Public`, `GenerateECDSAKey`, `GenerateEd25519Key`, `ParsePKCS8PrivateKey`, `MarshalPKCS8PrivateKey`, `ParseECPrivateKey`, `MarshalECPrivateKey`, `ParsePKIXPublicKey`, `MarshalPKIXPublicKey`, `CertificateRequest`, `CreateCertificateRequest` (PKCS#10), and `CreateCertificate` (X.509 v3 with SANs, constraints, key usage, and custom extensions such as ACME `tls-alpn-01`).
+- SGO-STD-031 (v3) — `std/crypto/tls`: adds RFC 8446 TLS 1.3 `Server` with `Certificate`, `LoadX509KeyPair`, `ClientHelloInfo`, dynamic SNI `CertSelector`, `ServerConfig`, ALPN negotiation, HelloRetryRequest, ECDSA/Ed25519 CertificateVerify signing, and `(*Conn).ServerName()`, verified in both production and deterministic lab replay (`fixture:std-tls-server`).
+
+Checked against Go's `crypto/ecdsa`, `crypto/x509`, `crypto/tls`, and `net/http.Client` over HTTPS (`sgo/scripts/test-tls-server.py`, `sgo/scripts/test-tls.py`).
+
 ## 0.28.0 — 2026-12-29
 
 HTTP/1.1 streaming bodies and `101 Switching Protocols` hijack, `std/crypto/sha1`, and RFC 6455 `std/net/websocket` (W33; D208–D210). Every program valid under 0.27.0 keeps its meaning: the release adds standard packages and non-breaking streaming/upgrade surfaces.

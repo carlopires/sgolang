@@ -1,5 +1,5 @@
 module example.com/mod-dependency-grant-ok
 
-sgo 0.28.0
+sgo 0.29.0
 grant clock
 require example.com/lib v1.0.0

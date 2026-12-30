@@ -1,0 +1,302 @@
+// Copyright 2026 The S-Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+// Reflection-free ASN.1 DER builder (ITU-T X.690) for keys, CSRs, and X.509 certificates
+// (SGO-STD-028 v2, D212).
+
+package asn1
+
+import (
+	"std/errors"
+	"std/strconv"
+	"std/time"
+)
+
+// Builder accumulates DER-encoded ASN.1 elements. The first error is sticky and returned by Bytes.
+type Builder struct {
+	buf []byte
+	err error
+}
+
+// NewBuilder returns an empty DER Builder.
+func NewBuilder() *Builder {
+	return &Builder{buf: []byte{}, err: nil}
+}
+
+// Bytes returns the accumulated DER bytes, or the first error encountered while building.
+func (b *Builder) Bytes() ([]byte, error) {
+	if b.err != nil {
+		return nil, b.err
+	}
+	out := make([]byte, len(b.buf))
+	copy(out, b.buf)
+	return out, nil
+}
+
+func (b *Builder) setErr(msg string) {
+	if b.err == nil {
+		b.err = errors.New(msg)
+	}
+}
+
+// AddBytes appends pre-encoded DER bytes verbatim.
+func (b *Builder) AddBytes(v []byte) {
+	if b.err != nil {
+		return
+	}
+	b.buf = append(b.buf, v...)
+}
+
+func appendDERLen(dst []byte, n int) ([]byte, error) {
+	if n < 0 {
+		return nil, errors.New("asn1: negative length")
+	}
+	if n < 0x80 {
+		return append(dst, byte(n)), nil
+	}
+	if n <= 0xff {
+		return append(dst, 0x81, byte(n)), nil
+	}
+	if n <= 0xffff {
+		return append(dst, 0x82, byte(n>>8), byte(n&0xff)), nil
+	}
+	if n <= 0xffffff {
+		return append(dst, 0x83, byte(n>>16), byte((n>>8)&0xff), byte(n&0xff)), nil
+	}
+	if n <= 0xffffffff {
+		return append(dst, 0x84, byte(n>>24), byte((n>>16)&0xff), byte((n>>8)&0xff), byte(n&0xff)), nil
+	}
+	return nil, errors.New("asn1: element too large")
+}
+
+// AddASN1 appends a DER element with the given low-tag-number tag and content bytes.
+func (b *Builder) AddASN1(tag Tag, body []byte) {
+	if b.err != nil {
+		return
+	}
+	if byte(tag)&0x1f == 0x1f {
+		b.setErr("asn1: high-tag-number form not supported")
+		return
+	}
+	b.buf = append(b.buf, byte(tag))
+	next, err := appendDERLen(b.buf, len(body))
+	if err != nil {
+		b.setErr(err.Error())
+		return
+	}
+	b.buf = append(next, body...)
+}
+
+// AddASN1Boolean appends a DER BOOLEAN (0x00 for false, 0xff for true).
+func (b *Builder) AddASN1Boolean(v bool) {
+	if v {
+		b.AddASN1(BOOLEAN, []byte{0xff})
+	} else {
+		b.AddASN1(BOOLEAN, []byte{0x00})
+	}
+}
+
+// AddASN1Int appends a minimal two's-complement DER INTEGER for v.
+func (b *Builder) AddASN1Int(v int) {
+	if b.err != nil {
+		return
+	}
+	var u uint64 = 0
+	if v >= 0 {
+		u = uint64(v)
+	} else {
+		// Two's complement bits of negative int64 without overflowing MinInt.
+		if v == -9223372036854775807-1 {
+			u = 1 << 63
+		} else {
+			u = (^uint64(-v)) + 1
+		}
+	}
+	raw := [8]byte{}
+	for i := 7; i >= 0; i-- {
+		raw[i] = byte(u & 0xff)
+		u = u >> 8
+	}
+	start := 0
+	if v >= 0 {
+		for start < 7 && raw[start] == 0x00 && raw[start+1]&0x80 == 0 {
+			start++
+		}
+	} else {
+		for start < 7 && raw[start] == 0xff && raw[start+1]&0x80 == 0x80 {
+			start++
+		}
+	}
+	b.AddASN1(INTEGER, raw[start:])
+}
+
+// AddASN1BigIntBytes appends a non-negative big-endian unsigned integer v as a canonical
+// minimal DER INTEGER (stripping leading zeros and prepending 0x00 if the high bit is set).
+func (b *Builder) AddASN1BigIntBytes(v []byte) {
+	if b.err != nil {
+		return
+	}
+	for len(v) > 0 && v[0] == 0 {
+		v = v[1:]
+	}
+	if len(v) == 0 {
+		b.AddASN1(INTEGER, []byte{0x00})
+		return
+	}
+	if v[0]&0x80 != 0 {
+		body := make([]byte, 1+len(v))
+		body[0] = 0x00
+		copy(body[1:], v)
+		b.AddASN1(INTEGER, body)
+		return
+	}
+	b.AddASN1(INTEGER, v)
+}
+
+func appendBase128(dst []byte, v int) []byte {
+	if v == 0 {
+		return append(dst, 0)
+	}
+	tmp := [10]byte{}
+	n := 0
+	for v > 0 {
+		tmp[n] = byte(v & 0x7f)
+		v = v >> 7
+		n++
+	}
+	for i := n - 1; i >= 0; i-- {
+		if i > 0 {
+			dst = append(dst, tmp[i]|0x80)
+		} else {
+			dst = append(dst, tmp[i])
+		}
+	}
+	return dst
+}
+
+// AddASN1ObjectIdentifier appends a DER OBJECT IDENTIFIER.
+func (b *Builder) AddASN1ObjectIdentifier(oid ObjectIdentifier) {
+	if b.err != nil {
+		return
+	}
+	if len(oid) < 2 || oid[0] < 0 || oid[0] > 2 || oid[1] < 0 || (oid[0] < 2 && oid[1] >= 40) {
+		b.setErr("asn1: invalid object identifier")
+		return
+	}
+	body := appendBase128([]byte{}, oid[0]*40+oid[1])
+	for i := 2; i < len(oid); i++ {
+		if oid[i] < 0 {
+			b.setErr("asn1: invalid object identifier")
+			return
+		}
+		body = appendBase128(body, oid[i])
+	}
+	b.AddASN1(OBJECT_IDENTIFIER, body)
+}
+
+// AddASN1BitString appends a DER BIT STRING, validating BitLength and clearing unused padding bits.
+func (b *Builder) AddASN1BitString(bs BitString) {
+	if b.err != nil {
+		return
+	}
+	if bs.BitLength < 0 || bs.BitLength > len(bs.Bytes)*8 {
+		b.setErr("asn1: invalid bit string length")
+		return
+	}
+	needBytes := (bs.BitLength + 7) / 8
+	padding := needBytes*8 - bs.BitLength
+	body := make([]byte, 1+needBytes)
+	body[0] = byte(padding)
+	if needBytes > 0 {
+		copy(body[1:], bs.Bytes[:needBytes])
+		if padding > 0 {
+			one := 1
+			body[needBytes] = body[needBytes] &^ byte((one<<padding)-1)
+		}
+	}
+	b.AddASN1(BIT_STRING, body)
+}
+
+// AddASN1BitStringBytes appends v as a whole-byte DER BIT STRING (0 unused trailing bits).
+func (b *Builder) AddASN1BitStringBytes(v []byte) {
+	if b.err != nil {
+		return
+	}
+	body := make([]byte, 1+len(v))
+	body[0] = 0
+	copy(body[1:], v)
+	b.AddASN1(BIT_STRING, body)
+}
+
+// AddASN1OctetString appends a DER OCTET STRING.
+func (b *Builder) AddASN1OctetString(v []byte) {
+	b.AddASN1(OCTET_STRING, v)
+}
+
+// AddASN1NULL appends a DER NULL element.
+func (b *Builder) AddASN1NULL() {
+	b.AddASN1(NULL, []byte{})
+}
+
+// AddASN1String appends s with the given DER string tag (such as UTF8String, PrintableString, IA5String).
+func (b *Builder) AddASN1String(tag Tag, s string) {
+	b.AddASN1(tag, []byte(s))
+}
+
+func pad2(n int) string {
+	s := strconv.Itoa(n)
+	if len(s) == 1 {
+		return "0" + s
+	}
+	return s
+}
+
+func pad4(n int) string {
+	s := strconv.Itoa(n)
+	for len(s) < 4 {
+		s = "0" + s
+	}
+	return s
+}
+
+// AddASN1UTCTime appends a DER UTCTime (YYMMDDHHMMSSZ) for a UTC Unix timestamp in 1950..2049.
+func (b *Builder) AddASN1UTCTime(unixSec int) {
+	if b.err != nil {
+		return
+	}
+	y, mo, d, h, mi, s, _ := time.UnixDate(unixSec)
+	if y < 1950 || y > 2049 {
+		b.setErr("asn1: UTCTime year out of range 1950..2049")
+		return
+	}
+	txt := pad2(y%100) + pad2(mo) + pad2(d) + pad2(h) + pad2(mi) + pad2(s) + "Z"
+	b.AddASN1(UTCTime, []byte(txt))
+}
+
+// AddASN1GeneralizedTime appends a DER GeneralizedTime (YYYYMMDDHHMMSSZ) for a UTC Unix timestamp in 0..9999.
+func (b *Builder) AddASN1GeneralizedTime(unixSec int) {
+	if b.err != nil {
+		return
+	}
+	y, mo, d, h, mi, s, _ := time.UnixDate(unixSec)
+	if y < 0 || y > 9999 {
+		b.setErr("asn1: GeneralizedTime year out of range 0..9999")
+		return
+	}
+	txt := pad4(y) + pad2(mo) + pad2(d) + pad2(h) + pad2(mi) + pad2(s) + "Z"
+	b.AddASN1(GeneralizedTime, []byte(txt))
+}
+
+// AddASN1Time appends an RFC 5280 Time: UTCTime for years 1950..2049, GeneralizedTime otherwise.
+func (b *Builder) AddASN1Time(unixSec int) {
+	if b.err != nil {
+		return
+	}
+	y, _, _, _, _, _, _ := time.UnixDate(unixSec)
+	if y >= 1950 && y <= 2049 {
+		b.AddASN1UTCTime(unixSec)
+		return
+	}
+	b.AddASN1GeneralizedTime(unixSec)
+}

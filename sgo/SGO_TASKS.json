@@ -1249,6 +1249,31 @@
       "blockers": [],
       "commit": "w33",
       "completion_note": "Frozen at spec 0.28.0 (D208-D210): std/io EOF()/IsEOF() (SGO-STD-008 v2), std/crypto/sha1 (SGO-STD-038), std/net/http streaming bodies, ChunkedWriter, ResponseWriter with immediate-flush chunked SSE and 101 Hijack, ServeStream/ServeConnStream, ClientConn.DoStream & Hijack (SGO-STD-034 v2), and RFC 6455 std/net/websocket client/server + split full-duplex Reader/Writer (SGO-STD-039). Verified via EC2 linux/amd64 spot full gate (827/827 conformance, 39 std packages / 92 tests, 1,330 SHA-1 differential checks per seed, live HTTP streaming/hijack and ws:// + wss:// + 2-task full-duplex WebSocket interop against Go, all spec/TCB/API/guarantee/license/lowering/runtime/cross-compile gates)."
+    },
+    {
+      "id": "W34",
+      "title": "ECDSA signing, ASN.1 DER builder, X.509 keys/CSR/certs, and TLS 1.3 server with SNI/ALPN",
+      "depends_on": [
+        "W33"
+      ],
+      "risk": "high",
+      "status": "passed",
+      "plan_section": "sgo/docs/w34-plan.md (D211-D214)",
+      "deliverables": [
+        "std/crypto/ecdsa (SGO-STD-025 v2, D211): Size, GenerateKey, PublicKey, Sign, SignASN1 (constant-time ladder + RFC 6979)",
+        "std/encoding/asn1 (SGO-STD-028 v2, D212): reflection-free DER Builder",
+        "std/crypto/x509 (SGO-STD-029 v4, D213): PrivateKey, PKCS#8/SEC1/SPKI parse & marshal, CreateCertificateRequest, CreateCertificate",
+        "std/crypto/tls (SGO-STD-031 v3, D214): TLS 1.3 Server with SNI CertSelector, ALPN, LoadX509KeyPair, HelloRetryRequest",
+        "test-tls-server.py: Go crypto/x509, crypto/ecdsa, and live crypto/tls + net/http HTTPS interop",
+        "a spec minor version (0.29.0)"
+      ],
+      "acceptance_case_ids": [],
+      "evidence": [
+        "sgo/evidence/w34/README.md"
+      ],
+      "blockers": [],
+      "commit": "w34",
+      "completion_note": "Frozen at spec 0.29.0 (D211-D214): std/crypto/ecdsa constant-time Montgomery ladder + deterministic RFC 6979 Sign/SignASN1/GenerateKey/PublicKey/Size (SGO-STD-025 v2), std/encoding/asn1 reflection-free DER Builder (SGO-STD-028 v2), std/crypto/x509 PrivateKey/PKCS#8/SEC1/SPKI/CreateCertificateRequest/CreateCertificate (SGO-STD-029 v4), and std/crypto/tls TLS 1.3 Server with dynamic SNI CertSelector, ALPN, LoadX509KeyPair, HelloRetryRequest, and (*Conn).ServerName (SGO-STD-031 v3). Verified via EC2 linux/amd64 spot full gate (830/830 conformance including std-tls-server lab repeat+replay, 39 std packages / 97 tests, RFC 6979 A.2.5/A.2.6 vectors, Go crypto/ecdsa + crypto/x509 + live crypto/tls + net/http HTTPS interop in test-tls-server.py, all spec/TCB/API/guarantee/license/lowering/runtime/cross-compile gates)."
     }
   ],
   "language_policy": "One specification-defined S-Go language; no Go compatibility path. Bare go rejected; explicit nursery capabilities; missing contracts rejected transitively. Host/reference tools are external build dependencies.",

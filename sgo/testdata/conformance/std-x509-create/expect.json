@@ -1,0 +1,9 @@
+{
+ "kind": "run",
+ "clauses": [
+  "SGO-STD-028",
+  "SGO-STD-029"
+ ],
+ "exit": 0,
+ "stdout": "chains=1 cn=app.test csr=true\n"
+}

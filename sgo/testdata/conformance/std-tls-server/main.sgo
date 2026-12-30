@@ -1,0 +1,83 @@
+// Copyright 2026 The S-Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package main
+
+import (
+	"sgo"
+	"std/crypto/tls"
+	"std/crypto/x509"
+	"std/errors"
+	"std/fmt"
+	"std/io"
+)
+
+type hostSelector struct {
+	host string
+	cert tls.Certificate
+}
+
+func (h hostSelector) SelectCertificate(info tls.ClientHelloInfo) (tls.Certificate, error) {
+	if info.ServerName == h.host {
+		return h.cert, nil
+	}
+	return tls.Certificate{}, errors.New("unknown host")
+}
+
+func main(root *sgo.Context) error {
+	ent := root.Entropy()
+	now := 1767323045
+
+	priv := check x509.GenerateECDSAKey("P-256", ent)
+	pub := check priv.Public()
+	der := check x509.CreateCertificate(&x509.Certificate{
+		SerialNumber:          []byte{1},
+		Subject:               x509.Name{CommonName: "lab.test"},
+		NotBefore:             now - 3600,
+		NotAfter:              now + 86400,
+		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+		DNSNames:              []string{"lab.test"},
+	}, nil, pub, priv)
+	ca := check x509.ParseCertificate(der)
+	pool := x509.NewCertPool()
+	pool.AddCert(ca)
+
+	srvCert := tls.Certificate{Certificate: [][]byte{der}, PrivateKey: priv}
+	chCert := make(chan tls.Certificate, 1)
+	chCert <- sgo.Copy(srvCert)
+
+	nursery (n) {
+		ln := check n.Listen("127.0.0.1:47944")
+		n.Spawn(func(t *sgo.Context) error {
+			c := check ln.Accept(t)
+			cert := <-chCert
+			cfg := tls.ServerConfig{
+				Certificates: nil,
+				Selector:     hostSelector{host: "lab.test", cert: cert},
+				NextProtos:   []string{"http/1.1", "acme-tls/1"},
+				CipherSuites: []int{0x1301},
+			}
+			sc := check tls.Server(c, ent, cfg)
+			msg := check sc.Read(64)
+			check io.WriteString(sc, sc.ServerName()+"|"+sc.NegotiatedProtocol()+"|"+msg)
+			return sc.Close()
+		})
+		raw := check n.Dial("127.0.0.1:47944")
+		cc := check tls.Client(raw, ent, tls.Config{
+			ServerName:   "lab.test",
+			RootCAs:      pool,
+			Time:         now,
+			NextProtos:   []string{"http/1.1"},
+			CipherSuites: []int{0x1301},
+		})
+		check io.WriteString(cc, "ping")
+		reply := check cc.Read(64)
+		_ = cc.Close()
+		check fmt.Fprintf(root.Stdout(), "suite=%s reply=%s\n", []any{cc.CipherSuite(), reply})
+	}
+	return nil
+}

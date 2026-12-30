@@ -55,3 +55,56 @@ func TestRefusals(t *sgo.T) error {
 	}
 	return nil
 }
+
+func TestBuilderRoundTrip(t *sgo.T) error {
+	inner := NewBuilder()
+	inner.AddASN1Int(255)
+	inner.AddASN1ObjectIdentifier(ObjectIdentifier{1, 2, 840, 113549, 1, 1, 11})
+	inner.AddASN1UTCTime(1767323045)
+	innerBytes := check inner.Bytes()
+
+	outer := NewBuilder()
+	outer.AddASN1(SEQUENCE, innerBytes)
+	got := check outer.Bytes()
+	want := "301e020200ff06092a864886f70d01010b170d3236303130323033303430355a"
+	if hex.EncodeToString(got) != want {
+		return sgo.NewError("builder mismatch: " + hex.EncodeToString(got))
+	}
+
+	// Int edge cases, BigInt, Boolean, BitString, GeneralizedTime.
+	b := NewBuilder()
+	b.AddASN1Boolean(true)
+	b.AddASN1Boolean(false)
+	b.AddASN1Int(0)
+	b.AddASN1Int(-1)
+	b.AddASN1Int(-129)
+	b.AddASN1Int(128)
+	b.AddASN1BigIntBytes([]byte{0x00, 0x00, 0x80, 0x01})
+	b.AddASN1BitString(BitString{Bytes: []byte{0xff}, BitLength: 5})
+	b.AddASN1GeneralizedTime(2556144000) // 2051-01-01T00:00:00Z
+	raw := check b.Bytes()
+	s := String(raw)
+	b1 := false
+	b2 := true
+	n0, n1, n2, n3 := 1, 1, 1, 1
+	big := []byte{}
+	bs := BitString{}
+	gt := 0
+	if !s.ReadASN1Boolean(&b1) || !b1 || !s.ReadASN1Boolean(&b2) || b2 {
+		return sgo.NewError("bool roundtrip")
+	}
+	if !s.ReadASN1Integer(&n0) || n0 != 0 || !s.ReadASN1Integer(&n1) || n1 != -1 ||
+		!s.ReadASN1Integer(&n2) || n2 != -129 || !s.ReadASN1Integer(&n3) || n3 != 128 {
+		return sgo.NewError("int roundtrip")
+	}
+	if !s.ReadASN1IntegerBytes(&big) || hex.EncodeToString(big) != "8001" {
+		return sgo.NewError("bigint roundtrip")
+	}
+	if !s.ReadASN1BitString(&bs) || bs.BitLength != 5 || bs.Bytes[0] != 0xf8 {
+		return sgo.NewError("bitstring roundtrip")
+	}
+	if !s.ReadASN1GeneralizedTime(&gt) || gt != 2556144000 || !s.Empty() {
+		return sgo.NewError("generalized time roundtrip")
+	}
+	return nil
+}

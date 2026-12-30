@@ -1,3 +1,3 @@
 module example.com/spawn-into-outer-from-inner
 
-sgo 0.28.0
+sgo 0.29.0

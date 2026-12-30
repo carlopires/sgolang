@@ -1,0 +1,37 @@
+// Copyright 2026 The S-Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package main
+
+import (
+	"sgo"
+	"std/crypto/ecdsa"
+	"std/crypto/sha256"
+	"std/crypto/sha512"
+	"std/encoding/hex"
+	"std/fmt"
+)
+
+func main(root *sgo.Context) error {
+	// RFC 6979 A.2.5 deterministic P-256 vector.
+	priv := check hex.DecodeString("c9afa9d845ba75166b5c215767b1d6934e50c3db36e89b127b8a622b120f6721")
+	pub := check ecdsa.PublicKey(ecdsa.P256(), priv)
+	h := sha256.Sum256([]byte("sample"))
+	r, s := check ecdsa.Sign(ecdsa.P256(), priv, h[:])
+	sig := check ecdsa.SignASN1(ecdsa.P256(), priv, h[:])
+	ok256 := ecdsa.VerifyASN1(ecdsa.P256(), pub, h[:], sig)
+
+	// Fresh P-384 key generation + sign + verify.
+	ent := root.Entropy()
+	p384 := check ecdsa.GenerateKey(ecdsa.P384(), ent)
+	pub384 := check ecdsa.PublicKey(ecdsa.P384(), p384)
+	h384 := sha512.Sum384([]byte("hello"))
+	sig384 := check ecdsa.SignASN1(ecdsa.P384(), p384, h384[:])
+	ok384 := ecdsa.VerifyASN1(ecdsa.P384(), pub384, h384[:], sig384)
+
+	check fmt.Fprintf(root.Stdout(), "r=%s\ns=%s\nok256=%t ok384=%t size384=%d\n", []any{
+		hex.EncodeToString(r), hex.EncodeToString(s), ok256, ok384, ecdsa.P384().Size(),
+	})
+	return nil
+}

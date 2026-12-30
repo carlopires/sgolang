@@ -7,6 +7,8 @@ package ecdsa
 import (
 	"sgo"
 	"std/crypto/sha256"
+	"std/crypto/sha512"
+	"std/encoding/hex"
 )
 
 // The first P-256 SHA-256 vector of Wycheproof (tcId 1), and two changes that break it.
@@ -33,6 +35,57 @@ func TestVerify(t *sgo.T) error {
 	}
 	if VerifyASN1(P384(), pub, h[:], sig) {
 		return sgo.NewError("P-256 key accepted on P-384")
+	}
+	return nil
+}
+
+// RFC 6979 Appendix A.2.5 (P-256 + SHA-256, message "sample") and P-384/P-521 sign+verify.
+func TestSignRFC6979(t *sgo.T) error {
+	// RFC 6979 A.2.5: P-256
+	priv256 := unhex("C9AFA9D845BA75166B5C215767B1D6934E50C3DB36E89B127B8A622B120F6721")
+	wantPubX := "60fed4ba255a9d31c961eb74c6356d68c049b8923b61fa6ce669622e60f29fb6"
+	wantPubY := "7903fe1008b8bc99a41ae9e95628bc64f2f1b20c2d7e9f5177a3c294d4462299"
+	pub256 := check PublicKey(P256(), priv256)
+	if hex.EncodeToString(pub256) != "04"+wantPubX+wantPubY {
+		return sgo.NewError("P-256 PublicKey mismatch: " + hex.EncodeToString(pub256))
+	}
+	h256 := sha256.Sum256([]byte("sample"))
+	r256, s256 := check Sign(P256(), priv256, h256[:])
+	wantR := "efd48b2aacb6a8fd1140dd9cd45e81d69d2c877b56aaf991c34d0ea84eaf3716"
+	wantS := "f7cb1c942d657c41d436c7a1b6e29f65f3e900dbb9aff4064dc4ab2f843acda8"
+	if hex.EncodeToString(r256) != wantR || hex.EncodeToString(s256) != wantS {
+		return sgo.NewError("RFC 6979 P-256 mismatch: r=" + hex.EncodeToString(r256) + " s=" + hex.EncodeToString(s256))
+	}
+	sig256 := check SignASN1(P256(), priv256, h256[:])
+	if !VerifyASN1(P256(), pub256, h256[:], sig256) {
+		return sgo.NewError("P-256 SignASN1 did not verify")
+	}
+
+	// RFC 6979 A.2.6: P-384 + SHA-384, message "sample"
+	priv384 := unhex("6B9D3DAD2E1B8C1C05B19875B6659F4DE23C3B667BF297BA9AA47740787137D896D5724E4C70A825F872C9EA60D2EDF5")
+	pub384 := check PublicKey(P384(), priv384)
+	h384 := sha512.Sum384([]byte("sample"))
+	r384, s384 := check Sign(P384(), priv384, h384[:])
+	wantR384 := "94edbb92a5ecb8aad4736e56c691916b3f88140666ce9fa73d64c4ea95ad133c81a648152e44acf96e36dd1e80fabe46"
+	wantS384 := "99ef4aeb15f178cea1fe40db2603138f130e740a19624526203b6351d0a3a94fa329c145786e679e7b82c71a38628ac8"
+	if hex.EncodeToString(r384) != wantR384 || hex.EncodeToString(s384) != wantS384 {
+		return sgo.NewError("RFC 6979 P-384 mismatch: r=" + hex.EncodeToString(r384) + " s=" + hex.EncodeToString(s384))
+	}
+	sig384 := check SignASN1(P384(), priv384, h384[:])
+	if !VerifyASN1(P384(), pub384, h384[:], sig384) {
+		return sgo.NewError("P-384 SignASN1 did not verify")
+	}
+
+	// P-224 and P-521 sign + verify roundtrip.
+	for _, c := range []*Curve{P224(), P521()} {
+		priv := make([]byte, c.Size())
+		priv[len(priv)-1] = 42
+		pub := check PublicKey(c, priv)
+		dig := sha512.Sum512([]byte("roundtrip"))
+		sig := check SignASN1(c, priv, dig[:])
+		if !VerifyASN1(c, pub, dig[:], sig) {
+			return sgo.NewError("roundtrip verify failed")
+		}
 	}
 	return nil
 }

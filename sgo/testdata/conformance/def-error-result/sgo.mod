@@ -1,3 +1,3 @@
 module example.com/def-error-result
 
-sgo 0.28.0
+sgo 0.29.0

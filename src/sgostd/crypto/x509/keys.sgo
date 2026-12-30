@@ -1,0 +1,337 @@
+// Copyright 2026 The S-Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+// Private key generation, PKCS#8 / SEC1 private key parsing & marshaling, and PKIX public key
+// parsing & marshaling for ECDSA (P-224, P-256, P-384, P-521) and Ed25519 (SGO-STD-029 v4, D213).
+
+package x509
+
+import (
+	"sgo"
+	"std/crypto/ecdsa"
+	"std/crypto/ed25519"
+	"std/encoding/asn1"
+	"std/errors"
+)
+
+// PrivateKey holds an ECDSA or Ed25519 private key.
+// For ECDSA, Curve is "P-224", "P-256", "P-384", or "P-521" and Key is the fixed-length
+// big-endian scalar d. For Ed25519, Curve is "" and Key is the 64-byte private key (seed || pub).
+type PrivateKey struct {
+	Algorithm PublicKeyAlgorithm
+	Curve     string
+	Key       []byte
+}
+
+func ecdsaCurveByName(name string) (*ecdsa.Curve, asn1.ObjectIdentifier, bool) {
+	switch name {
+	case "P-224":
+		return ecdsa.P224(), asn1.ObjectIdentifier{1, 3, 132, 0, 33}, true
+	case "P-256":
+		return ecdsa.P256(), asn1.ObjectIdentifier{1, 2, 840, 10045, 3, 1, 7}, true
+	case "P-384":
+		return ecdsa.P384(), asn1.ObjectIdentifier{1, 3, 132, 0, 34}, true
+	case "P-521":
+		return ecdsa.P521(), asn1.ObjectIdentifier{1, 3, 132, 0, 35}, true
+	}
+	return nil, nil, false
+}
+
+func curveNameByOID(oid asn1.ObjectIdentifier) (string, *ecdsa.Curve, bool) {
+	for _, ci := range curves() {
+		if oid.Equal(ci.oid) {
+			c, _, ok := ecdsaCurveByName(ci.name)
+			return ci.name, c, ok
+		}
+	}
+	return "", nil, false
+}
+
+// Public derives and returns the corresponding PublicKey for k.
+func (k PrivateKey) Public() (PublicKey, error) {
+	if k.Algorithm == ECDSA {
+		c, _, ok := ecdsaCurveByName(k.Curve)
+		if !ok {
+			return PublicKey{}, errors.New("x509: unsupported ECDSA curve " + k.Curve)
+		}
+		pub := check ecdsa.PublicKey(c, k.Key)
+		return PublicKey{Algorithm: ECDSA, Curve: k.Curve, Key: pub}, nil
+	}
+	if k.Algorithm == Ed25519 {
+		if len(k.Key) != ed25519.PrivateKeySize {
+			return PublicKey{}, errors.New("x509: invalid Ed25519 private key length")
+		}
+		return PublicKey{Algorithm: Ed25519, Curve: "", Key: ed25519.Public(k.Key)}, nil
+	}
+	return PublicKey{}, errors.New("x509: unsupported private key algorithm " + k.Algorithm.String())
+}
+
+// GenerateECDSAKey generates a new ECDSA private key on curve ("P-224", "P-256", "P-384", or
+// "P-521") using ent.
+func GenerateECDSAKey(curve string, ent *sgo.Entropy) (PrivateKey, error) {
+	c, _, ok := ecdsaCurveByName(curve)
+	if !ok {
+		return PrivateKey{}, errors.New("x509: unsupported ECDSA curve " + curve)
+	}
+	d := check ecdsa.GenerateKey(c, ent)
+	return PrivateKey{Algorithm: ECDSA, Curve: curve, Key: d}, nil
+}
+
+// GenerateEd25519Key generates a new Ed25519 private key using 32 bytes from ent.
+func GenerateEd25519Key(ent *sgo.Entropy) (PrivateKey, error) {
+	seed := []byte(ent.Bytes(ed25519.SeedSize))
+	return PrivateKey{Algorithm: Ed25519, Curve: "", Key: ed25519.NewKeyFromSeed(seed)}, nil
+}
+
+// MarshalPKIXPublicKey marshals an ECDSA or Ed25519 PublicKey into SubjectPublicKeyInfo DER.
+func MarshalPKIXPublicKey(pub PublicKey) ([]byte, error) {
+	alg := asn1.NewBuilder()
+	var keyBytes []byte = nil
+	if pub.Algorithm == ECDSA {
+		c, oid, ok := ecdsaCurveByName(pub.Curve)
+		if !ok {
+			return nil, errors.New("x509: unsupported ECDSA curve " + pub.Curve)
+		}
+		if len(pub.Key) != 1+2*c.Size() || pub.Key[0] != 4 {
+			return nil, errors.New("x509: invalid ECDSA public key")
+		}
+		alg.AddASN1ObjectIdentifier(oidPublicKeyECDSA())
+		alg.AddASN1ObjectIdentifier(oid)
+		keyBytes = pub.Key
+	} else if pub.Algorithm == Ed25519 {
+		if len(pub.Key) != ed25519.PublicKeySize {
+			return nil, errors.New("x509: invalid Ed25519 public key length")
+		}
+		alg.AddASN1ObjectIdentifier(oidPublicKeyEd25519())
+		keyBytes = pub.Key
+	} else {
+		return nil, errors.New("x509: unsupported public key algorithm " + pub.Algorithm.String())
+	}
+	algDER := check alg.Bytes()
+	spki := asn1.NewBuilder()
+	spki.AddASN1(asn1.SEQUENCE, algDER)
+	spki.AddASN1BitStringBytes(keyBytes)
+	spkiDER := check spki.Bytes()
+	out := asn1.NewBuilder()
+	out.AddASN1(asn1.SEQUENCE, spkiDER)
+	return out.Bytes()
+}
+
+// ParsePKIXPublicKey parses a DER-encoded SubjectPublicKeyInfo (RSA, ECDSA, or Ed25519).
+func ParsePKIXPublicKey(der []byte) (PublicKey, error) {
+	s := asn1.String(der)
+	var seq asn1.String = asn1.String{}
+	if !s.ReadASN1(&seq, asn1.SEQUENCE) || !s.Empty() {
+		return PublicKey{}, errors.New("x509: invalid SubjectPublicKeyInfo")
+	}
+	ai, ok := readAI(&seq)
+	if !ok {
+		return PublicKey{}, errors.New("x509: invalid SubjectPublicKeyInfo algorithm")
+	}
+	bs := asn1.BitString{Bytes: []byte{}, BitLength: 0}
+	if !seq.ReadASN1BitString(&bs) || !seq.Empty() {
+		return PublicKey{}, errors.New("x509: invalid SubjectPublicKeyInfo bit string")
+	}
+	out := PublicKey{Algorithm: publicKeyAlgorithmFromOID(ai.algorithm)}
+	check parsePublicKey(ai, bs, &out)
+	return out, nil
+}
+
+func marshalECPrivateKeyWithOID(key PrivateKey, includeOID bool) ([]byte, error) {
+	if key.Algorithm != ECDSA {
+		return nil, errors.New("x509: not an ECDSA private key")
+	}
+	c, oid, ok := ecdsaCurveByName(key.Curve)
+	if !ok {
+		return nil, errors.New("x509: unsupported ECDSA curve " + key.Curve)
+	}
+	pub := check ecdsa.PublicKey(c, key.Key)
+	// Pad scalar to exact curve size.
+	d := make([]byte, c.Size())
+	if len(key.Key) > c.Size() {
+		return nil, errors.New("x509: invalid ECDSA private key length")
+	}
+	copy(d[c.Size()-len(key.Key):], key.Key)
+
+	body := asn1.NewBuilder()
+	body.AddASN1Int(1)
+	body.AddASN1OctetString(d)
+	if includeOID {
+		oidB := asn1.NewBuilder()
+		oidB.AddASN1ObjectIdentifier(oid)
+		oidDER := check oidB.Bytes()
+		body.AddASN1(asn1.Tag(0).Constructed().ContextSpecific(), oidDER)
+	}
+	pubB := asn1.NewBuilder()
+	pubB.AddASN1BitStringBytes(pub)
+	pubDER := check pubB.Bytes()
+	body.AddASN1(asn1.Tag(1).Constructed().ContextSpecific(), pubDER)
+	bodyDER := check body.Bytes()
+
+	out := asn1.NewBuilder()
+	out.AddASN1(asn1.SEQUENCE, bodyDER)
+	return out.Bytes()
+}
+
+// MarshalECPrivateKey marshals an ECDSA PrivateKey into SEC 1, ASN.1 DER form.
+func MarshalECPrivateKey(key PrivateKey) ([]byte, error) {
+	return marshalECPrivateKeyWithOID(key, true)
+}
+
+func parseECPrivateKeyWithCurve(der []byte, namedCurve string) (PrivateKey, error) {
+	s := asn1.String(der)
+	var seq asn1.String = asn1.String{}
+	if !s.ReadASN1(&seq, asn1.SEQUENCE) || !s.Empty() {
+		return PrivateKey{}, errors.New("x509: failed to parse EC private key")
+	}
+	ver := 0
+	if !seq.ReadASN1Integer(&ver) || ver != 1 {
+		return PrivateKey{}, errors.New("x509: unknown EC private key version")
+	}
+	privBytes := []byte{}
+	if !seq.ReadASN1Bytes(&privBytes, asn1.OCTET_STRING) || len(privBytes) == 0 {
+		return PrivateKey{}, errors.New("x509: invalid EC private key scalar")
+	}
+	curveName := namedCurve
+	hasParam := false
+	var paramEl asn1.String = asn1.String{}
+	if !seq.ReadOptionalASN1(&paramEl, &hasParam, asn1.Tag(0).Constructed().ContextSpecific()) {
+		return PrivateKey{}, errors.New("x509: invalid EC private key parameters")
+	}
+	if hasParam {
+		var oid asn1.ObjectIdentifier = asn1.ObjectIdentifier{}
+		if !paramEl.ReadASN1ObjectIdentifier(&oid) || !paramEl.Empty() {
+			return PrivateKey{}, errors.New("x509: invalid EC private key curve OID")
+		}
+		cn, _, ok := curveNameByOID(oid)
+		if !ok {
+			return PrivateKey{}, errors.New("x509: unsupported elliptic curve")
+		}
+		if curveName != "" && curveName != cn {
+			return PrivateKey{}, errors.New("x509: EC private key curve mismatch")
+		}
+		curveName = cn
+	}
+	if curveName == "" {
+		return PrivateKey{}, errors.New("x509: missing elliptic curve OID")
+	}
+	c, _, ok := ecdsaCurveByName(curveName)
+	if !ok {
+		return PrivateKey{}, errors.New("x509: unsupported elliptic curve")
+	}
+	if len(privBytes) > c.Size() {
+		return PrivateKey{}, errors.New("x509: invalid EC private key length")
+	}
+	// Normalize to exact curve size and validate scalar in [1, n-1].
+	d := make([]byte, c.Size())
+	copy(d[c.Size()-len(privBytes):], privBytes)
+	pub := check ecdsa.PublicKey(c, d)
+	// Optional [1] EXPLICIT publicKey: if present, verify it matches derived public key.
+	hasPub := false
+	var pubEl asn1.String = asn1.String{}
+	if !seq.ReadOptionalASN1(&pubEl, &hasPub, asn1.Tag(1).Constructed().ContextSpecific()) {
+		return PrivateKey{}, errors.New("x509: invalid EC private key publicKey")
+	}
+	if hasPub {
+		pubBytes := []byte{}
+		if !pubEl.ReadASN1BitStringAsBytes(&pubBytes) || !pubEl.Empty() {
+			return PrivateKey{}, errors.New("x509: invalid EC private key publicKey bit string")
+		}
+		if string(pubBytes) != string(pub) {
+			return PrivateKey{}, errors.New("x509: EC private key publicKey mismatch")
+		}
+	}
+	if !seq.Empty() {
+		return PrivateKey{}, errors.New("x509: trailing data in EC private key")
+	}
+	return PrivateKey{Algorithm: ECDSA, Curve: curveName, Key: d}, nil
+}
+
+// ParseECPrivateKey parses an ECDSA private key in SEC 1, ASN.1 DER form.
+func ParseECPrivateKey(der []byte) (PrivateKey, error) {
+	return parseECPrivateKeyWithCurve(der, "")
+}
+
+// MarshalPKCS8PrivateKey marshals an ECDSA or Ed25519 PrivateKey into PKCS#8, ASN.1 DER form.
+func MarshalPKCS8PrivateKey(key PrivateKey) ([]byte, error) {
+	alg := asn1.NewBuilder()
+	var inner []byte = nil
+	if key.Algorithm == ECDSA {
+		_, oid, ok := ecdsaCurveByName(key.Curve)
+		if !ok {
+			return nil, errors.New("x509: unsupported ECDSA curve " + key.Curve)
+		}
+		alg.AddASN1ObjectIdentifier(oidPublicKeyECDSA())
+		alg.AddASN1ObjectIdentifier(oid)
+		inner = check marshalECPrivateKeyWithOID(key, false)
+	} else if key.Algorithm == Ed25519 {
+		if len(key.Key) != ed25519.PrivateKeySize {
+			return nil, errors.New("x509: invalid Ed25519 private key length")
+		}
+		alg.AddASN1ObjectIdentifier(oidPublicKeyEd25519())
+		// RFC 8410: CurvePrivateKey ::= OCTET STRING (the 32-byte seed) inside PKCS#8 OCTET STRING.
+		seedB := asn1.NewBuilder()
+		seedB.AddASN1OctetString(key.Key[:ed25519.SeedSize])
+		inner = check seedB.Bytes()
+	} else {
+		return nil, errors.New("x509: unsupported private key algorithm " + key.Algorithm.String())
+	}
+	algDER := check alg.Bytes()
+	body := asn1.NewBuilder()
+	body.AddASN1Int(0)
+	body.AddASN1(asn1.SEQUENCE, algDER)
+	body.AddASN1OctetString(inner)
+	bodyDER := check body.Bytes()
+	out := asn1.NewBuilder()
+	out.AddASN1(asn1.SEQUENCE, bodyDER)
+	return out.Bytes()
+}
+
+// ParsePKCS8PrivateKey parses an unencrypted private key in PKCS#8, ASN.1 DER form (ECDSA or Ed25519).
+func ParsePKCS8PrivateKey(der []byte) (PrivateKey, error) {
+	s := asn1.String(der)
+	var seq asn1.String = asn1.String{}
+	if !s.ReadASN1(&seq, asn1.SEQUENCE) || !s.Empty() {
+		return PrivateKey{}, errors.New("x509: failed to parse PKCS#8 private key")
+	}
+	ver := 0
+	if !seq.ReadASN1Integer(&ver) || ver != 0 {
+		return PrivateKey{}, errors.New("x509: unsupported PKCS#8 version")
+	}
+	ai, ok := readAI(&seq)
+	if !ok {
+		return PrivateKey{}, errors.New("x509: invalid PKCS#8 algorithm identifier")
+	}
+	privBytes := []byte{}
+	if !seq.ReadASN1Bytes(&privBytes, asn1.OCTET_STRING) {
+		return PrivateKey{}, errors.New("x509: invalid PKCS#8 private key bytes")
+	}
+	if ai.algorithm.Equal(oidPublicKeyECDSA()) {
+		if !ai.hasParams {
+			return PrivateKey{}, errors.New("x509: missing EC curve parameters in PKCS#8")
+		}
+		ps := asn1.String(ai.params)
+		var curveOID asn1.ObjectIdentifier = asn1.ObjectIdentifier{}
+		if !ps.ReadASN1ObjectIdentifier(&curveOID) || !ps.Empty() {
+			return PrivateKey{}, errors.New("x509: invalid EC curve parameters in PKCS#8")
+		}
+		curveName, _, cok := curveNameByOID(curveOID)
+		if !cok {
+			return PrivateKey{}, errors.New("x509: unsupported elliptic curve")
+		}
+		return parseECPrivateKeyWithCurve(privBytes, curveName)
+	}
+	if ai.algorithm.Equal(oidPublicKeyEd25519()) {
+		if ai.hasParams && len(ai.params) != 0 {
+			return PrivateKey{}, errors.New("x509: Ed25519 PKCS#8 key contains parameters")
+		}
+		ps := asn1.String(privBytes)
+		seed := []byte{}
+		if !ps.ReadASN1Bytes(&seed, asn1.OCTET_STRING) || !ps.Empty() || len(seed) != ed25519.SeedSize {
+			return PrivateKey{}, errors.New("x509: invalid Ed25519 private key")
+		}
+		return PrivateKey{Algorithm: Ed25519, Curve: "", Key: ed25519.NewKeyFromSeed(seed)}, nil
+	}
+	return PrivateKey{}, errors.New("x509: PKCS#8 wrapping contained private key with unknown algorithm")
+}

@@ -6,6 +6,8 @@ package x509
 
 import (
 	"sgo"
+	"std/crypto/ed25519"
+	"std/encoding/asn1"
 	"std/errors"
 )
 
@@ -44,6 +46,90 @@ func TestMalformed(t *sgo.T) error {
 	_, err := ParseCertificate([]byte{0x30, 0x03, 0x02, 0x01, 0x01})
 	if err == nil || err.Error() != "x509: malformed tbs certificate" {
 		return errors.New("unexpected parse result")
+	}
+	return nil
+}
+
+func TestKeysCSRAndCertificateCreate(t *sgo.T) error {
+	// Deterministic test private keys (ECDSA P-256 CA + Ed25519 leaf).
+	caScalar := make([]byte, 32)
+	caScalar[31] = 7
+	caPriv := PrivateKey{Algorithm: ECDSA, Curve: "P-256", Key: caScalar}
+	caPub := check caPriv.Public()
+
+	// PKCS#8 and SEC1 round-trips for ECDSA.
+	p8 := check MarshalPKCS8PrivateKey(caPriv)
+	caPriv2 := check ParsePKCS8PrivateKey(p8)
+	if caPriv2.Algorithm != ECDSA || caPriv2.Curve != "P-256" || string(caPriv2.Key) != string(caPriv.Key) {
+		return errors.New("ECDSA PKCS#8 roundtrip mismatch")
+	}
+	sec1 := check MarshalECPrivateKey(caPriv)
+	caPriv3 := check ParseECPrivateKey(sec1)
+	if caPriv3.Curve != "P-256" || string(caPriv3.Key) != string(caPriv.Key) {
+		return errors.New("ECDSA SEC1 roundtrip mismatch")
+	}
+	spki := check MarshalPKIXPublicKey(caPub)
+	caPub2 := check ParsePKIXPublicKey(spki)
+	if caPub2.Algorithm != ECDSA || caPub2.Curve != "P-256" || string(caPub2.Key) != string(caPub.Key) {
+		return errors.New("ECDSA SPKI roundtrip mismatch")
+	}
+
+	// Ed25519 PKCS#8 + SPKI round-trip.
+	seed := make([]byte, 32)
+	seed[0] = 9
+	leafPriv := PrivateKey{Algorithm: Ed25519, Curve: "", Key: ed25519.NewKeyFromSeed(seed)}
+	leafPub := check leafPriv.Public()
+	ep8 := check MarshalPKCS8PrivateKey(leafPriv)
+	leafPriv2 := check ParsePKCS8PrivateKey(ep8)
+	if leafPriv2.Algorithm != Ed25519 || string(leafPriv2.Key) != string(leafPriv.Key) {
+		return errors.New("Ed25519 PKCS#8 roundtrip mismatch")
+	}
+
+	// Self-signed CA certificate.
+	now := 1767323045
+	caTmpl := &Certificate{
+		SerialNumber:          []byte{1},
+		Subject:               Name{CommonName: "Test Root CA", Organization: []string{"S-Go"}},
+		NotBefore:             now - 3600,
+		NotAfter:              now + 86400,
+		KeyUsage:              KeyUsageCertSign | KeyUsageCRLSign,
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+		SubjectKeyId:          []byte{1, 2, 3, 4},
+	}
+	caDER := check CreateCertificate(caTmpl, nil, caPub, caPriv)
+	caCert := check ParseCertificate(caDER)
+
+	// Leaf certificate signed by CA with DNS + IP SANs + custom extension.
+	leafTmpl := &Certificate{
+		SerialNumber: []byte{2},
+		Subject:      Name{CommonName: "api.example.test"},
+		NotBefore:    now - 3600,
+		NotAfter:     now + 86400,
+		KeyUsage:     KeyUsageDigitalSignature,
+		ExtKeyUsage:  []ExtKeyUsage{ExtKeyUsageServerAuth},
+		DNSNames:     []string{"api.example.test"},
+		IPAddresses:  [][]byte{{127, 0, 0, 1}},
+		Extensions:   []Extension{{Id: asn1.ObjectIdentifier{1, 3, 6, 1, 5, 5, 7, 1, 31}, Critical: false, Value: []byte{0x04, 0x02, 0xaa, 0xbb}}},
+	}
+	leafDER := check CreateCertificate(leafTmpl, caCert, leafPub, caPriv)
+	leafCert := check ParseCertificate(leafDER)
+
+	pool := NewCertPool()
+	pool.AddCert(caCert)
+	opts := VerifyOptions{DNSName: "api.example.test", Roots: pool, CurrentTime: now}
+	_ = check leafCert.Verify(opts)
+	if err := leafCert.VerifyHostname("127.0.0.1"); err != nil {
+		return errors.New("IP SAN verify failed: " + err.Error())
+	}
+
+	// PKCS#10 CSR creation.
+	csrDER := check CreateCertificateRequest(&CertificateRequest{
+		Subject:  Name{CommonName: "api.example.test"},
+		DNSNames: []string{"api.example.test", "www.example.test"},
+	}, leafPriv)
+	if len(csrDER) < 40 || csrDER[0] != 0x30 {
+		return errors.New("invalid CSR DER")
 	}
 	return nil
 }

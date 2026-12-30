@@ -1617,3 +1617,27 @@ Context: Real-time web applications and reverse proxies (such as `unweb`) need R
 - Full RFC 6455 framing: mandatory client masking using caller-supplied `*sgo.Entropy` (deterministic in `sgo lab`), 7/16/64-bit payload lengths (MSB zero check), multi-frame fragmentation with interleaved control frames, RSV/reserved-opcode rejection, UTF-8 validation for text and close reasons, RFC 6455 §7.4.1 close status validation, and `MaxMessageBytes` enforced before allocation.
 - Both unified `*Conn` (with `Handshake` client upgrade, `Accept` server upgrade over `*http.ResponseWriter`, `NewClientConn`, `NewServerConn`, automatic Ping→Pong and Close echo) AND split `*Reader` / `*Writer` (`NewReader(r, leftover, isClient, cfg)` and `NewWriter(w, ent, isClient)`) so callers holding a shared `*sgo.Conn` can run concurrent reader and writer tasks inside a `nursery`.
 - Checked against live Go HTTP/1.1 & RFC 6455 peers (`sgo/scripts/test-std-ws.py`) and frozen as spec `0.28.0`.
+
+## D211 — `std/crypto/ecdsa`: constant-time RFC 6979 signing and key generation · APPROVED 2026-12-29 (user)
+
+Context: W27 delivered ECDSA verification (`SGO-STD-025`), but TLS 1.3 servers, ACME clients, and certificate/CSR generation require ECDSA private key generation, public key derivation, and signing on NIST curves (especially P-256 and P-384).
+
+**Decision.** Amend `SGO-STD-025` (v2) to add `(*Curve).Size() int`, `GenerateKey(c *Curve, ent *sgo.Entropy) ([]byte, error)` (FIPS 186-5 rejection sampling), `PublicKey(c *Curve, priv []byte) ([]byte, error)`, `Sign(c *Curve, priv []byte, hash []byte) ([]byte, []byte, error)`, and `SignASN1(c *Curve, priv []byte, hash []byte) ([]byte, error)`. Secret scalar multiplication uses a constant-time Montgomery ladder over the complete addition formulas with branchless `bits.Sub64` selection; signing uses deterministic RFC 6979 (HMAC-DRBG over SHA-256/SHA-384/SHA-512), eliminating nonce-reuse failure modes and ensuring deterministic replay in `sgo lab`.
+
+## D212 — `std/encoding/asn1`: reflection-free DER builder · APPROVED 2026-12-29 (user)
+
+Context: W27 delivered the reading half of DER ASN.1 (`SGO-STD-028`). Marshaling PKCS#8/SEC1 private keys, SPKI public keys, PKCS#10 CSRs, and X.509 v3 certificates requires canonical DER writing without reflection (`SGO-REFLECT-001`).
+
+**Decision.** Amend `SGO-STD-028` (v2) to add a reflection-free DER `Builder` (`NewBuilder`, `Bytes`, `AddBytes`, `AddASN1`, `AddASN1Boolean`, `AddASN1Int`, `AddASN1BigIntBytes`, `AddASN1ObjectIdentifier`, `AddASN1BitString`, `AddASN1BitStringBytes`, `AddASN1OctetString`, `AddASN1NULL`, `AddASN1String`, `AddASN1UTCTime`, `AddASN1GeneralizedTime`, `AddASN1Time`), producing minimal DER encodings that round-trip identically through `asn1.String` and Go's `encoding/asn1`.
+
+## D213 — `std/crypto/x509`: private keys, CSRs, and X.509 v3 certificate creation · APPROVED 2026-12-29 (user)
+
+Context: TLS servers and ACME clients (such as `unweb`) need to load/persist PEM private keys (PKCS#8 and SEC1), create PKCS#10 CSRs, and mint self-signed or CA-signed X.509 v3 certificates (including custom critical extensions such as ACME `tls-alpn-01`).
+
+**Decision.** Amend `SGO-STD-029` (v4) to add `PrivateKey` (`Algorithm`, `Curve`, `Key`, `Public()`), `GenerateECDSAKey`, `GenerateEd25519Key`, `ParsePKCS8PrivateKey`, `MarshalPKCS8PrivateKey`, `ParseECPrivateKey`, `MarshalECPrivateKey`, `ParsePKIXPublicKey`, `MarshalPKIXPublicKey`, `CertificateRequest`, `CreateCertificateRequest`, and `CreateCertificate` (ECDSA P-224/P-256/P-384/P-521 and Ed25519). Outputs are verified against Go's `crypto/x509`.
+
+## D214 — `std/crypto/tls`: TLS 1.3 server with SNI selection and ALPN · APPROVED 2026-12-29 (user)
+
+Context: W28 delivered the TLS 1.3 client (`SGO-STD-031`), leaving HTTPS / WSS termination impossible in S-Go without an external reverse proxy. Server applications (such as `unweb`) also need dynamic SNI certificate selection (for multi-domain hosting, live ACME reload, and `acme-tls/1` challenges).
+
+**Decision.** Amend `SGO-STD-031` (v3) to add `Certificate`, `LoadX509KeyPair(certPEM, keyPEM []byte)`, `ClientHelloInfo`, `CertSelector` interface (`SelectCertificate(ClientHelloInfo) (Certificate, error)` — copyable across connection tasks via `sgo.Copy`, carrying channels to a cert manager without closures or shared mutable state), `ServerConfig`, `Server(c *sgo.Conn, ent *sgo.Entropy, cfg ServerConfig) (*Conn, error)`, and `(*Conn).ServerName() string`. Supports TLS 1.3 (`TLS_AES_128_GCM_SHA256`, `TLS_CHACHA20_POLY1305_SHA256`, `TLS_AES_256_GCM_SHA384`), X25519 with HelloRetryRequest fallback when the client supports X25519 without sending an initial share, ECDSA P-256/P-384/P-521 and Ed25519 server certificates, SNI and ALPN negotiation, and full bidirectional interop with Go's `crypto/tls` client and S-Go's `tls.Client`.

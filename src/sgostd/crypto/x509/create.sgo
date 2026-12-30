@@ -1,0 +1,450 @@
+// Copyright 2026 The S-Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+// PKCS#10 Certificate Signing Request (CreateCertificateRequest) and X.509 v3 certificate
+// creation (CreateCertificate) for ECDSA and Ed25519 keys (SGO-STD-029 v4, D213).
+
+package x509
+
+import (
+	"std/crypto/ecdsa"
+	"std/crypto/ed25519"
+	"std/crypto/sha256"
+	"std/crypto/sha512"
+	"std/encoding/asn1"
+	"std/errors"
+)
+
+// CertificateRequest is a template for creating a PKCS#10 DER certificate signing request.
+type CertificateRequest struct {
+	Subject         Name
+	DNSNames        []string
+	EmailAddresses  []string
+	IPAddresses     [][]byte
+	URIs            []string
+	ExtraExtensions []Extension
+}
+
+func appendATV(dst *asn1.Builder, oid asn1.ObjectIdentifier, val string, forcePrintable bool) error {
+	atv := asn1.NewBuilder()
+	atv.AddASN1ObjectIdentifier(oid)
+	tag := asn1.UTF8String
+	if forcePrintable {
+		tag = asn1.PrintableString
+	} else {
+		printable := len(val) > 0
+		for i := 0; i < len(val); i++ {
+			if !isPrintable(val[i]) {
+				printable = false
+				break
+			}
+		}
+		if printable {
+			tag = asn1.PrintableString
+		}
+	}
+	atv.AddASN1String(tag, val)
+	atvDER := check atv.Bytes()
+	seqB := asn1.NewBuilder()
+	seqB.AddASN1(asn1.SEQUENCE, atvDER)
+	seqDER := check seqB.Bytes()
+	dst.AddASN1(asn1.SET, seqDER)
+	return nil
+}
+
+func marshalName(n Name) ([]byte, error) {
+	b := asn1.NewBuilder()
+	for i := 0; i < len(n.Country); i++ {
+		check appendATV(b, asn1.ObjectIdentifier{2, 5, 4, 6}, n.Country[i], true)
+	}
+	for i := 0; i < len(n.Organization); i++ {
+		check appendATV(b, asn1.ObjectIdentifier{2, 5, 4, 10}, n.Organization[i], false)
+	}
+	for i := 0; i < len(n.OrganizationalUnit); i++ {
+		check appendATV(b, asn1.ObjectIdentifier{2, 5, 4, 11}, n.OrganizationalUnit[i], false)
+	}
+	for i := 0; i < len(n.Locality); i++ {
+		check appendATV(b, asn1.ObjectIdentifier{2, 5, 4, 7}, n.Locality[i], false)
+	}
+	for i := 0; i < len(n.Province); i++ {
+		check appendATV(b, asn1.ObjectIdentifier{2, 5, 4, 8}, n.Province[i], false)
+	}
+	for i := 0; i < len(n.StreetAddress); i++ {
+		check appendATV(b, asn1.ObjectIdentifier{2, 5, 4, 9}, n.StreetAddress[i], false)
+	}
+	for i := 0; i < len(n.PostalCode); i++ {
+		check appendATV(b, asn1.ObjectIdentifier{2, 5, 4, 17}, n.PostalCode[i], false)
+	}
+	if n.SerialNumber != "" {
+		check appendATV(b, asn1.ObjectIdentifier{2, 5, 4, 5}, n.SerialNumber, false)
+	}
+	if n.CommonName != "" {
+		check appendATV(b, asn1.ObjectIdentifier{2, 5, 4, 3}, n.CommonName, false)
+	}
+	for i := 0; i < len(n.Names); i++ {
+		check appendATV(b, n.Names[i].Type, n.Names[i].Value, false)
+	}
+	inner := check b.Bytes()
+	out := asn1.NewBuilder()
+	out.AddASN1(asn1.SEQUENCE, inner)
+	return out.Bytes()
+}
+
+func isEmptyName(n Name) bool {
+	return len(n.Country) == 0 && len(n.Organization) == 0 && len(n.OrganizationalUnit) == 0 &&
+		len(n.Locality) == 0 && len(n.Province) == 0 && len(n.StreetAddress) == 0 &&
+		len(n.PostalCode) == 0 && n.SerialNumber == "" && n.CommonName == "" && len(n.Names) == 0
+}
+
+func marshalSAN(dns, emails []string, ips [][]byte, uris []string) ([]byte, error) {
+	b := asn1.NewBuilder()
+	for i := 0; i < len(dns); i++ {
+		b.AddASN1(asn1.Tag(2).ContextSpecific(), []byte(dns[i]))
+	}
+	for i := 0; i < len(emails); i++ {
+		b.AddASN1(asn1.Tag(1).ContextSpecific(), []byte(emails[i]))
+	}
+	for i := 0; i < len(ips); i++ {
+		ip := ips[i]
+		if len(ip) != 4 && len(ip) != 16 {
+			return nil, errors.New("x509: invalid IP address length in SAN")
+		}
+		b.AddASN1(asn1.Tag(7).ContextSpecific(), ip)
+	}
+	for i := 0; i < len(uris); i++ {
+		b.AddASN1(asn1.Tag(6).ContextSpecific(), []byte(uris[i]))
+	}
+	inner := check b.Bytes()
+	out := asn1.NewBuilder()
+	out.AddASN1(asn1.SEQUENCE, inner)
+	return out.Bytes()
+}
+
+func appendExtension(dst *asn1.Builder, ext Extension) error {
+	e := asn1.NewBuilder()
+	e.AddASN1ObjectIdentifier(ext.Id)
+	if ext.Critical {
+		e.AddASN1Boolean(true)
+	}
+	e.AddASN1OctetString(ext.Value)
+	ed := check e.Bytes()
+	dst.AddASN1(asn1.SEQUENCE, ed)
+	return nil
+}
+
+func hasExtOID(exts []Extension, oid asn1.ObjectIdentifier) bool {
+	for i := 0; i < len(exts); i++ {
+		if exts[i].Id.Equal(oid) {
+			return true
+		}
+	}
+	return false
+}
+
+func sigAlgorithmDER(priv PrivateKey) ([]byte, error) {
+	if priv.Algorithm == Ed25519 {
+		if len(priv.Key) != ed25519.PrivateKeySize {
+			return nil, errors.New("x509: invalid Ed25519 private key")
+		}
+		alg := asn1.NewBuilder()
+		alg.AddASN1ObjectIdentifier(oidPublicKeyEd25519())
+		algBody := check alg.Bytes()
+		algSeq := asn1.NewBuilder()
+		algSeq.AddASN1(asn1.SEQUENCE, algBody)
+		return algSeq.Bytes()
+	}
+	if priv.Algorithm == ECDSA {
+		_, _, ok := ecdsaCurveByName(priv.Curve)
+		if !ok {
+			return nil, errors.New("x509: unsupported ECDSA curve " + priv.Curve)
+		}
+		sigOID := asn1.ObjectIdentifier{1, 2, 840, 10045, 4, 3, 2}
+		if priv.Curve == "P-384" {
+			sigOID = asn1.ObjectIdentifier{1, 2, 840, 10045, 4, 3, 3}
+		} else if priv.Curve == "P-521" {
+			sigOID = asn1.ObjectIdentifier{1, 2, 840, 10045, 4, 3, 4}
+		}
+		alg := asn1.NewBuilder()
+		alg.AddASN1ObjectIdentifier(sigOID)
+		algBody := check alg.Bytes()
+		algSeq := asn1.NewBuilder()
+		algSeq.AddASN1(asn1.SEQUENCE, algBody)
+		return algSeq.Bytes()
+	}
+	return nil, errors.New("x509: unsupported signing key algorithm " + priv.Algorithm.String())
+}
+
+func signTBS(priv PrivateKey, tbs []byte) ([]byte, error) {
+	if priv.Algorithm == Ed25519 {
+		if len(priv.Key) != ed25519.PrivateKeySize {
+			return nil, errors.New("x509: invalid Ed25519 private key")
+		}
+		return ed25519.Sign(priv.Key, tbs), nil
+	}
+	if priv.Algorithm == ECDSA {
+		c, _, ok := ecdsaCurveByName(priv.Curve)
+		if !ok {
+			return nil, errors.New("x509: unsupported ECDSA curve " + priv.Curve)
+		}
+		var dig []byte = nil
+		if priv.Curve == "P-384" {
+			d := sha512.Sum384(tbs)
+			dig = d[:]
+		} else if priv.Curve == "P-521" {
+			d := sha512.Sum512(tbs)
+			dig = d[:]
+		} else {
+			d := sha256.Sum256(tbs)
+			dig = d[:]
+		}
+		return ecdsa.SignASN1(c, priv.Key, dig)
+	}
+	return nil, errors.New("x509: unsupported signing key algorithm " + priv.Algorithm.String())
+}
+
+// CreateCertificateRequest creates a DER-encoded PKCS#10 certificate signing request signed by
+// priv (ECDSA P-224/P-256/P-384/P-521 or Ed25519).
+func CreateCertificateRequest(template *CertificateRequest, priv PrivateKey) ([]byte, error) {
+	if template == nil {
+		return nil, errors.New("x509: nil CertificateRequest template")
+	}
+	pub := check priv.Public()
+	spki := check MarshalPKIXPublicKey(pub)
+	subj := check marshalName(template.Subject)
+
+	exts := []Extension{}
+	for i := 0; i < len(template.ExtraExtensions); i++ {
+		exts = append(exts, template.ExtraExtensions[i])
+	}
+	oidSAN := asn1.ObjectIdentifier{2, 5, 29, 17}
+	if !hasExtOID(exts, oidSAN) && (len(template.DNSNames) > 0 || len(template.EmailAddresses) > 0 || len(template.IPAddresses) > 0 || len(template.URIs) > 0) {
+		sanVal := check marshalSAN(template.DNSNames, template.EmailAddresses, template.IPAddresses, template.URIs)
+		exts = append(exts, Extension{Id: oidSAN, Critical: false, Value: sanVal})
+	}
+
+	attrs := asn1.NewBuilder()
+	if len(exts) > 0 {
+		extSeq := asn1.NewBuilder()
+		for i := 0; i < len(exts); i++ {
+			check appendExtension(extSeq, exts[i])
+		}
+		extSeqBody := check extSeq.Bytes()
+		extWrap := asn1.NewBuilder()
+		extWrap.AddASN1(asn1.SEQUENCE, extSeqBody)
+		extWrapDER := check extWrap.Bytes()
+
+		attr := asn1.NewBuilder()
+		// pkcs-9-at-extensionRequest: 1.2.840.113549.1.9.14
+		attr.AddASN1ObjectIdentifier(asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 9, 14})
+		attr.AddASN1(asn1.SET, extWrapDER)
+		attrBody := check attr.Bytes()
+		attrs.AddASN1(asn1.SEQUENCE, attrBody)
+	}
+	attrsDER := check attrs.Bytes()
+
+	cri := asn1.NewBuilder()
+	cri.AddASN1Int(0)
+	cri.AddBytes(subj)
+	cri.AddBytes(spki)
+	cri.AddASN1(asn1.Tag(0).Constructed().ContextSpecific(), attrsDER)
+	criBody := check cri.Bytes()
+	criWrap := asn1.NewBuilder()
+	criWrap.AddASN1(asn1.SEQUENCE, criBody)
+	criDER := check criWrap.Bytes()
+
+	algDER := check sigAlgorithmDER(priv)
+	sig := check signTBS(priv, criDER)
+
+	csr := asn1.NewBuilder()
+	csr.AddBytes(criDER)
+	csr.AddBytes(algDER)
+	csr.AddASN1BitStringBytes(sig)
+	csrBody := check csr.Bytes()
+	out := asn1.NewBuilder()
+	out.AddASN1(asn1.SEQUENCE, csrBody)
+	return out.Bytes()
+}
+
+func marshalKeyUsage(ku KeyUsage) ([]byte, error) {
+	u := int(ku)
+	var b0 byte = 0
+	var b1 byte = 0
+	bitLen := 0
+	one := 1
+	for i := 0; i < 9; i++ {
+		if (u>>i)&1 != 0 {
+			bitLen = i + 1
+			if i < 8 {
+				b0 = b0 | byte(one<<(7-i))
+			} else {
+				b1 = b1 | byte(one<<(15-i))
+			}
+		}
+	}
+	bytes := []byte{b0}
+	if bitLen > 8 {
+		bytes = []byte{b0, b1}
+	}
+	b := asn1.NewBuilder()
+	b.AddASN1BitString(asn1.BitString{Bytes: bytes, BitLength: bitLen})
+	return b.Bytes()
+}
+
+func marshalExtKeyUsage(ekus []ExtKeyUsage, unknown []asn1.ObjectIdentifier) ([]byte, error) {
+	oids := extKeyUsageOIDs()
+	b := asn1.NewBuilder()
+	for i := 0; i < len(ekus); i++ {
+		idx := int(ekus[i])
+		if idx < 0 || idx >= len(oids) {
+			return nil, errors.New("x509: unknown ExtKeyUsage value")
+		}
+		b.AddASN1ObjectIdentifier(oids[idx])
+	}
+	for i := 0; i < len(unknown); i++ {
+		b.AddASN1ObjectIdentifier(unknown[i])
+	}
+	inner := check b.Bytes()
+	out := asn1.NewBuilder()
+	out.AddASN1(asn1.SEQUENCE, inner)
+	return out.Bytes()
+}
+
+func marshalBasicConstraints(isCA bool, maxPathLen int, maxPathLenZero bool) ([]byte, error) {
+	b := asn1.NewBuilder()
+	if isCA {
+		b.AddASN1Boolean(true)
+		if maxPathLen > 0 || (maxPathLen == 0 && maxPathLenZero) {
+			b.AddASN1Int(maxPathLen)
+		}
+	}
+	inner := check b.Bytes()
+	out := asn1.NewBuilder()
+	out.AddASN1(asn1.SEQUENCE, inner)
+	return out.Bytes()
+}
+
+func isAllZero(b []byte) bool {
+	for i := 0; i < len(b); i++ {
+		if b[i] != 0 {
+			return false
+		}
+	}
+	return true
+}
+
+// CreateCertificate creates a DER-encoded X.509 v3 certificate from template, signed by parent
+// (or self-signed when parent is nil) using priv for subject public key pub. template.SerialNumber
+// must be a positive big-endian byte slice; times (NotBefore, NotAfter) are UTC Unix seconds.
+func CreateCertificate(template *Certificate, parent *Certificate, pub PublicKey, priv PrivateKey) ([]byte, error) {
+	if template == nil {
+		return nil, errors.New("x509: nil Certificate template")
+	}
+	if len(template.SerialNumber) == 0 || template.SerialNumberNegative || isAllZero(template.SerialNumber) {
+		return nil, errors.New("x509: SerialNumber must be positive")
+	}
+	spki := check MarshalPKIXPublicKey(pub)
+	subjDER := check marshalName(template.Subject)
+	var issuerDER []byte = subjDER
+	if parent != nil {
+		if len(parent.RawSubject) > 0 {
+			issuerDER = parent.RawSubject
+		} else {
+			issuerDER = check marshalName(parent.Subject)
+		}
+	}
+
+	// Build extensions list (template.Extensions take precedence if they specify a standard OID).
+	exts := []Extension{}
+	for i := 0; i < len(template.Extensions); i++ {
+		exts = append(exts, template.Extensions[i])
+	}
+	oidKeyUsage := asn1.ObjectIdentifier{2, 5, 29, 15}
+	if template.KeyUsage != 0 && !hasExtOID(exts, oidKeyUsage) {
+		val := check marshalKeyUsage(template.KeyUsage)
+		exts = append(exts, Extension{Id: oidKeyUsage, Critical: true, Value: val})
+	}
+	oidEKU := asn1.ObjectIdentifier{2, 5, 29, 37}
+	if (len(template.ExtKeyUsage) > 0 || len(template.UnknownExtKeyUsage) > 0) && !hasExtOID(exts, oidEKU) {
+		val := check marshalExtKeyUsage(template.ExtKeyUsage, template.UnknownExtKeyUsage)
+		exts = append(exts, Extension{Id: oidEKU, Critical: false, Value: val})
+	}
+	oidBC := asn1.ObjectIdentifier{2, 5, 29, 19}
+	if template.BasicConstraintsValid && !hasExtOID(exts, oidBC) {
+		val := check marshalBasicConstraints(template.IsCA, template.MaxPathLen, template.MaxPathLenZero)
+		exts = append(exts, Extension{Id: oidBC, Critical: true, Value: val})
+	}
+	oidSKI := asn1.ObjectIdentifier{2, 5, 29, 14}
+	if len(template.SubjectKeyId) > 0 && !hasExtOID(exts, oidSKI) {
+		skB := asn1.NewBuilder()
+		skB.AddASN1OctetString(template.SubjectKeyId)
+		val := check skB.Bytes()
+		exts = append(exts, Extension{Id: oidSKI, Critical: false, Value: val})
+	}
+	oidAKI := asn1.ObjectIdentifier{2, 5, 29, 35}
+	aki := template.AuthorityKeyId
+	if len(aki) == 0 && parent != nil && len(parent.SubjectKeyId) > 0 {
+		aki = parent.SubjectKeyId
+	}
+	if len(aki) > 0 && !hasExtOID(exts, oidAKI) {
+		akInner := asn1.NewBuilder()
+		akInner.AddASN1(asn1.Tag(0).ContextSpecific(), aki)
+		akBody := check akInner.Bytes()
+		akSeq := asn1.NewBuilder()
+		akSeq.AddASN1(asn1.SEQUENCE, akBody)
+		val := check akSeq.Bytes()
+		exts = append(exts, Extension{Id: oidAKI, Critical: false, Value: val})
+	}
+	oidSAN := asn1.ObjectIdentifier{2, 5, 29, 17}
+	if !hasExtOID(exts, oidSAN) && (len(template.DNSNames) > 0 || len(template.EmailAddresses) > 0 || len(template.IPAddresses) > 0 || len(template.URIs) > 0) {
+		val := check marshalSAN(template.DNSNames, template.EmailAddresses, template.IPAddresses, template.URIs)
+		exts = append(exts, Extension{Id: oidSAN, Critical: isEmptyName(template.Subject), Value: val})
+	}
+
+	// Determine signature AlgorithmIdentifier before finalizing TBSCertificate.
+	algDER := check sigAlgorithmDER(priv)
+
+	verB := asn1.NewBuilder()
+	verB.AddASN1Int(2) // v3
+	verDER := check verB.Bytes()
+
+	valB := asn1.NewBuilder()
+	valB.AddASN1Time(template.NotBefore)
+	valB.AddASN1Time(template.NotAfter)
+	valDER := check valB.Bytes()
+
+	tbs := asn1.NewBuilder()
+	tbs.AddASN1(asn1.Tag(0).Constructed().ContextSpecific(), verDER)
+	tbs.AddASN1BigIntBytes(template.SerialNumber)
+	tbs.AddBytes(algDER)
+	tbs.AddBytes(issuerDER)
+	tbs.AddASN1(asn1.SEQUENCE, valDER)
+	tbs.AddBytes(subjDER)
+	tbs.AddBytes(spki)
+	if len(exts) > 0 {
+		extList := asn1.NewBuilder()
+		for i := 0; i < len(exts); i++ {
+			check appendExtension(extList, exts[i])
+		}
+		extBody := check extList.Bytes()
+		extSeq := asn1.NewBuilder()
+		extSeq.AddASN1(asn1.SEQUENCE, extBody)
+		extSeqDER := check extSeq.Bytes()
+		tbs.AddASN1(asn1.Tag(3).Constructed().ContextSpecific(), extSeqDER)
+	}
+	tbsBody := check tbs.Bytes()
+	tbsWrap := asn1.NewBuilder()
+	tbsWrap.AddASN1(asn1.SEQUENCE, tbsBody)
+	tbsDER := check tbsWrap.Bytes()
+
+	sig := check signTBS(priv, tbsDER)
+
+	cert := asn1.NewBuilder()
+	cert.AddBytes(tbsDER)
+	cert.AddBytes(algDER)
+	cert.AddASN1BitStringBytes(sig)
+	certBody := check cert.Bytes()
+	out := asn1.NewBuilder()
+	out.AddASN1(asn1.SEQUENCE, certBody)
+	return out.Bytes()
+}

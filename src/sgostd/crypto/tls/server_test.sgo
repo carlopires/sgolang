@@ -1,0 +1,85 @@
+// Copyright 2026 The S-Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package tls
+
+import (
+	"sgo"
+	"std/crypto/ed25519"
+	"std/crypto/x509"
+	"std/encoding/pem"
+	"std/errors"
+)
+
+func TestLoadX509KeyPair(t *sgo.T) error {
+	// ECDSA P-256 self-signed cert + PKCS#8 and SEC1 PEM round-trips.
+	d := make([]byte, 32)
+	d[31] = 11
+	priv := x509.PrivateKey{Algorithm: x509.ECDSA, Curve: "P-256", Key: d}
+	pub := check priv.Public()
+	now := 1767323045
+	certDER := check x509.CreateCertificate(&x509.Certificate{
+		SerialNumber: []byte{1},
+		Subject:      x509.Name{CommonName: "srv.test"},
+		NotBefore:    now - 60,
+		NotAfter:     now + 3600,
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		DNSNames:     []string{"srv.test"},
+	}, nil, pub, priv)
+	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Headers: map[string]string{}, Bytes: certDER})
+
+	p8DER := check x509.MarshalPKCS8PrivateKey(priv)
+	p8PEM := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Headers: map[string]string{}, Bytes: p8DER})
+	kp1 := check LoadX509KeyPair(certPEM, p8PEM)
+	if len(kp1.Certificate) != 1 || kp1.PrivateKey.Algorithm != x509.ECDSA || kp1.PrivateKey.Curve != "P-256" {
+		return errors.New("PKCS#8 LoadX509KeyPair mismatch")
+	}
+
+	sec1DER := check x509.MarshalECPrivateKey(priv)
+	sec1PEM := pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Headers: map[string]string{}, Bytes: sec1DER})
+	kp2 := check LoadX509KeyPair(certPEM, sec1PEM)
+	if len(kp2.Certificate) != 1 || kp2.PrivateKey.Curve != "P-256" {
+		return errors.New("SEC1 LoadX509KeyPair mismatch")
+	}
+
+	// Mismatched Ed25519 key against ECDSA cert must fail.
+	seed := make([]byte, 32)
+	seed[0] = 5
+	otherPriv := x509.PrivateKey{Algorithm: x509.Ed25519, Curve: "", Key: ed25519.NewKeyFromSeed(seed)}
+	otherDER := check x509.MarshalPKCS8PrivateKey(otherPriv)
+	otherPEM := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Headers: map[string]string{}, Bytes: otherDER})
+	if _, err := LoadX509KeyPair(certPEM, otherPEM); err == nil {
+		return errors.New("accepted mismatched private key")
+	}
+	return nil
+}
+
+func TestParseClientHelloRoundTrip(t *sgo.T) error {
+	ch := clientHello{
+		random:     make([]byte, 32),
+		sessionID:  []byte{1, 2, 3, 4},
+		serverName: "api.example.test",
+		keyShare:   make([]byte, 32),
+		alpn:       []string{"http/1.1", "acme-tls/1"},
+		cookie:     []byte{},
+		suites:     []int{0x1301, 0x1303},
+	}
+	raw := ch.marshal()
+	parsed, ok := parseClientHello(raw[4:])
+	if !ok {
+		return errors.New("parseClientHello failed")
+	}
+	if parsed.serverName != "api.example.test" || len(parsed.alpn) != 2 || parsed.alpn[0] != "http/1.1" || parsed.alpn[1] != "acme-tls/1" {
+		return errors.New("SNI/ALPN mismatch")
+	}
+	if !containsInt(parsed.versions, versionTLS13) || !containsInt(parsed.suites, 0x1303) {
+		return errors.New("versions/suites mismatch")
+	}
+	ks, have := findKeyShare(parsed.keyShares, groupX25519)
+	if !have || len(ks) != 32 {
+		return errors.New("key share mismatch")
+	}
+	return nil
+}

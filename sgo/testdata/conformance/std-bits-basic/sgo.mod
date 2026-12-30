@@ -1,3 +1,3 @@
 module example.com/std-bits-basic
 
-sgo 0.28.0
+sgo 0.29.0
