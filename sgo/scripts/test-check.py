@@ -98,6 +98,31 @@ def main():
             problems.append(f"multi-package: broken dependency: exit {r.returncode} {r.stderr!r}")
         if os.path.exists(os.path.join(tmp, "m")) or os.path.exists(os.path.join(tmp, "main")):
             problems.append("multi-package: sgo check wrote a binary")
+    # Multi-binary module: two cmd roots with overlapping and disjoint stdlib graphs must not
+    # collide on temp archive filenames in sgo check ./..., and a broken shared dependency must
+    # stop every dependent cleanly without spurious missing-archive errors.
+    with tempfile.TemporaryDirectory() as tmp:
+        os.makedirs(os.path.join(tmp, "cmd", "a"))
+        os.makedirs(os.path.join(tmp, "cmd", "b"))
+        os.makedirs(os.path.join(tmp, "pkg", "shared"))
+        ver = open(os.path.join(ROOT, "sgo", "spec", "VERSION")).read().strip()
+        open(os.path.join(tmp, "sgo.mod"), "w").write(f"module example.com/multibin\n\nsgo {ver}\n")
+        open(os.path.join(tmp, "pkg", "shared", "shared.sgo"), "w").write('package shared\n\nfunc Tag() string {\n\treturn "ok"\n}\n')
+        open(os.path.join(tmp, "cmd", "a", "main.sgo"), "w").write(
+            'package main\n\nimport (\n\t"example.com/multibin/pkg/shared"\n\t"sgo"\n\t"std/cli"\n)\n\n'
+            'func main(root *sgo.Context) error {\n\tapp := cli.New("a", shared.Tag())\n\treturn root.Stdout().WriteString(app.Usage())\n}\n'
+        )
+        open(os.path.join(tmp, "cmd", "b", "main.sgo"), "w").write(
+            'package main\n\nimport (\n\t"example.com/multibin/pkg/shared"\n\t"sgo"\n\t"std/cli"\n\t"std/log/slog"\n)\n\n'
+            'func main(root *sgo.Context) error {\n\tapp := cli.New("b", shared.Tag())\n\tline := slog.FormatRecord(slog.Options{}, 0, false, slog.LevelInfo, app.Name, nil)\n\treturn root.Stdout().WriteString(line)\n}\n'
+        )
+        r = subprocess.run([sgo, "check", "./..."], cwd=tmp, env=env, capture_output=True, text=True, timeout=120)
+        if r.returncode != 0 or r.stderr:
+            problems.append(f"multi-binary: clean ./... failed: exit {r.returncode} {r.stderr!r}")
+        open(os.path.join(tmp, "pkg", "shared", "shared.sgo"), "w").write('package shared\n\nfunc Tag() string {\n\treturn 42\n}\n')
+        r = subprocess.run([sgo, "check", "./..."], cwd=tmp, env=env, capture_output=True, text=True, timeout=120)
+        if r.returncode == 0 or not r.stderr.startswith("pkg/shared/shared.sgo:") or "cmd/b/" in r.stderr:
+            problems.append(f"multi-binary: broken shared dep: exit {r.returncode} {r.stderr!r}")
     for p in problems:
         print("test-check:", p)
     print(f"test-check: {n} cases, check and build agree; {len(problems)} problem(s)")

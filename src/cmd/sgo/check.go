@@ -85,6 +85,8 @@ func checkPackages(dirs []string, jsonOut bool) error {
 	defer os.RemoveAll(work)
 	env := t.toolEnv(goos, goarch)
 	done := map[string]bool{}
+	okMap := map[string]bool{}
+	seq := 0
 	failed := false
 	for _, rel := range rels {
 		pkgs, err := m.loadGraph(rel)
@@ -93,10 +95,14 @@ func checkPackages(dirs []string, jsonOut bool) error {
 		}
 		for _, p := range pkgs {
 			if done[p.path] {
+				if !okMap[p.path] {
+					break // a previously failed dependency stops this dependent too
+				}
 				continue
 			}
 			done[p.path] = true
-			out, ok, err := t.checkPkg(m, p, archives, work, env)
+			out, ok, err := t.checkPkg(m, p, seq, archives, work, env)
+			seq++
 			if err != nil {
 				return err
 			}
@@ -105,6 +111,7 @@ func checkPackages(dirs []string, jsonOut bool) error {
 			} else {
 				os.Stderr.Write(out)
 			}
+			okMap[p.path] = ok
 			if !ok {
 				failed = true
 				break // dependents of a package that does not check cannot be checked
@@ -119,8 +126,8 @@ func checkPackages(dirs []string, jsonOut bool) error {
 
 // checkPkg runs the front end on one package: the compiler with -sgocheck writes an archive with
 // only the package's export data, which its dependents import.
-func (t *toolchain) checkPkg(m *module, p *pkg, archives map[string]string, work string, env []string) ([]byte, bool, error) {
-	name := fmt.Sprintf("c%03d", p.order)
+func (t *toolchain) checkPkg(m *module, p *pkg, seq int, archives map[string]string, work string, env []string) ([]byte, bool, error) {
+	name := fmt.Sprintf("c%03d", seq)
 	importcfg := filepath.Join(work, name+".importcfg")
 	if err := writeImportcfg(importcfg, archives); err != nil {
 		return nil, false, err
