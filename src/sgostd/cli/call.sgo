@@ -21,11 +21,12 @@ type Call struct {
 }
 
 type value struct {
-	name string
-	kind Kind
-	set  bool
-	text string
-	list []string
+	name   string
+	kind   Kind
+	set    bool
+	text   string
+	list   []string
+	argIdx int
 }
 
 func (c *Call) get(name string, kind Kind) value {
@@ -51,8 +52,23 @@ func (c *Call) IsSet(name string) bool {
 	panic("cli: " + c.Command.Path() + " declares no flag or argument " + strconv.QuoteToASCII(name))
 }
 
+// ArgIndex returns the 0-based index in the args slice passed to Execute where the last value of
+// flag or positional argument name appeared as a standalone word, or -1 if it was unset, defaulted,
+// or supplied inline via --flag=value. Intended for S-Go path grants (root.ArgDir, root.OpenArg,
+// root.CreateArg).
+func (c *Call) ArgIndex(name string) int {
+	for _, v := range c.values {
+		if v.name == name {
+			return v.argIdx
+		}
+	}
+	panic("cli: " + c.Command.Path() + " declares no flag or argument " + strconv.QuoteToASCII(name))
+}
+
 // String returns the String flag or argument name.
-func (c *Call) String(name string) string { return c.get(name, String).text }
+func (c *Call) String(name string) string {
+	return c.get(name, String).text
+}
 
 // Int returns the Int flag or argument name.
 func (c *Call) Int(name string) int {
@@ -61,7 +77,9 @@ func (c *Call) Int(name string) int {
 }
 
 // Bool returns the Bool flag name.
-func (c *Call) Bool(name string) bool { return c.get(name, Bool).text == "true" }
+func (c *Call) Bool(name string) bool {
+	return c.get(name, Bool).text == "true"
+}
 
 // Duration returns the Duration flag or argument name.
 func (c *Call) Duration(name string) time.Duration {
@@ -112,13 +130,19 @@ func (c *Call) Text(name string) string {
 }
 
 // Print appends s to the command's output.
-func (c *Call) Print(s string) { _, _ = c.out.WriteString(s) }
+func (c *Call) Print(s string) {
+	_, _ = c.out.WriteString(s)
+}
 
 // Printf appends formatted text to the command's output (std/fmt).
-func (c *Call) Printf(format string, args []any) { _, _ = c.out.WriteString(fmt.Sprintf(format, args)) }
+func (c *Call) Printf(format string, args []any) {
+	_, _ = c.out.WriteString(fmt.Sprintf(format, args))
+}
 
 // Output returns what the command has printed.
-func (c *Call) Output() string { return c.out.String() }
+func (c *Call) Output() string {
+	return c.out.String()
+}
 
 func kindName(k Kind) string {
 	switch k {

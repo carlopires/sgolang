@@ -1,5 +1,5 @@
 module example.com/file-app-name-bad
 
-sgo 0.33.0
+sgo 0.34.0
 app Bad_Name
 grant dir config rw

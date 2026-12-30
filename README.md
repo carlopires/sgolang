@@ -45,10 +45,10 @@ This program is the conformance case
 
 ## Status
 
-Spec **0.33.0** (the current version is in [`sgo/spec/VERSION`](sgo/spec/VERSION)). The toolchain
+Spec **0.34.0** (the current version is in [`sgo/spec/VERSION`](sgo/spec/VERSION)). The toolchain
 (`sgo build`, `run`, `check`, `test`, `fmt`, `mod`, `lab`, `version`) works on darwin/arm64,
-linux/amd64, and linux/arm64. Work packages W00–W39 are complete (W11, fixed stacks, was
-investigated and not adopted); W26–W39 added checked `uint32`/`uint64`, pure-S-Go cryptography
+linux/amd64, and linux/arm64. Work packages W00–W40 are complete (W11, fixed stacks, was
+investigated and not adopted); W26–W40 added checked `uint32`/`uint64`, pure-S-Go cryptography
 (including constant-time RFC 6979 ECDSA signing and ASN.1 DER building), X.509 parsing, chain
 verification, key/CSR/certificate creation, a TLS 1.3 client, server, and QUIC-TLS handshake engine
 (with pinned Mozilla roots, dynamic SNI, ALPN, and HelloRetryRequest), seeded lab entropy,
@@ -60,8 +60,9 @@ wildcard hosts, directory-confined Unix wildcards `unix:DIR/*` and `unix:@runtim
 streams, flow control, RFC 9002 PTO recovery, and RFC 9221 datagrams), pure-S-Go HTTP/3 and
 WebTransport (`std/net/http3` with QPACK, streaming, trailers, Extended CONNECT, and multiplexed
 bidi/uni/datagram WebTransport sessions), `std/net/netip`, `std/time` UTC/RFC 3339, `std/net/url`,
-reflection-free `std/encoding/json`, `std/crypto/sha1`, RFC 6455 `std/net/websocket`, and
-structured JSON/logfmt logging (`std/log/slog`). The language is still evolving: each spec version
+reflection-free `std/encoding/json` (with typed field accessors), `std/crypto/sha1`, RFC 6455
+`std/net/websocket`, structured JSON/logfmt logging (`std/log/slog`), RFC 9562 UUIDs (`std/uuid`),
+and value-based CLIs (`std/cli`). The language is still evolving: each spec version
 is frozen, and changes are recorded in [`sgo/spec/CHANGELOG.md`](sgo/spec/CHANGELOG.md).
 
 ## Getting started

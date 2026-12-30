@@ -1,0 +1,58 @@
+// Conformance fixture for SGO-STD-044 (std/cli): command tree, PersistentFlags before and after
+// subcommands, (*Call).ArgIndex paired with root.OpenArg, Global Flags help rendering, and
+// unknown-flag error reporting.
+package main
+
+import (
+	"sgo"
+	"std/cli"
+	"std/errors"
+	"std/strings"
+)
+
+type inspectCmd struct{}
+
+func (inspectCmd) Run(ctx *sgo.Context, c *cli.Call) error {
+	idx := c.ArgIndex("file")
+	if idx < 0 {
+		return errors.New("expected non-negative ArgIndex for --file")
+	}
+	content := ""
+	nursery (n) {
+		f := check ctx.OpenArg(n, idx)
+		raw := check f.ReadAll(1024)
+		content = strings.TrimSpace(raw)
+	}
+	c.Printf("env=%s tag=%s verbose=%t content=%s", []any{
+		c.String("env"),
+		c.String("tag"),
+		c.Bool("verbose"),
+		content,
+	})
+	return nil
+}
+
+func main(root *sgo.Context) error {
+	app := cli.New("demo", "Demo CLI.")
+	app.PersistentFlags = []cli.Flag{
+		{Name: "env", Default: "dev", Help: "target environment"},
+		{Name: "file", Help: "input file path"},
+	}
+	app.Add(&cli.Command{
+		Name:    "inspect",
+		Summary: "Inspect an input file",
+		Flags:   []cli.Flag{{Name: "verbose", Short: "v", Kind: cli.Bool, Help: "verbose mode"}},
+		Args:    []cli.Arg{{Name: "tag", Required: true, Help: "release tag"}},
+		Run:     inspectCmd{},
+	})
+
+	out := check app.Execute(root, root.Args())
+	helpOut := check app.Execute(root, []string{"inspect", "--help"})
+	helpOK := strings.Contains(helpOut, "Global Flags:") && strings.Contains(helpOut, "--env")
+	_, badErr := app.Execute(root, []string{"inspect", "--bogus", "v1"})
+	errOK := badErr != nil && strings.Contains(badErr.Error(), "demo inspect")
+	if !helpOK || !errOK {
+		return errors.New("help or error check failed")
+	}
+	return root.Stdout().WriteString(out + " help_ok=true err_ok=true\n")
+}

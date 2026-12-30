@@ -1,0 +1,59 @@
+// Deterministic lab conformance fixture for SGO-STD-043 (std/uuid): verifies deterministic
+// NewV4, NewV5, NewV7, and concurrent StartV7 monotonicity across virtual WallClock and Entropy.
+package main
+
+import (
+	"sgo"
+	"std/errors"
+	"std/strconv"
+	"std/uuid"
+)
+
+func main(root *sgo.Context) error {
+	wc := root.WallClock()
+	ent := root.Entropy()
+
+	v4 := uuid.NewV4(ent)
+	v4OK := v4.Version() == 4 && v4.Variant() == uuid.VariantRFC9562
+	v5OK := uuid.NewV5(uuid.NamespaceURL(), "https://example.com").Version() == 5
+
+	ch := make(chan string, 32)
+	monoCh := make(chan bool, 2)
+
+	nursery (n) {
+		gen := check uuid.StartV7(n, wc, ent)
+		nursery (workers) {
+			for w := 0; w < 2; w++ {
+				workers.Spawn(func(t *sgo.Context) error {
+					prev := ""
+					ok := true
+					for i := 0; i < 16; i++ {
+						u := gen.Next()
+						s := u.String()
+						if u.Version() != 7 || u.Variant() != uuid.VariantRFC9562 {
+							ok = false
+						}
+						if prev != "" && s <= prev {
+							ok = false
+						}
+						prev = s
+						ch <- s
+					}
+					monoCh <- ok
+					return nil
+				})
+			}
+		}
+		n.Cancel()
+	}
+
+	seen := map[string]bool{}
+	for i := 0; i < 32; i++ {
+		seen[<-ch] = true
+	}
+	monoOK := (<-monoCh) && (<-monoCh)
+	if !v4OK || !v5OK || !monoOK || len(seen) != 32 {
+		return errors.New("unexpected lab uuid result")
+	}
+	return root.Stdout().WriteString("unique=" + strconv.Itoa(len(seen)) + " v4_ok=true v5_ok=true mono_ok=true\n")
+}

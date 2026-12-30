@@ -1,0 +1,8 @@
+{
+ "kind": "run",
+ "clauses": [
+  "SGO-STD-043"
+ ],
+ "exit": 0,
+ "stdout": "v5_ok=true v4_ok=true v7_ok=true mono_ok=true err_ok=true\n"
+}

@@ -10,16 +10,65 @@ import (
 	"std/strings"
 )
 
+type preFlag struct {
+	flag   Flag
+	val    string
+	argIdx int
+}
+
+type posWord struct {
+	text   string
+	argIdx int
+}
+
 // Execute runs the command that args names (the words after the program's name) and returns what
-// it printed. The leading words that name subcommands select the command; the rest are its flags
-// and arguments, in any order, with "--" ending the flags. --help (or -h) anywhere returns the
-// command's help; --version on the root returns its version. A command with subcommands and no
-// Runner, given no subcommand, returns its help. Errors in the command line name the command.
+// it printed. The leading words that name subcommands select the command (persistent flags may
+// appear before or after subcommand words); the rest are its flags and arguments, in any order,
+// with "--" ending the flags. --help (or -h) anywhere returns the command's help; --version on
+// the root returns its version. A command with subcommands and no Runner, given no subcommand,
+// returns its help. Errors in the command line name the command.
 func (root *Command) Execute(ctx *sgo.Context, args []string) (string, error) {
 	cmd := root
+	pre := []preFlag{}
 	i := 0
-	for i < len(args) && !strings.HasPrefix(args[i], "-") {
-		s := cmd.Find(args[i])
+	for i < len(args) {
+		w := args[i]
+		if w == "--" {
+			break
+		}
+		if strings.HasPrefix(w, "-") {
+			long := strings.HasPrefix(w, "--")
+			if !long && (len(w) < 2 || isNumber(w)) {
+				break
+			}
+			name, val, has := "", "", false
+			f, ok := Flag{}, false
+			if long {
+				name, val, has = strings.Cut(w[2:], "=")
+				f, ok = cmd.persistentFlag(name)
+			} else {
+				name, val, has = strings.Cut(w[1:], "=")
+				f, ok = cmd.persistentShort(name)
+			}
+			if !ok {
+				break
+			}
+			argIdx := -1
+			if f.Kind == Bool && !has {
+				val = "true"
+			} else if !has {
+				if i+1 == len(args) {
+					return "", fmt.Errorf("%s: flag --%s needs a %s value", []any{cmd.Path(), f.Name, kindName(f.Kind)})
+				}
+				i++
+				val = args[i]
+				argIdx = i
+			}
+			pre = append(pre, preFlag{flag: f, val: val, argIdx: argIdx})
+			i++
+			continue
+		}
+		s := cmd.Find(w)
 		if s == nil {
 			break
 		}
@@ -27,6 +76,7 @@ func (root *Command) Execute(ctx *sgo.Context, args []string) (string, error) {
 		i++
 	}
 	rest := args[i:]
+	restBase := i
 	for _, a := range rest {
 		if a == "--" {
 			break
@@ -48,17 +98,17 @@ func (root *Command) Execute(ctx *sgo.Context, args []string) (string, error) {
 		return cmd.Help(), nil
 	}
 	call := &Call{Command: cmd}
-	if err := cmd.parse(call, rest); err != nil {
+	if err := cmd.parse(call, pre, rest, restBase); err != nil {
 		return "", fmt.Wrapf(err, "%s", []any{cmd.Path()})
 	}
 	err := cmd.Run.Run(ctx, call)
 	return call.Output(), err
 }
 
-// parse fills call from the flags and arguments in words.
-func (cmd *Command) parse(call *Call, words []string) error {
-	for _, f := range cmd.Flags {
-		v := value{name: f.Name, kind: f.Kind, text: f.Default}
+// parse fills call from pre-parsed persistent flags and the remaining words starting at baseIdx.
+func (cmd *Command) parse(call *Call, pre []preFlag, words []string, baseIdx int) error {
+	for _, f := range cmd.allFlags() {
+		v := value{name: f.Name, kind: f.Kind, text: f.Default, argIdx: -1}
 		if f.Kind == Bool && v.text == "" {
 			v.text = "false"
 		}
@@ -68,18 +118,23 @@ func (cmd *Command) parse(call *Call, words []string) error {
 		call.values = append(call.values, v)
 	}
 	for _, a := range cmd.Args {
-		call.values = append(call.values, value{name: a.Name, kind: a.Kind})
+		call.values = append(call.values, value{name: a.Name, kind: a.Kind, argIdx: -1})
 	}
-	pos := []string{}
+	for _, pf := range pre {
+		check call.setFlag(pf.flag, pf.val, pf.argIdx)
+	}
+	pos := []posWord{}
 	for i := 0; i < len(words); i++ {
 		w := words[i]
 		if w == "--" {
-			pos = append(pos, words[i+1:]...)
+			for j := i + 1; j < len(words); j++ {
+				pos = append(pos, posWord{text: words[j], argIdx: baseIdx + j})
+			}
 			break
 		}
 		long := strings.HasPrefix(w, "--")
 		if !long && (len(w) < 2 || w[0] != '-' || isNumber(w)) {
-			pos = append(pos, w)
+			pos = append(pos, posWord{text: w, argIdx: baseIdx + i})
 			continue
 		}
 		name, val, has := "", "", false
@@ -94,6 +149,7 @@ func (cmd *Command) parse(call *Call, words []string) error {
 		if !ok {
 			return fmt.Errorf("unknown flag %s", []any{w})
 		}
+		argIdx := -1
 		if f.Kind == Bool && !has {
 			val = "true"
 		} else if !has {
@@ -102,8 +158,9 @@ func (cmd *Command) parse(call *Call, words []string) error {
 			}
 			i++
 			val = words[i]
+			argIdx = baseIdx + i
 		}
-		check call.setFlag(f, val)
+		check call.setFlag(f, val, argIdx)
 	}
 	return cmd.assign(call, pos)
 }
@@ -118,7 +175,7 @@ func (call *Call) index(name string) int {
 }
 
 // setFlag records val for the flag f: a list flag appends, given more than once or with commas.
-func (call *Call) setFlag(f Flag, val string) error {
+func (call *Call) setFlag(f Flag, val string, argIdx int) error {
 	k := call.index(f.Name)
 	v := call.values[k]
 	if isList(f.Kind) {
@@ -138,12 +195,13 @@ func (call *Call) setFlag(f Flag, val string) error {
 		v.text = val
 	}
 	v.set = true
+	v.argIdx = argIdx
 	call.values[k] = v
 	return nil
 }
 
 // assign gives the positional words to the arguments in order; a list argument takes the rest.
-func (cmd *Command) assign(call *Call, pos []string) error {
+func (cmd *Command) assign(call *Call, pos []posWord) error {
 	next := 0
 	for _, a := range cmd.Args {
 		k := call.index(a.Name)
@@ -151,20 +209,22 @@ func (cmd *Command) assign(call *Call, pos []string) error {
 		if isList(a.Kind) {
 			v.list = []string{}
 			for next < len(pos) {
-				if err := validate(a.Kind, pos[next]); err != nil {
+				if err := validate(a.Kind, pos[next].text); err != nil {
 					return fmt.Wrapf(err, "<%s>", []any{a.Name})
 				}
-				v.list = append(v.list, pos[next])
+				v.list = append(v.list, pos[next].text)
+				v.argIdx = pos[next].argIdx
 				next++
 				v.set = true
 			}
 		} else if next < len(pos) {
-			if err := validate(a.Kind, pos[next]); err != nil {
+			if err := validate(a.Kind, pos[next].text); err != nil {
 				return fmt.Wrapf(err, "<%s>", []any{a.Name})
 			}
-			v.text = pos[next]
-			v.set = true
+			v.text = pos[next].text
+			v.argIdx = pos[next].argIdx
 			next++
+			v.set = true
 		}
 		if a.Required && !v.set {
 			return fmt.Errorf("missing argument <%s>", []any{a.Name})
@@ -172,9 +232,9 @@ func (cmd *Command) assign(call *Call, pos []string) error {
 		call.values[k] = v
 	}
 	if next < len(pos) {
-		return fmt.Errorf("unexpected argument %q", []any{pos[next]})
+		return fmt.Errorf("unexpected argument %q", []any{pos[next].text})
 	}
-	for _, f := range cmd.Flags {
+	for _, f := range cmd.allFlags() {
 		if f.Required && !call.values[call.index(f.Name)].set {
 			return fmt.Errorf("required flag --%s not set", []any{f.Name})
 		}

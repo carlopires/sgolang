@@ -6,9 +6,9 @@ package undisk
 
 import (
 	"sgo"
+	"std/cli"
 	"std/strings"
 
-	"example.com/cli/cli"
 	"example.com/cli/daemon"
 )
 

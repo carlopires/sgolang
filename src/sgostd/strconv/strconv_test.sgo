@@ -50,3 +50,37 @@ func TestRoundTrip(t *sgo.T) error {
 	}
 	return nil
 }
+
+func TestUint(t *sgo.T) error {
+	var zero uint64 = 0
+	var maxU uint64 = 18446744073709551615
+	var midU uint64 = 9223372036854775808
+	if FormatUint(zero, 10) != "0" || FormatUint(maxU, 10) != "18446744073709551615" || FormatUint(maxU, 16) != "ffffffffffffffff" || FormatUint(midU, 10) != "9223372036854775808" {
+		return sgo.NewError("FormatUint mismatch")
+	}
+	g0 := check ParseUint("0", 10)
+	if g0 != 0 {
+		return sgo.NewError("ParseUint 0")
+	}
+	gMax := check ParseUint("18446744073709551615", 10)
+	if gMax != maxU {
+		return sgo.NewError("ParseUint max")
+	}
+	gHex := check ParseUint("0x_ffff_ffff_ffff_ffff", 0)
+	if gHex != maxU {
+		return sgo.NewError("ParseUint base 0 hex")
+	}
+	gBin := check ParseUint("0b1010", 0)
+	if gBin != 10 {
+		return sgo.NewError("ParseUint base 0 bin")
+	}
+	if got, err := ParseUint("18446744073709551616", 10); err == nil || got != maxU {
+		return sgo.NewError("ParseUint overflow must return maxUint64 and error")
+	}
+	for _, bad := range []string{"", "+1", "-1", "+0", "-0", "1a", "0x"} {
+		if _, err := ParseUint(bad, 0); err == nil {
+			return sgo.NewError("ParseUint accepted invalid " + QuoteToASCII(bad))
+		}
+	}
+	return nil
+}

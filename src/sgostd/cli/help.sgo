@@ -10,7 +10,7 @@ import (
 )
 
 // Help returns the help of c: its description, usage, subcommands grouped by Group (in the order
-// the groups first appear; "Commands" for the ungrouped), flags, and examples.
+// the groups first appear; "Commands" for the ungrouped), flags, global flags, and examples.
 func (c *Command) Help() string {
 	b := strings.Builder{}
 	about := c.Description
@@ -61,8 +61,33 @@ func (c *Command) Help() string {
 		table(&b, rows)
 	}
 	write(&b, "\nFlags:\n")
+	rows := flagRows(c.Flags)
+	rows = append(rows, flagRows(c.PersistentFlags)...)
+	rows = append(rows, []string{"-h, --help", "help for " + c.Name})
+	if c.parent == nil && c.Version != "" {
+		rows = append(rows, []string{"    --version", "version of " + c.Name})
+	}
+	table(&b, rows)
+	inherited := c.inheritedPersistentFlags()
+	if len(inherited) > 0 {
+		write(&b, "\nGlobal Flags:\n")
+		table(&b, flagRows(inherited))
+	}
+	if len(c.Examples) > 0 {
+		write(&b, "\nExamples:\n")
+		for _, e := range c.Examples {
+			write(&b, "  "+e+"\n")
+		}
+	}
+	if len(visible) > 0 {
+		write(&b, "\nUse \""+c.Path()+" [command] --help\" for more about a command.\n")
+	}
+	return b.String()
+}
+
+func flagRows(flags []Flag) [][]string {
 	rows := [][]string{}
-	for _, f := range c.Flags {
+	for _, f := range flags {
 		left := "    "
 		if f.Short != "" {
 			left = "-" + f.Short + ", "
@@ -77,28 +102,14 @@ func (c *Command) Help() string {
 		}
 		rows = append(rows, []string{left, help + required(f.Required)})
 	}
-	rows = append(rows, []string{"-h, --help", "help for " + c.Name})
-	if c.parent == nil && c.Version != "" {
-		rows = append(rows, []string{"    --version", "version of " + c.Name})
-	}
-	table(&b, rows)
-	if len(c.Examples) > 0 {
-		write(&b, "\nExamples:\n")
-		for _, e := range c.Examples {
-			write(&b, "  "+e+"\n")
-		}
-	}
-	if len(visible) > 0 {
-		write(&b, "\nUse \""+c.Path()+" [command] --help\" for more about a command.\n")
-	}
-	return b.String()
+	return rows
 }
 
 // Usage is the command's synopsis: its path, [flags], and its arguments (<required>,
 // [optional], and a list as <name>... or [name...]).
 func (c *Command) Usage() string {
 	u := c.Path()
-	if len(c.Flags) > 0 {
+	if len(c.allFlags()) > 0 {
 		u += " [flags]"
 	}
 	for _, a := range c.Args {

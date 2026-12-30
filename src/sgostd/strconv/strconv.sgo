@@ -11,10 +11,11 @@ package strconv
 import "sgo"
 
 const (
-	maxInt = 9223372036854775807
-	minInt = -9223372036854775807 - 1
-	two32  = 1 << 32
-	two31  = 1 << 31
+	maxInt    = 9223372036854775807
+	minInt    = -9223372036854775807 - 1
+	maxUint64 = 18446744073709551615
+	two32     = 1 << 32
+	two31     = 1 << 31
 )
 
 // numError builds Go's NumError message: strconv.<fn>: parsing "<s>": <msg>.
@@ -49,6 +50,28 @@ func FormatInt(v int, base int) string {
 	}
 	if v < 0 {
 		b = append(b, '-')
+	}
+	for i, j := 0, len(b)-1; i < j; i, j = i+1, j-1 {
+		b[i], b[j] = b[j], b[i]
+	}
+	return string(b)
+}
+
+// FormatUint returns the text of u in the given base (2 to 36), with lower-case letters for digits
+// of 10 and above. Any other base panics.
+func FormatUint(u uint64, base int) string {
+	if base < 2 || base > 36 {
+		panic("strconv: illegal AppendInt/FormatInt base")
+	}
+	if u == 0 {
+		return "0"
+	}
+	const digits = "0123456789abcdefghijklmnopqrstuvwxyz"
+	b := make([]byte, 0, 64)
+	ub := uint64(base)
+	for u != 0 {
+		b = append(b, digits[int(u%ub)])
+		u = u / ub
 	}
 	for i, j := 0, len(b)-1; i < j; i, j = i+1, j-1 {
 		b[i], b[j] = b[j], b[i]
@@ -206,6 +229,23 @@ func parseInt(fn, s string, base int) (int, error) {
 // int and an error.
 func ParseInt(s string, base int) (int, error) {
 	return parseInt("ParseInt", s, base)
+}
+
+// ParseUint interprets s in the given base (0, or 2 to 36) and returns its unsigned 64-bit value.
+// Base 0 takes the base from a prefix (0b, 0o, 0x, or a leading 0 for octal) and admits
+// underscores between digits. Signs (+ or -) are rejected. A value out of range returns
+// 18446744073709551615 and an error.
+func ParseUint(s string, base int) (uint64, error) {
+	hi, lo, kind := parseMagnitude(s, base)
+	switch kind {
+	case "syntax":
+		return 0, numError("ParseUint", s, "invalid syntax")
+	case "base":
+		return 0, numError("ParseUint", s, "invalid base "+Itoa(base))
+	case "range":
+		return maxUint64, numError("ParseUint", s, "value out of range")
+	}
+	return (uint64(hi) << 32) | uint64(lo), nil
 }
 
 // Atoi is ParseInt(s, 10), with "Atoi" naming the function in errors.

@@ -1,3 +1,3 @@
 module example.com/group-go-wait-cancelled
 
-sgo 0.33.0
+sgo 0.34.0

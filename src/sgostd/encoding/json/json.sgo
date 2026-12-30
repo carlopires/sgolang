@@ -232,6 +232,136 @@ func (v Value) Get(key string) (Value, bool) {
 	return val, true
 }
 
+func (v Value) lookupField(key string) (Value, bool, error) {
+	if v.kind != Object {
+		return NullValue(), false, errors.New("json: value is not an object")
+	}
+	val, ok := v.obj[key]
+	if !ok {
+		return NullValue(), false, nil
+	}
+	return val, true, nil
+}
+
+func (v Value) requireField(key string) (Value, error) {
+	val, ok, err := v.lookupField(key)
+	if err != nil {
+		return NullValue(), err
+	}
+	if !ok {
+		return NullValue(), errors.New("json: missing field " + QuoteString(key))
+	}
+	return val, nil
+}
+
+// GetString returns the required string field key of Object v, or an error if v is not an Object,
+// key is absent, or the field is not a JSON string.
+func (v Value) GetString(key string) (string, error) {
+	val := check v.requireField(key)
+	s, ok := val.Str()
+	if !ok {
+		return "", errors.New("json: field " + QuoteString(key) + " is not a string")
+	}
+	return s, nil
+}
+
+// GetInt returns the required integer field key of Object v, or an error if v is not an Object,
+// key is absent, or the field is not an exact 64-bit integer JSON number.
+func (v Value) GetInt(key string) (int, error) {
+	val := check v.requireField(key)
+	n, ok := val.Int()
+	if !ok {
+		return 0, errors.New("json: field " + QuoteString(key) + " is not an integer")
+	}
+	return n, nil
+}
+
+// GetFloat returns the required finite numeric field key of Object v, or an error if v is not an
+// Object, key is absent, or the field is not a finite JSON number.
+func (v Value) GetFloat(key string) (float64, error) {
+	val := check v.requireField(key)
+	f, ok := val.Float()
+	if !ok {
+		return 0, errors.New("json: field " + QuoteString(key) + " is not a number")
+	}
+	return f, nil
+}
+
+// GetBool returns the required boolean field key of Object v, or an error if v is not an Object,
+// key is absent, or the field is not a JSON boolean.
+func (v Value) GetBool(key string) (bool, error) {
+	val := check v.requireField(key)
+	b, ok := val.Bool()
+	if !ok {
+		return false, errors.New("json: field " + QuoteString(key) + " is not a bool")
+	}
+	return b, nil
+}
+
+// GetArray returns the required array field key of Object v, or an error if v is not an Object,
+// key is absent, or the field is not a JSON array.
+func (v Value) GetArray(key string) ([]Value, error) {
+	val := check v.requireField(key)
+	arr, ok := val.Array()
+	if !ok {
+		return nil, errors.New("json: field " + QuoteString(key) + " is not an array")
+	}
+	return arr, nil
+}
+
+// GetObject returns the required object field key of Object v, or an error if v is not an Object,
+// key is absent, or the field is not a JSON object.
+func (v Value) GetObject(key string) (map[string]Value, error) {
+	val := check v.requireField(key)
+	obj, ok := val.Object()
+	if !ok {
+		return nil, errors.New("json: field " + QuoteString(key) + " is not an object")
+	}
+	return obj, nil
+}
+
+// OptString returns an optional string field key of Object v. Absent or JSON null yields
+// ("", false, nil); a non-string present value yields an error.
+func (v Value) OptString(key string) (string, bool, error) {
+	val, ok, err := v.lookupField(key)
+	if err != nil || !ok || val.IsNull() {
+		return "", false, err
+	}
+	s, isStr := val.Str()
+	if !isStr {
+		return "", false, errors.New("json: field " + QuoteString(key) + " is not a string")
+	}
+	return s, true, nil
+}
+
+// OptInt returns an optional integer field key of Object v. Absent or JSON null yields
+// (0, false, nil); a non-integer present value yields an error.
+func (v Value) OptInt(key string) (int, bool, error) {
+	val, ok, err := v.lookupField(key)
+	if err != nil || !ok || val.IsNull() {
+		return 0, false, err
+	}
+	n, isInt := val.Int()
+	if !isInt {
+		return 0, false, errors.New("json: field " + QuoteString(key) + " is not an integer")
+	}
+	return n, true, nil
+}
+
+// OptBool returns an optional boolean field key of Object v. Absent or JSON null yields
+// (false, false, nil); a non-boolean present value yields an error.
+func (v Value) OptBool(key string) (bool, bool, error) {
+	val, ok, err := v.lookupField(key)
+	if err != nil || !ok || val.IsNull() {
+		return false, false, err
+	}
+	b, isBool := val.Bool()
+	if !isBool {
+		return false, false, errors.New("json: field " + QuoteString(key) + " is not a bool")
+	}
+	return b, true, nil
+}
+
 // Keys returns the sorted keys of an Object, or nil if v is not an Object.
 func (v Value) Keys() []string {
 	if v.kind != Object {

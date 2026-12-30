@@ -1715,3 +1715,31 @@ Context: Real S-Go services (such as `unweb-sgo`) need structured logging across
 - **Single-pass formatting:** RFC 8259 JSON (`FormatJSON`, UTF-8-safe with `NaN`/`±Inf` rendered as strings) and logfmt (`FormatText`), with configurable `TimeFormat` (`TimeRFC3339`, `TimeRFC3339Millis`, `TimeUnix`, `TimeUnixMs`, `TimeNone`) and keys (`TimeKey`, `LevelKey`, `MessageKey`), exposed via pure `FormatRecord`.
 - **Shareable nursery-owned `Logger`:** `Start`, `StartNoClock`, `StartFile`, `StartChan`, and `StartChanNoClock` launch a single-task actor via `n.Start`/`*sgo.Ready` and return a shareable `Logger` handle (`SGO-COMP-004`, zero-value safe no-op) that may be stored in structs and shared across tasks without `sgo.Copy`. `With(attrs)` pre-encodes bound attributes once into an immutable `string` fragment. `Flush()` synchronizes with the actor, and deferred cleanup drains buffered records on nursery cancellation so final shutdown logs are preserved.
 - **Task-local `SyncLogger`:** `New(w io.Writer, opts Options)` writes synchronously without a nursery (`Log`, `LogAt`, `Debug`, `Info`, `Warn`, `Error`, `With`), supporting single-task CLIs and in-memory unit tests.
+
+## D223 — `std/uuid`: RFC 9562 UUIDs with explicit capabilities and monotonic v7 actor · APPROVED 2026-12-30 (user)
+
+Context: Real S-Go services (such as `unweb-sgo`) need RFC 9562 UUIDs (v4, v5, and monotonic v7) for request, session, endpoint, and snapshot identifiers without hand-rolling hex formatting, SHA-1 v5 hashing, or wall-clock/entropy actor boilerplate.
+
+**Decision.** Add `SGO-STD-043` (`std/uuid`) in pure S-Go:
+- `UUID` is `[16]byte` (comparable, shareable value type, valid map key; zero value is `Nil()`), with `Nil`, `Max`, `NamespaceDNS`/`URL`/`OID`/`X500`, `FromBytes`, `Parse`, `String`, `Bytes`, `IsNil`, `Version`, `Variant`, `TimeMs`.
+- Explicit capabilities: `NewV4(ent *sgo.Entropy)`, `NewV5(namespace UUID, name string)` (pure SHA-1), `NewV7(wc *sgo.WallClock, ent *sgo.Entropy)` (stateless), and nursery-owned `StartV7(n *sgo.Nursery, wc *sgo.WallClock, ent *sgo.Entropy) (V7Generator, error)` implementing RFC 9562 §6.2 monotonic 12-bit `rand_a` counter increment across concurrent tasks via a shareable `V7Generator` handle (`SGO-COMP-004`).
+
+## D224 — `std/cli`: promote value-based CLI framework with `PersistentFlags` and `ArgIndex` · APPROVED 2026-12-30 (user)
+
+Context: `sgo/examples/cli/cli` proved out an idiomatic reflection-free S-Go CLI framework (D184), and real tools (like `unweb-sgo`'s `unweb` and `unweb-server`) need the same value-based command tree plus two S-Go-specific ergonomics: inherited global flags (accepted before or after subcommands) and argument-index tracking for `root.ArgDir`/`root.OpenArg`/`root.CreateArg` (`SGO-FILE-002`).
+
+**Decision.** Promote `sgo/examples/cli/cli` into `SGO-STD-044` (`std/cli`) and update `sgo/examples/cli` to import `"std/cli"`:
+- Add `Command.PersistentFlags []Flag` inherited by all descendant subcommands, accepted both before and after subcommand words, and displayed under `Global Flags:` in `Help()`.
+- Add `(*Call).ArgIndex(name string) int` returning the 0-based `args` index of the last standalone word bound to flag or positional argument `name` (or `-1` if unset, defaulted, or inline `--flag=value`).
+
+## D225 — `std/encoding/json`: typed object field accessors · APPROVED 2026-12-30 (user)
+
+Context: Because S-Go intentionally omits reflection (`SGO-REFL-001`), every JSON consumer decoding protocol messages or config documents repeatedly writes the same 10-line `Get` + type-check + error wrappers.
+
+**Decision.** Amend `SGO-STD-037` (v2) to add 9 typed object field accessors on `json.Value`: `GetString`, `GetInt`, `GetFloat`, `GetBool`, `GetArray`, `GetObject`, `OptString`, `OptInt`, and `OptBool`. `Get*` requires an `Object` with a matching non-null field; `Opt*` treats absent or JSON `null` fields as `(zero, false, nil)` while rejecting non-object receivers and non-null type mismatches.
+
+## D226 — `std/strconv` uint64 helpers and `std/strings` character-set search · APPROVED 2026-12-30 (user)
+
+Context: `uint64` was admitted in spec 0.21.0 (`SGO-TYPE-009`), yet `std/strconv` lacked `FormatUint` and `ParseUint` (forcing `std/log/slog` to hand-roll `appendUint64`), and `std/strings` lacked `IndexAny`/`LastIndexAny` (forcing multi-pass `IndexByte` loops).
+
+**Decision.** Amend `SGO-STD-004` (v3) to add `FormatUint(u uint64, base int) string` and `ParseUint(s string, base int) (uint64, error)` (matching Go's 64-bit `strconv` semantics without `bitSize`, reusing `parseMagnitude`) and amend `SGO-STD-002` (v2) to add UTF-8 rune-aware `IndexAny(s, chars string) int` and `LastIndexAny(s, chars string) int`. Both are differentially tested against Go in `test-std-diff.py`, and `std/log/slog` is simplified to use them directly.

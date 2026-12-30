@@ -1,12 +1,13 @@
-# cli: commands defined at run time (D184)
+# cli: commands defined at run time (D184, D224)
 
-`cli` is a command-line library whose commands are values. `undisk` is its acceptance example:
-the `undisk-cli` shape, where the command tree depends on state read at run time.
+`undisk` is the acceptance example for `std/cli` (`SGO-STD-044`), a command-line library whose
+commands are values: the `undisk-cli` shape, where the command tree depends on state read at run
+time.
 
-- **`cli/`**: the library. It has these parts:
-  - **Commands:** `cli.Command` holds `Name`, `Summary`, `Description`, `Examples`, `Group`, `Hidden`, `Version`, `Flags`, `Args`, and a `Runner`.
+- **`std/cli`**: the standard-library package (promoted from `cli/` in W40, D224). It has these parts:
+  - **Commands:** `cli.Command` holds `Name`, `Summary`, `Description`, `Examples`, `Group`, `Hidden`, `Version`, `Flags`, `PersistentFlags`, `Args`, and a `Runner`.
   - **Tree:** the tree is built and extended at run time with `Add` (which replaces a command of the same name), `Find`, and `Ensure`.
-  - **Flags and arguments:** typed as `String`, `Int`, `Float`, `Bool`, `Duration`, `Strings`, `Ints`. A `Float` must be a finite number (`strconv.ParseFloat` syntax). They can be required or have defaults, and a list argument takes the remaining words.
+  - **Flags and arguments:** typed as `String`, `Int`, `Float`, `Bool`, `Duration`, `Strings`, `Ints`. A `Float` must be a finite number (`strconv.ParseFloat` syntax). They can be required or have defaults, a list argument takes the remaining words, and `(*Call).ArgIndex` exposes the original `args` index for capability-scoped file access.
   - **Help and errors:** grouped help, `--help`, and `--version`. Errors name the command.
   - **Handlers:** a handler is an interface (`Run(ctx *sgo.Context, c *cli.Call) error`). There are no function fields and no generics.
 - **`daemon/`**: a fake undisk daemon. It serves a profile over the granted socket

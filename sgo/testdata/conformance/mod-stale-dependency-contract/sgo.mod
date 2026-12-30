@@ -1,4 +1,4 @@
 module example.com/mod-stale-dependency-contract
 
-sgo 0.33.0
+sgo 0.34.0
 require example.com/lib v1.2.3

@@ -2,6 +2,23 @@
 
 Amendments of frozen clauses and version changes of the specification (status rules in `README.md`). Each entry names the clauses whose version changed and why.
 
+## 0.34.0 — 2026-12-30
+
+Standard-library service ergonomics release (W40; D223–D226): RFC 9562 UUIDs (`std/uuid`), promoted value-based CLI framework (`std/cli` with `PersistentFlags` and `ArgIndex`), typed `std/encoding/json` object field accessors, unsigned 64-bit conversions in `std/strconv`, and character-set search in `std/strings`. Every program valid under 0.33.0 keeps its meaning.
+
+New clauses:
+
+- SGO-STD-043 (v1) — `std/uuid`: RFC 9562 `UUID` (`[16]byte` comparable shareable value), `Nil`/`Max`/`NamespaceDNS`/`URL`/`OID`/`X500`, `Parse`/`FromBytes`/`String`/`Bytes`/`IsNil`/`Version`/`Variant`/`TimeMs`, capability-explicit `NewV4(ent)`, `NewV5(namespace, name)`, stateless `NewV7(wc, ent)`, and nursery-owned monotonic RFC 9562 §6.2 actor `StartV7(n, wc, ent)` / `V7Generator.Next()`.
+- SGO-STD-044 (v1) — `std/cli`: value-based command tree promoted from `sgo/examples/cli` with `Command.PersistentFlags` (inherited before and after subcommands, shown under `Global Flags:`) and `(*Call).ArgIndex(name)` for S-Go argument-path grants (`root.ArgDir`, `root.OpenArg`, `root.CreateArg`).
+
+Amended clauses:
+
+- SGO-STD-037 (v2) — `std/encoding/json`: adds typed object field accessors `GetString`, `GetInt`, `GetFloat`, `GetBool`, `GetArray`, `GetObject`, `OptString`, `OptInt`, and `OptBool` on `json.Value`.
+- SGO-STD-004 (v3) — `std/strconv`: adds `FormatUint(u uint64, base int) string` and `ParseUint(s string, base int) (uint64, error)` (matching Go's 64-bit `FormatUint`/`ParseUint` without `bitSize`).
+- SGO-STD-002 (v2) — `std/strings`: adds UTF-8 rune-aware `IndexAny(s, chars string) int` and `LastIndexAny(s, chars string) int`.
+
+Checked via `src/sgostd` package tests (`uuid`, `cli`, `encoding/json`, `strconv`, `strings`, `log/slog`), differential tests against Go (`test-std-diff.py`), `sgo/examples/cli` tests and 64-seed lab sweep, and 3 new conformance fixtures (`std-uuid-basic`, 8-seed `lab-std-uuid`, and `std-cli-basic`).
+
 ## 0.33.0 — 2026-12-30
 
 Structured JSON and logfmt logging package `std/log/slog` built for S-Go's explicit capability model and structured concurrency (W39; D222). Every program valid under 0.32.0 keeps its meaning: the release adds one standard-library package with zero ambient globals.

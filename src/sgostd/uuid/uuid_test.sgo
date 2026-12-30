@@ -1,0 +1,78 @@
+// Copyright 2026 The S-Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package uuid
+
+import (
+	"sgo"
+	"std/errors"
+)
+
+func TestParseFormatAndConstants(t *sgo.T) error {
+	if !Nil().IsNil() || Nil().String() != "00000000-0000-0000-0000-000000000000" {
+		return errors.New("Nil UUID mismatch")
+	}
+	if Max().IsNil() || Max().String() != "ffffffff-ffff-ffff-ffff-ffffffffffff" {
+		return errors.New("Max UUID mismatch")
+	}
+	if NamespaceDNS().String() != "6ba7b810-9dad-11d1-80b4-00c04fd430c8" ||
+		NamespaceURL().String() != "6ba7b811-9dad-11d1-80b4-00c04fd430c8" ||
+		NamespaceOID().String() != "6ba7b812-9dad-11d1-80b4-00c04fd430c8" ||
+		NamespaceX500().String() != "6ba7b814-9dad-11d1-80b4-00c04fd430c8" {
+		return errors.New("namespace UUID mismatch")
+	}
+
+	u := check Parse("01963A2A-3F52-7C35-8EF2-B44F0F4AF001")
+	if u.String() != "01963a2a-3f52-7c35-8ef2-b44f0f4af001" {
+		return errors.New("lowercase canonical string mismatch: " + u.String())
+	}
+	if u.Version() != 7 || u.Variant() != VariantRFC9562 {
+		return errors.New("version or variant mismatch")
+	}
+	if u.TimeMs() != 0x01963a2a3f52 {
+		return errors.New("v7 TimeMs mismatch")
+	}
+	u2 := check FromBytes(u.Bytes())
+	if u2 != u {
+		return errors.New("FromBytes round-trip mismatch")
+	}
+
+	bad := []string{
+		"",
+		"not-a-uuid",
+		"01963a2a3f527c358ef2b44f0f4af001",
+		"01963a2a-3f52-7c35-8ef2-b44f0f4af00z",
+		"01963a2a_3f52-7c35-8ef2-b44f0f4af001",
+	}
+	for i := 0; i < len(bad); i++ {
+		if _, err := Parse(bad[i]); err == nil {
+			return errors.New("expected Parse error for: " + bad[i])
+		}
+	}
+	if _, err := FromBytes([]byte{1, 2, 3}); err == nil {
+		return errors.New("expected FromBytes error for short slice")
+	}
+	return nil
+}
+
+func TestV5RFC9562Vector(t *sgo.T) error {
+	// RFC 9562 Appendix A.4 / RFC 4122 test vector: v5(DNS, "www.example.com")
+	u := NewV5(NamespaceDNS(), "www.example.com")
+	want := "2ed6657d-e927-568b-95e1-2665a8aea6a2"
+	if u.String() != want {
+		return errors.New("v5 vector mismatch: got " + u.String() + " want " + want)
+	}
+	if u.Version() != 5 || u.Variant() != VariantRFC9562 || u.TimeMs() != 0 {
+		return errors.New("v5 metadata mismatch")
+	}
+	// Deterministic & zero-value V7Generator safe no-op.
+	if NewV5(NamespaceDNS(), "www.example.com") != u {
+		return errors.New("v5 not deterministic")
+	}
+	var zeroGen V7Generator = V7Generator{}
+	if !zeroGen.Next().IsNil() {
+		return errors.New("zero V7Generator should return Nil")
+	}
+	return nil
+}

@@ -114,3 +114,103 @@ func TestEdgeCasesAndErrors(t *sgo.T) error {
 	}
 	return nil
 }
+
+func TestTypedFieldAccessors(t *sgo.T) error {
+	v := check ParseString(`{"s":"ok","i":42,"f":2.5,"b":true,"a":[1,2],"o":{"k":"v"},"n":null}`)
+	s := check v.GetString("s")
+	if s != "ok" {
+		return sgo.NewError("GetString")
+	}
+	n := check v.GetInt("i")
+	if n != 42 {
+		return sgo.NewError("GetInt")
+	}
+	f := check v.GetFloat("f")
+	if f != 2.5 {
+		return sgo.NewError("GetFloat")
+	}
+	fi := check v.GetFloat("i")
+	if fi != 42 {
+		return sgo.NewError("GetFloat on int")
+	}
+	b := check v.GetBool("b")
+	if !b {
+		return sgo.NewError("GetBool")
+	}
+	a := check v.GetArray("a")
+	if len(a) != 2 {
+		return sgo.NewError("GetArray")
+	}
+	o := check v.GetObject("o")
+	if len(o) != 1 {
+		return sgo.NewError("GetObject")
+	}
+	// Missing and type-mismatch errors on Get*.
+	if _, err := v.GetString("missing"); err == nil {
+		return sgo.NewError("GetString missing must fail")
+	}
+	if _, err := v.GetString("n"); err == nil {
+		return sgo.NewError("GetString null must fail")
+	}
+	if _, err := v.GetInt("f"); err == nil {
+		return sgo.NewError("GetInt float must fail")
+	}
+	if _, err := v.GetFloat("s"); err == nil {
+		return sgo.NewError("GetFloat string must fail")
+	}
+	if _, err := v.GetBool("i"); err == nil {
+		return sgo.NewError("GetBool int must fail")
+	}
+	if _, err := v.GetArray("o"); err == nil {
+		return sgo.NewError("GetArray object must fail")
+	}
+	if _, err := v.GetObject("a"); err == nil {
+		return sgo.NewError("GetObject array must fail")
+	}
+	// Non-object receiver must fail on both Get* and Opt*.
+	arr := check ParseString(`[1,2]`)
+	if _, err := arr.GetString("s"); err == nil {
+		return sgo.NewError("GetString non-object must fail")
+	}
+	if _, _, err := arr.OptString("s"); err == nil {
+		return sgo.NewError("OptString non-object must fail")
+	}
+	// Opt* present, absent, null, and type mismatch.
+	if os1, ok, err := v.OptString("s"); err != nil || !ok || os1 != "ok" {
+		return sgo.NewError("OptString present")
+	}
+	if os2, ok, err := v.OptString("missing"); err != nil || ok || os2 != "" {
+		return sgo.NewError("OptString missing")
+	}
+	if os3, ok, err := v.OptString("n"); err != nil || ok || os3 != "" {
+		return sgo.NewError("OptString null")
+	}
+	if _, _, err := v.OptString("i"); err == nil {
+		return sgo.NewError("OptString wrong type must fail")
+	}
+	if on1, ok, err := v.OptInt("i"); err != nil || !ok || on1 != 42 {
+		return sgo.NewError("OptInt present")
+	}
+	if on2, ok, err := v.OptInt("missing"); err != nil || ok || on2 != 0 {
+		return sgo.NewError("OptInt missing")
+	}
+	if on3, ok, err := v.OptInt("n"); err != nil || ok || on3 != 0 {
+		return sgo.NewError("OptInt null")
+	}
+	if _, _, err := v.OptInt("f"); err == nil {
+		return sgo.NewError("OptInt float must fail")
+	}
+	if ob1, ok, err := v.OptBool("b"); err != nil || !ok || !ob1 {
+		return sgo.NewError("OptBool present")
+	}
+	if ob2, ok, err := v.OptBool("missing"); err != nil || ok || ob2 {
+		return sgo.NewError("OptBool missing")
+	}
+	if ob3, ok, err := v.OptBool("n"); err != nil || ok || ob3 {
+		return sgo.NewError("OptBool null")
+	}
+	if _, _, err := v.OptBool("s"); err == nil {
+		return sgo.NewError("OptBool string must fail")
+	}
+	return nil
+}

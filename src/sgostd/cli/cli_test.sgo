@@ -100,6 +100,49 @@ func TestTreeAtRunTime(t *sgo.T) error {
 	return nil
 }
 
+type persistEcho struct{}
+
+func (persistEcho) Run(ctx *sgo.Context, c *Call) error {
+	c.Printf("sock=%s(%d) dry=%t file=%s(%d)\n", []any{
+		c.String("sock"), c.ArgIndex("sock"),
+		c.Bool("dry-run"),
+		c.String("file"), c.ArgIndex("file"),
+	})
+	return nil
+}
+
+func TestPersistentFlagsAndArgIndex(t *sgo.T) error {
+	root := New("app", "Test persistent flags")
+	root.PersistentFlags = []Flag{
+		{Name: "sock", Kind: String, Default: "/tmp/default.sock", Help: "socket path"},
+		{Name: "dry-run", Kind: Bool, Help: "dry run"},
+	}
+	cfg := root.Ensure("config", "Manage config")
+	cfg.Add(&Command{
+		Name:    "apply",
+		Summary: "Apply config",
+		Args:    []Arg{{Name: "file", Kind: String, Help: "config file"}},
+		Run:     persistEcho{},
+	})
+
+	// Persistent flags BEFORE subcommand words + positional arg index.
+	out1 := check root.Execute(t.Context(), []string{"--sock", "/tmp/a.sock", "--dry-run", "config", "apply", "/tmp/c.ndjson"})
+	if out1 != "sock=/tmp/a.sock(1) dry=true file=/tmp/c.ndjson(5)\n" {
+		return sgo.NewError("pre-subcommand persistent flags mismatch: " + out1)
+	}
+	// Persistent flags AFTER subcommand words + inline --sock=... yields ArgIndex -1.
+	out2 := check root.Execute(t.Context(), []string{"config", "apply", "--sock=/tmp/b.sock"})
+	if out2 != "sock=/tmp/b.sock(-1) dry=false file=(-1)\n" {
+		return sgo.NewError("post-subcommand persistent flags mismatch: " + out2)
+	}
+	// Subcommand help includes Global Flags section.
+	helpOut := check root.Execute(t.Context(), []string{"config", "apply", "--help"})
+	if !strings.Contains(helpOut, "Global Flags:") || !strings.Contains(helpOut, "--sock string") {
+		return sgo.NewError("missing Global Flags in subcommand help: " + helpOut)
+	}
+	return nil
+}
+
 // scale prints its Float flag and argument.
 type scale struct{}
 

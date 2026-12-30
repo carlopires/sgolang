@@ -50,6 +50,15 @@ func TestSearch(t *sgo.T) error {
 	if IndexRune("a\xffb\uFFFD", 0xFFFD) != 1 || IndexRune("ab\uFFFD", 0xFFFD) != 2 || IndexRune("h\u00e9", 0xE9) != 1 || IndexRune("ab", 0xD800) != -1 {
 		return sgo.NewError("IndexRune")
 	}
+	if IndexAny("chicken", "aeiouy") != 2 || IndexAny("crwth", "aeiouy") != -1 || IndexAny("abc", "") != -1 || IndexAny("", "a") != -1 {
+		return sgo.NewError("IndexAny ASCII")
+	}
+	if IndexAny("h\u00e9llo", "\u00e9o") != 1 || LastIndexAny("h\u00e9llo", "\u00e9l") != 4 || LastIndexAny("abc", "") != -1 || LastIndexAny("", "a") != -1 {
+		return sgo.NewError("IndexAny/LastIndexAny UTF-8")
+	}
+	if IndexAny("a\xffb", "\uFFFD") != 1 || LastIndexAny("a\xffb\xffc", "\uFFFD") != 3 {
+		return sgo.NewError("IndexAny/LastIndexAny RuneError")
+	}
 	if !HasPrefix("abc", "ab") || HasPrefix("a", "ab") || !HasSuffix("abc", "bc") || !Contains("abc", "") || ContainsRune("abc", 'd') {
 		return sgo.NewError("prefix/suffix/contains")
 	}

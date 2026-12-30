@@ -1,0 +1,79 @@
+// Conformance fixture for SGO-STD-043 (std/uuid): Nil/Max/Namespace constants, RFC 9562 v5
+// deterministic hashing, v4 random generation, stateless v7, nursery-owned monotonic StartV7
+// actor, Parse/FromBytes round-trip, and negative input rejection.
+package main
+
+import (
+	"sgo"
+	"std/errors"
+	"std/uuid"
+)
+
+func main(root *sgo.Context) error {
+	wc := root.WallClock()
+	ent := root.Entropy()
+
+	// 1. RFC 9562 v5 test vector.
+	v5 := uuid.NewV5(uuid.NamespaceDNS(), "www.example.com")
+	if v5.String() != "2ed6657d-e927-568b-95e1-2665a8aea6a2" || v5.Version() != 5 || v5.Variant() != uuid.VariantRFC9562 {
+		return errors.New("unexpected v5: " + v5.String())
+	}
+
+	// 2. Random v4 and Parse/FromBytes round-trip.
+	v4a := uuid.NewV4(ent)
+	v4b := uuid.NewV4(ent)
+	if v4a.Version() != 4 || v4a.Variant() != uuid.VariantRFC9562 || v4a == v4b || v4a.TimeMs() != 0 {
+		return errors.New("invalid v4")
+	}
+	parsed := check uuid.Parse(v4a.String())
+	fromB := check uuid.FromBytes(v4a.Bytes())
+	if parsed != v4a || fromB != v4a {
+		return errors.New("v4 roundtrip mismatch")
+	}
+
+	// 3. Stateless v7.
+	v7 := uuid.NewV7(wc, ent)
+	if v7.Version() != 7 || v7.Variant() != uuid.VariantRFC9562 || v7.TimeMs() <= 0 {
+		return errors.New("invalid v7")
+	}
+
+	// 4. Nursery-owned monotonic v7 actor.
+	monoOK := true
+	nursery (n) {
+		gen := check uuid.StartV7(n, wc, ent)
+		prev := ""
+		for i := 0; i < 16; i++ {
+			u := gen.Next()
+			s := u.String()
+			if u.Version() != 7 || u.Variant() != uuid.VariantRFC9562 || u.IsNil() {
+				monoOK = false
+			}
+			if prev != "" && s <= prev {
+				monoOK = false
+			}
+			prev = s
+		}
+		n.Cancel()
+	}
+	if !monoOK {
+		return errors.New("v7 generator not strictly monotonic")
+	}
+
+	// 5. Negative cases + zero-value generator.
+	var zeroGen uuid.V7Generator = uuid.V7Generator{}
+	errOK := zeroGen.Next().IsNil() && uuid.Nil().IsNil() && !uuid.Max().IsNil()
+	if _, err := uuid.Parse("not-a-uuid"); err == nil {
+		errOK = false
+	}
+	if _, err := uuid.Parse("2ed6657d_e927_568b_95e1_2665a8aea6a2"); err == nil {
+		errOK = false
+	}
+	if _, err := uuid.FromBytes([]byte{1, 2, 3}); err == nil {
+		errOK = false
+	}
+	if !errOK {
+		return errors.New("negative checks failed")
+	}
+
+	return root.Stdout().WriteString("v5_ok=true v4_ok=true v7_ok=true mono_ok=true err_ok=true\n")
+}

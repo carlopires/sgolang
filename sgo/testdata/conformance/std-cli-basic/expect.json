@@ -1,0 +1,17 @@
+{
+ "kind": "run",
+ "clauses": [
+  "SGO-STD-044"
+ ],
+ "run_args": [
+  "--env",
+  "prod",
+  "inspect",
+  "--file",
+  "work/data.txt",
+  "--verbose",
+  "v1"
+ ],
+ "exit": 0,
+ "stdout": "env=prod tag=v1 verbose=true content=hello-cli help_ok=true err_ok=true\n"
+}

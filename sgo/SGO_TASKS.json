@@ -1390,6 +1390,30 @@
       "blockers": [],
       "commit": "w39",
       "completion_note": "Frozen spec 0.33.0 (D222): added std/log/slog (SGO-STD-042) with typed Attr constructors, levels, single-pass JSON/logfmt formatting, nursery-owned shareable actor Logger (Start/StartNoClock/StartFile/StartChan/StartChanNoClock, immutable With, Flush, drain-on-cancel), and task-local SyncLogger. Verified via full EC2 linux/amd64 spot gate."
+    },
+    {
+      "id": "W40",
+      "title": "Service ergonomics stdlib batch: std/uuid, std/cli, json typed accessors, strconv uint64, and strings IndexAny",
+      "depends_on": [
+        "W39"
+      ],
+      "risk": "low",
+      "status": "passed",
+      "plan_section": "sgo/docs/w40-plan.md (D223-D226)",
+      "deliverables": [
+        "Pure-S-Go std/uuid package (SGO-STD-043, D223): RFC 9562 UUID [16]byte, Nil/Max/Namespace constants, Parse/FromBytes, NewV4/NewV5/NewV7, and nursery-owned monotonic RFC 9562 §6.2 StartV7 / V7Generator",
+        "Promoted std/cli package (SGO-STD-044, D224): value-based command tree with Command.PersistentFlags and (*Call).ArgIndex for S-Go path grants; sgo/examples/cli migrated to std/cli",
+        "std/encoding/json typed field accessors (SGO-STD-037 v2, D225): GetString/GetInt/GetFloat/GetBool/GetArray/GetObject and OptString/OptInt/OptBool",
+        "std/strconv FormatUint/ParseUint (SGO-STD-004 v3, D226) and std/strings IndexAny/LastIndexAny (SGO-STD-002 v2, D226), with std/log/slog simplified to use both",
+        "Unit tests, differential Go checks (test-std-diff.py), conformance fixtures (std-uuid-basic, lab-std-uuid, std-cli-basic), spec 0.34.0 freeze, and full EC2 linux/amd64 spot gate"
+      ],
+      "acceptance_case_ids": [],
+      "evidence": [
+        "sgo/evidence/w40/README.md"
+      ],
+      "blockers": [],
+      "commit": "w40",
+      "completion_note": "Frozen spec 0.34.0 (D223-D226): added std/uuid (SGO-STD-043), promoted std/cli with PersistentFlags and ArgIndex (SGO-STD-044), added 9 typed field accessors to std/encoding/json (SGO-STD-037 v2), added FormatUint/ParseUint to std/strconv (SGO-STD-004 v3) and IndexAny/LastIndexAny to std/strings (SGO-STD-002 v2), and simplified std/log/slog and sgo/examples/cli. Verified via full EC2 linux/amd64 spot gate."
     }
   ],
   "language_policy": "One specification-defined S-Go language; no Go compatibility path. Bare go rejected; explicit nursery capabilities; missing contracts rejected transitively. Host/reference tools are external build dependencies.",

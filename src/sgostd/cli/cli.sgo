@@ -2,15 +2,10 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-// Package cli builds command-line interfaces whose commands are values (D184): a tree of
-// Commands, built and extended at run time, with typed flags and positional arguments, grouped
-// help, and errors that name the command. A command's handler is a Runner, an interface, so a
-// command is plain data plus a value that knows how to run it.
-//
-//	root := cli.New("undisk", "Manage files on undisk")
-//	ls := root.Add(&cli.Command{Name: "ls", Summary: "List files", Run: lister{}})
-//	ls.Flags = []cli.Flag{{Name: "long", Short: "l", Kind: cli.Bool, Help: "show sizes"}}
-//	out, err := root.Execute(ctx, args)
+// Package cli builds command-line interfaces whose commands are values (SGO-STD-044, D184, D224):
+// a tree of Commands, built and extended at run time, with typed flags (local and persistent),
+// positional arguments, argument-index tracking for S-Go path grants (root.ArgDir/OpenArg),
+// grouped help, and errors that name the command.
 package cli
 
 import "sgo"
@@ -57,20 +52,22 @@ type Arg struct {
 
 // A Command is a node of the tree: a group of subcommands, a runnable command, or both. Name is
 // one word; Group names the section of the parent's help it is listed in; Hidden commands run but
-// are not listed.
+// are not listed. PersistentFlags are inherited by this command and every descendant subcommand
+// and may appear before or after subcommand words.
 type Command struct {
-	Name        string
-	Summary     string
-	Description string
-	Examples    []string
-	Group       string
-	Hidden      bool
-	Version     string
-	Flags       []Flag
-	Args        []Arg
-	Run         Runner
-	subs        []*Command
-	parent      *Command
+	Name            string
+	Summary         string
+	Description     string
+	Examples        []string
+	Group           string
+	Hidden          bool
+	Version         string
+	Flags           []Flag
+	PersistentFlags []Flag
+	Args            []Arg
+	Run             Runner
+	subs            []*Command
+	parent          *Command
 }
 
 // New returns a root command.
@@ -125,8 +122,31 @@ func (c *Command) Path() string {
 	return c.parent.Path() + " " + c.Name
 }
 
+// inheritedPersistentFlags returns all PersistentFlags declared by ancestors of c (root-first),
+// excluding c's own PersistentFlags.
+func (c *Command) inheritedPersistentFlags() []Flag {
+	chain := []*Command{}
+	for p := c.parent; p != nil; p = p.parent {
+		chain = append(chain, p)
+	}
+	out := []Flag{}
+	for i := len(chain) - 1; i >= 0; i-- {
+		out = append(out, chain[i].PersistentFlags...)
+	}
+	return out
+}
+
+// allFlags returns c.Flags followed by c.PersistentFlags and any inherited ancestor PersistentFlags.
+func (c *Command) allFlags() []Flag {
+	out := make([]Flag, 0, len(c.Flags)+len(c.PersistentFlags))
+	out = append(out, c.Flags...)
+	out = append(out, c.PersistentFlags...)
+	out = append(out, c.inheritedPersistentFlags()...)
+	return out
+}
+
 func (c *Command) flag(name string) (Flag, bool) {
-	for _, f := range c.Flags {
+	for _, f := range c.allFlags() {
 		if f.Name == name {
 			return f, true
 		}
@@ -135,7 +155,35 @@ func (c *Command) flag(name string) (Flag, bool) {
 }
 
 func (c *Command) short(s string) (Flag, bool) {
-	for _, f := range c.Flags {
+	for _, f := range c.allFlags() {
+		if f.Short != "" && f.Short == s {
+			return f, true
+		}
+	}
+	return Flag{}, false
+}
+
+func (c *Command) persistentFlag(name string) (Flag, bool) {
+	for _, f := range c.PersistentFlags {
+		if f.Name == name {
+			return f, true
+		}
+	}
+	for _, f := range c.inheritedPersistentFlags() {
+		if f.Name == name {
+			return f, true
+		}
+	}
+	return Flag{}, false
+}
+
+func (c *Command) persistentShort(s string) (Flag, bool) {
+	for _, f := range c.PersistentFlags {
+		if f.Short != "" && f.Short == s {
+			return f, true
+		}
+	}
+	for _, f := range c.inheritedPersistentFlags() {
 		if f.Short != "" && f.Short == s {
 			return f, true
 		}

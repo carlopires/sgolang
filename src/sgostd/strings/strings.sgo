@@ -92,6 +92,36 @@ func IndexRune(s string, r rune) int {
 	return Index(s, string(r))
 }
 
+// IndexAny returns the index of the first instance of any Unicode code point from chars in s, or
+// -1 if no Unicode code point from chars is present in s.
+func IndexAny(s, chars string) int {
+	if chars == "" {
+		return -1
+	}
+	for i, c := range s {
+		if ContainsRune(chars, c) {
+			return i
+		}
+	}
+	return -1
+}
+
+// LastIndexAny returns the index of the last instance of any Unicode code point from chars in s,
+// or -1 if no Unicode code point from chars is present in s.
+func LastIndexAny(s, chars string) int {
+	if chars == "" {
+		return -1
+	}
+	for i := len(s); i > 0; {
+		r, size := utf8.DecodeLastRuneInString(s[:i])
+		i -= size
+		if ContainsRune(chars, r) {
+			return i
+		}
+	}
+	return -1
+}
+
 // Count returns the number of non-overlapping instances of substr in s; if substr is empty, the
 // number of runes in s plus one.
 func Count(s, substr string) int {

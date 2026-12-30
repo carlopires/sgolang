@@ -150,11 +150,7 @@ func ParseLevel(s string) (int, error) {
 	upper := strings.ToUpperASCII(trimmed)
 	name := upper
 	offset := 0
-	idx := strings.IndexByte(upper, '+')
-	if mIdx := strings.IndexByte(upper, '-'); mIdx >= 0 && (idx < 0 || mIdx < idx) {
-		idx = mIdx
-	}
-	if idx >= 0 {
+	if idx := strings.IndexAny(upper, "+-"); idx >= 0 {
 		name = upper[:idx]
 		off, err := strconv.Atoi(upper[idx:])
 		if err != nil {

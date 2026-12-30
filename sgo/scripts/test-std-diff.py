@@ -114,6 +114,8 @@ def snippets(rng, strs):
         for base in (0, 2, 8, 10, 16, 36, 1, 37):
             T.append((f"v, err := strconv.ParseInt({a}, {base}, 64); ln(I(int(v)) + E(err))",
                       f"v, err := strconv.ParseInt({a}, {base}); ln(I(v) + E(err))"))
+            T.append((f"v, err := strconv.ParseUint({a}, {base}, 64); ln(U(v) + E(err))",
+                      f"v, err := strconv.ParseUint({a}, {base}); ln(U(v) + E(err))"))
         both(f"b := bytes.TrimSpace([]byte({a})); ln(B(b == nil) + Q(string(b)))")
         both(f"ln(QBL(bytes.Split([]byte({a}), []byte(\",\"))) + QBL(bytes.Split([]byte({a}), []byte(\"\"))))")
     pairs = []
@@ -128,7 +130,7 @@ def snippets(rng, strs):
         pairs.append((s, t))
     for s, t in pairs:
         a, b = lit(s), lit(t)
-        both(f"ln(I(strings.Index({a}, {b})) + I(strings.LastIndex({a}, {b})) + I(strings.Count({a}, {b})))")
+        both(f"ln(I(strings.Index({a}, {b})) + I(strings.LastIndex({a}, {b})) + I(strings.IndexAny({a}, {b})) + I(strings.LastIndexAny({a}, {b})) + I(strings.Count({a}, {b})))")
         both(f"ln(B(strings.Contains({a}, {b})) + B(strings.HasPrefix({a}, {b})) + B(strings.HasSuffix({a}, {b})))")
         for n in (-1, 0, 1, 2, 3):
             both(f"ln(QL(strings.SplitN({a}, {b}, {n})))")
@@ -147,6 +149,11 @@ def snippets(rng, strs):
         vl = "(-9223372036854775807 - 1)" if v == -2**63 else str(v)
         T.append((f"ln(strconv.FormatInt(int64({vl}), {base}) + strconv.Itoa({vl}))",
                   f"ln(strconv.FormatInt({vl}, {base}) + strconv.Itoa({vl}))"))
+    for _ in range(200):
+        u = rng.choice([0, 1, 2**32 - 1, 2**32, 2**63 - 1, 2**63, 2**64 - 1, rng.randint(0, 2**64 - 1)])
+        base = rng.randint(2, 36)
+        T.append((f"var u uint64 = {u}; ln(strconv.FormatUint(u, {base}))",
+                  f"var u uint64 = {u}; ln(strconv.FormatUint(u, {base}))"))
     for _ in range(60):
         n = rng.randint(0, 40)
         xs = [rng.randint(-5, 5) for _ in range(n)]
@@ -317,6 +324,7 @@ var out strings.Builder
 
 func ln(s string)        { out.WriteString(s); out.WriteByte('\n') }
 func I(v int) string     { return strconv.Itoa(v) + ";" }
+func U(v uint64) string  { return strconv.FormatUint(v, 10) + ";" }
 func FV(b int64) float64 { return math.Float64frombits(uint64(b)) }
 func B(v bool) string    { return strconv.FormatBool(v) + ";" }
 func Q(s string) string  { return strconv.QuoteToASCII(s) + ";" }
@@ -409,6 +417,7 @@ func (o *outBuf) ln(s string) {
 	_ = o.b.WriteByte('\n')
 }
 func I(v int) string    { return strconv.Itoa(v) + ";" }
+func U(v uint64) string { return strconv.FormatUint(v, 10) + ";" }
 func FV(b int) float64  { return math.Float64frombits(b) }
 func B(v bool) string   { return strconv.FormatBool(v) + ";" }
 func Q(s string) string { return strconv.QuoteToASCII(s) + ";" }

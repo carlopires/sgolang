@@ -6,9 +6,9 @@ introduces the language.
 
 ## Current status
 
-Spec **0.33.0** (current version: [`spec/VERSION`](spec/VERSION)). The `sgo` toolchain (`build`,
+Spec **0.34.0** (current version: [`spec/VERSION`](spec/VERSION)). The `sgo` toolchain (`build`,
 `run`, `check`, `test`, `fmt`, `mod`, `lab`, `version`) is implemented and tested on darwin/arm64,
-linux/amd64, and linux/arm64. Work packages W00–W39 are complete (W11, fixed virtual stacks, was
+linux/amd64, and linux/arm64. Work packages W00–W40 are complete (W11, fixed virtual stacks, was
 investigated and not adopted). Each spec version is frozen, every clause names its conformance
 fixtures, and each work package has an evidence record.
 

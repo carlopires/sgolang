@@ -1,0 +1,14 @@
+{
+ "kind": "lab",
+ "clauses": [
+  "SGO-STD-043"
+ ],
+ "exit": 0,
+ "sweep": {
+  "seeds": "0..7",
+  "outcomes": [
+   "unique=32 v4_ok=true v5_ok=true mono_ok=true\n"
+  ]
+ },
+ "note": "D223: deterministic 8-seed lab sweep verifying std/uuid NewV4, NewV5, NewV7, and concurrent shareable StartV7 monotonicity under virtual WallClock and seeded Entropy."
+}
