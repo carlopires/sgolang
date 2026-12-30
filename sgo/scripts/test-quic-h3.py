@@ -404,6 +404,52 @@ func (h liveH3Handler) ServeHTTP3(t *sgo.Context, w *http3.ResponseWriter, req *
 		tr.Set("X-Status", "verified")
 		return w.WriteTrailers(tr)
 	}
+	if req.Method == "CONNECT" && req.Protocol == "webtransport" && req.Path == "/wt" {
+		sess := check w.AcceptWebTransport()
+		nursery (sn) {
+			sn.Spawn(func(dt *sgo.Context) error {
+				dg, err := sess.ReceiveDatagram()
+				if err != nil {
+					return nil
+				}
+				return sess.SendDatagram("wt-dg:" + dg)
+			})
+			sn.Spawn(func(ut *sgo.Context) error {
+				inU, err := sess.AcceptUniStream()
+				if err != nil {
+					return nil
+				}
+				msg := check inU.ReadAll(1024)
+				outU := check sess.OpenUniStream()
+				check io.WriteString(outU, "wt-uni:"+msg)
+				return outU.CloseWrite()
+			})
+			// Also initiate a server->client 0x41 bidi stream to verify full bidirectional WebTransport.
+			sn.Spawn(func(st *sgo.Context) error {
+				s, err := sess.OpenStream()
+				if err != nil {
+					return nil
+				}
+				_ = io.WriteString(s, "srv-push")
+				_ = s.CloseWrite()
+				_, _ = s.ReadAll(1024)
+				return nil
+			})
+			for {
+				s, err := sess.AcceptStream()
+				if err != nil {
+					sn.Cancel()
+					break
+				}
+				sn.Spawn(func(bt *sgo.Context) error {
+					msg := check s.ReadAll(4096)
+					check io.WriteString(s, "wt-bidi:"+msg)
+					return s.CloseWrite()
+				})
+			}
+		}
+		return sess.Close(0, "ok")
+	}
 	if req.Method == "CONNECT" && req.Protocol == "webtransport" && req.Path == "/session" {
 		check w.WriteHeader(200)
 		s := w.Stream()
@@ -460,6 +506,7 @@ func main(root *sgo.Context) error {
 				},
 				EnableConnectProtocol: true,
 				EnableDatagrams:       true,
+				EnableWebTransport:    true,
 			}
 			_ = http3.Serve(st, srvPC, ent, clk, srvCfg, liveH3Handler{})
 			return nil
@@ -476,6 +523,7 @@ func main(root *sgo.Context) error {
 			},
 			EnableConnectProtocol: true,
 			EnableDatagrams:       true,
+			EnableWebTransport:    true,
 		}
 		cc := check http3.Connect(n, root, cliPC, srvAddr, ent, clk, cliCfg)
 		if cc.Conn().NegotiatedProtocol() != http3.ALPN {
@@ -529,6 +577,60 @@ func main(root *sgo.Context) error {
 					}
 				}
 				return s.CloseWrite()
+			})
+			work.Spawn(func(t *sgo.Context) error {
+				sess := check cc.OpenWebTransport("live-h3.test", "/wt", nil)
+				nursery (wn) {
+					wn.Spawn(func(wt *sgo.Context) error {
+						s1 := check sess.OpenStream()
+						check io.WriteString(s1, "control")
+						check s1.CloseWrite()
+						got := check s1.ReadAll(1024)
+						if got != "wt-bidi:control" {
+							return errors.New("WT control mismatch: " + got)
+						}
+						return nil
+					})
+					wn.Spawn(func(wt *sgo.Context) error {
+						s2 := check sess.OpenStream()
+						check io.WriteString(s2, "admin-status")
+						check s2.CloseWrite()
+						got := check s2.ReadAll(1024)
+						if got != "wt-bidi:admin-status" {
+							return errors.New("WT realtime mismatch: " + got)
+						}
+						return nil
+					})
+					wn.Spawn(func(wt *sgo.Context) error {
+						srvSt := check sess.AcceptStream()
+						got := check srvSt.ReadAll(1024)
+						if got != "srv-push" {
+							return errors.New("WT server-opened bidi mismatch: " + got)
+						}
+						check io.WriteString(srvSt, "ack")
+						return srvSt.CloseWrite()
+					})
+					wn.Spawn(func(wt *sgo.Context) error {
+						u := check sess.OpenUniStream()
+						check io.WriteString(u, "ping")
+						check u.CloseWrite()
+						inU := check sess.AcceptUniStream()
+						got := check inU.ReadAll(1024)
+						if got != "wt-uni:ping" {
+							return errors.New("WT uni mismatch: " + got)
+						}
+						return nil
+					})
+					wn.Spawn(func(wt *sgo.Context) error {
+						check sess.SendDatagram("d1")
+						got := check sess.ReceiveDatagram()
+						if got != "wt-dg:d1" {
+							return errors.New("WT datagram mismatch: " + got)
+						}
+						return nil
+					})
+				}
+				return sess.Close(0, "done")
 			})
 		}
 

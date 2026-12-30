@@ -42,7 +42,11 @@ func sgo_dialerNew(task, nurs unsafe.Pointer, endpoints []string) unsafe.Pointer
 			panic(error(&sgoFailure{"MissingCapability", "Dialer " + quoteKind(a) + ": no connect grant covers this endpoint", ""}))
 		}
 		if sub.unix {
-			sub.path, sub.app, sub.err, sub.addr = matched.path, matched.app, matched.err, matched.addr
+			if sub.unixWild {
+				sub.path, sub.app, sub.name, sub.err, sub.addr = matched.path, matched.app, matched.name, matched.err, matched.addr
+			} else if resolved, ok := sgoResolveUnixMatch(matched, &sub); ok {
+				sub = resolved
+			}
 		} else if !sub.hostWild && sub.host == "" && !sub.portWild {
 			sub.addr = sgoFormatAddr(&sub, sub.port)
 		}
@@ -63,10 +67,13 @@ func sgoDialerMatch(d *sgoDialer, addr string, udp bool) (sgoNetGrant, bool) {
 	}
 	for i := range d.allow {
 		x := &d.allow[i]
-		if sgoNetGrantMatchesConcrete(x, &c) {
-			if c.unix {
-				return *x, true
+		if c.unix {
+			if resolved, ok := sgoResolveUnixMatch(x, &c); ok {
+				return resolved, true
 			}
+			continue
+		}
+		if sgoNetGrantMatchesConcrete(x, &c) {
 			return c, true
 		}
 	}

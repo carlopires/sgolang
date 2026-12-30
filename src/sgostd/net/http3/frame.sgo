@@ -19,27 +19,34 @@ const (
 	// ALPN is the standard TLS ALPN protocol token for HTTP/3.
 	ALPN = "h3"
 
-	// HTTP/3 frame types (RFC 9114 section 7.2).
-	FrameData        = 0x00
-	FrameHeaders     = 0x01
-	FrameCancelPush  = 0x03
-	FrameSettings    = 0x04
-	FramePushPromise = 0x05
-	FrameGoaway      = 0x07
-	FrameMaxPushID   = 0x0d
+	// HTTP/3 frame types (RFC 9114 section 7.2) and WebTransport signal value (draft-ietf-webtrans-http3).
+	FrameData             = 0x00
+	FrameHeaders          = 0x01
+	FrameCancelPush       = 0x03
+	FrameSettings         = 0x04
+	FramePushPromise      = 0x05
+	FrameGoaway           = 0x07
+	FrameMaxPushID        = 0x0d
+	FrameWebTransportBidi = 0x41
 
-	// HTTP/3 unidirectional stream types (RFC 9114 section 6.2).
-	StreamTypeControl      = 0x00
-	StreamTypePush         = 0x01
-	StreamTypeQPACKEncoder = 0x02
-	StreamTypeQPACKDecoder = 0x03
+	// HTTP/3 unidirectional stream types (RFC 9114 section 6.2, draft-ietf-webtrans-http3).
+	StreamTypeControl         = 0x00
+	StreamTypePush            = 0x01
+	StreamTypeQPACKEncoder    = 0x02
+	StreamTypeQPACKDecoder    = 0x03
+	StreamTypeWebTransportUni = 0x54
 
-	// HTTP/3 SETTINGS identifiers (RFC 9114, RFC 9204, RFC 9220, RFC 9297).
-	SettingQPACKMaxTableCapacity = 0x01
-	SettingMaxFieldSectionSize   = 0x06
-	SettingQPACKBlockedStreams   = 0x07
-	SettingEnableConnectProtocol = 0x08
-	SettingH3Datagram            = 0x33
+	// HTTP/3 SETTINGS identifiers (RFC 9114, RFC 9204, RFC 9220, RFC 9297, draft-ietf-webtrans-http3).
+	SettingQPACKMaxTableCapacity   = 0x01
+	SettingMaxFieldSectionSize     = 0x06
+	SettingQPACKBlockedStreams     = 0x07
+	SettingEnableConnectProtocol   = 0x08
+	SettingH3Datagram              = 0x33
+	SettingEnableWebTransport      = 0x2b603742
+	SettingWebTransportMaxSessions = 0xc671706a
+
+	// HTTP/3 / WebTransport capsule types (RFC 9297, draft-ietf-webtrans-http3).
+	CapsuleCloseWebTransportSession = 0x2843
 
 	// HTTP/3 application error codes (RFC 9114 section 8.1).
 	ErrNoError              = 0x100
@@ -63,9 +70,10 @@ const (
 
 // Settings holds peer or local HTTP/3 SETTINGS values.
 type Settings struct {
-	MaxFieldSectionSize   int
-	EnableConnectProtocol bool
-	EnableDatagrams       bool
+	MaxFieldSectionSize     int
+	EnableConnectProtocol   bool
+	EnableDatagrams         bool
+	WebTransportMaxSessions int
 }
 
 func isReservedH2Frame(ft int) bool {
@@ -87,13 +95,21 @@ func marshalSettings(s Settings) ([]byte, error) {
 		out = check quic.AppendVarint(out, SettingMaxFieldSectionSize)
 		out = check quic.AppendVarint(out, s.MaxFieldSectionSize)
 	}
-	if s.EnableConnectProtocol {
+	enableConnect := s.EnableConnectProtocol || s.WebTransportMaxSessions > 0
+	enableDgrams := s.EnableDatagrams || s.WebTransportMaxSessions > 0
+	if enableConnect {
 		out = check quic.AppendVarint(out, SettingEnableConnectProtocol)
 		out = check quic.AppendVarint(out, 1)
 	}
-	if s.EnableDatagrams {
+	if enableDgrams {
 		out = check quic.AppendVarint(out, SettingH3Datagram)
 		out = check quic.AppendVarint(out, 1)
+	}
+	if s.WebTransportMaxSessions > 0 {
+		out = check quic.AppendVarint(out, SettingEnableWebTransport)
+		out = check quic.AppendVarint(out, 1)
+		out = check quic.AppendVarint(out, SettingWebTransportMaxSessions)
+		out = check quic.AppendVarint(out, s.WebTransportMaxSessions)
 	}
 	return out, nil
 }
@@ -133,6 +149,15 @@ func parseSettings(payload []byte) (Settings, error) {
 				return Settings{}, errors.New("http3: SETTINGS_H3_DATAGRAM must be 0 or 1")
 			}
 			s.EnableDatagrams = val == 1
+		case SettingEnableWebTransport:
+			if val != 0 && val != 1 {
+				return Settings{}, errors.New("http3: SETTINGS_ENABLE_WEBTRANSPORT must be 0 or 1")
+			}
+			if val == 1 && s.WebTransportMaxSessions == 0 {
+				s.WebTransportMaxSessions = 1
+			}
+		case SettingWebTransportMaxSessions:
+			s.WebTransportMaxSessions = val
 		default:
 			// Ignore QPACK settings (we send with zero dynamic table) and unknown/GREASE settings.
 		}

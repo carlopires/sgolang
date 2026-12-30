@@ -1,0 +1,11 @@
+{
+ "kind": "run",
+ "clauses": [
+  "SGO-NET-002"
+ ],
+ "exit": 2,
+ "stdout": "",
+ "stderr_kind": "MissingCapability",
+ "stderr_message": "Listen \"unix:handlers/../escape.sock\": no listen grant for this endpoint",
+ "note": "D220: directory-confined unix:handlers/* rejects parent-traversal paths and nested subdirectories."
+}

@@ -15,10 +15,12 @@ import (
 
 // ClientConfig configures an HTTP/3 client connection.
 type ClientConfig struct {
-	QUIC                  quic.ClientConfig
-	MaxHeaderBytes        int
-	EnableConnectProtocol bool
-	EnableDatagrams       bool
+	QUIC                    quic.ClientConfig
+	MaxHeaderBytes          int
+	EnableConnectProtocol   bool
+	EnableDatagrams         bool
+	EnableWebTransport      bool
+	WebTransportMaxSessions int
 }
 
 // Response is a complete buffered HTTP/3 response returned by ClientConn.Do.
@@ -125,30 +127,67 @@ type ClientConn struct {
 	ctrlStream     quic.Stream
 	maxHeaderBytes int
 	peerSettingsCh chan Settings
+	hub            wtHub
+}
+
+func newClientConnWithWT(n *sgo.Nursery, conn quic.Conn, maxHeaderBytes int, enableConnect, enableDatagrams bool, wtMax int) (ClientConn, error) {
+	hdrLimit := maxHeaderBytes
+	if hdrLimit <= 0 {
+		hdrLimit = 65536
+	}
+	wtEnabled := wtMax > 0
+	localSettings := Settings{
+		MaxFieldSectionSize:     hdrLimit,
+		EnableConnectProtocol:   enableConnect || wtEnabled,
+		EnableDatagrams:         enableDatagrams || wtEnabled,
+		WebTransportMaxSessions: wtMax,
+	}
+	ctrlStream := check openControlStream(conn, localSettings)
+	peerSetCh := make(chan Settings, 1)
+	hub := makeWTHub(wtEnabled)
+	if wtEnabled {
+		n.Spawn(func(ht *sgo.Context) error {
+			return runWTHub(ht, hub)
+		})
+		n.Spawn(func(dt *sgo.Context) error {
+			return runWTDatagramDemux(dt, conn, hub)
+		})
+		n.Spawn(func(bt *sgo.Context) error {
+			for {
+				s, err := conn.AcceptStream()
+				if err != nil {
+					return nil
+				}
+				ft, ferr := readVarintFrom(s)
+				if ferr != nil || ft != FrameWebTransportBidi {
+					_ = s.Reset(ErrFrameUnexpected)
+					continue
+				}
+				sid, serr := readVarintFrom(s)
+				if serr != nil {
+					_ = s.Reset(ErrFrameError)
+					continue
+				}
+				hub.deliverBidi(sid, s)
+			}
+		})
+	}
+	n.Spawn(func(ut *sgo.Context) error {
+		return runPeerUniStreams(ut, conn, peerSetCh, hub)
+	})
+	return ClientConn{
+		conn:           conn,
+		ctrlStream:     ctrlStream,
+		maxHeaderBytes: hdrLimit,
+		peerSettingsCh: peerSetCh,
+		hub:            hub,
+	}, nil
 }
 
 // NewClientConn initializes HTTP/3 control streams over an already-established QUIC connection.
 // Background peer uni-stream reading lives strictly inside the caller's nursery n.
 func NewClientConn(n *sgo.Nursery, conn quic.Conn, maxHeaderBytes int, enableConnect, enableDatagrams bool) (ClientConn, error) {
-	if maxHeaderBytes <= 0 {
-		maxHeaderBytes = 65536
-	}
-	localSettings := Settings{
-		MaxFieldSectionSize:   maxHeaderBytes,
-		EnableConnectProtocol: enableConnect,
-		EnableDatagrams:       enableDatagrams,
-	}
-	ctrlStream := check openControlStream(conn, localSettings)
-	peerSetCh := make(chan Settings, 1)
-	n.Spawn(func(ut *sgo.Context) error {
-		return runPeerUniStreams(ut, conn, peerSetCh)
-	})
-	return ClientConn{
-		conn:           conn,
-		ctrlStream:     ctrlStream,
-		maxHeaderBytes: maxHeaderBytes,
-		peerSettingsCh: peerSetCh,
-	}, nil
+	return newClientConnWithWT(n, conn, maxHeaderBytes, enableConnect, enableDatagrams, 0)
 }
 
 // Connect establishes a QUIC v1 + HTTP/3 client connection over pc to peer (canonical IP:PORT).
@@ -159,11 +198,16 @@ func Connect(n *sgo.Nursery, c *sgo.Context, pc *sgo.PacketConn, peer string, en
 	if len(qcfg.TLS.NextProtos) == 0 {
 		qcfg.TLS.NextProtos = []string{ALPN}
 	}
-	if cfg.EnableDatagrams && qcfg.MaxDatagramSize == 0 {
+	wtMax := cfg.WebTransportMaxSessions
+	if cfg.EnableWebTransport && wtMax <= 0 {
+		wtMax = 64
+	}
+	needDgrams := cfg.EnableDatagrams || wtMax > 0
+	if needDgrams && qcfg.MaxDatagramSize == 0 {
 		qcfg.MaxDatagramSize = 65535
 	}
 	conn := check quic.Connect(n, c, pc, peer, ent, clk, qcfg)
-	return NewClientConn(n, conn, cfg.MaxHeaderBytes, cfg.EnableConnectProtocol, cfg.EnableDatagrams)
+	return newClientConnWithWT(n, conn, cfg.MaxHeaderBytes, cfg.EnableConnectProtocol, cfg.EnableDatagrams, wtMax)
 }
 
 // Conn returns the underlying QUIC v1 connection handle (e.g. for datagrams or ALPN inspection).
@@ -234,7 +278,41 @@ func (cc ClientConn) Do(method, authority, path string, hdr http.Header, body st
 	}, nil
 }
 
+// OpenWebTransport establishes a WebTransport-over-HTTP/3 session (RFC 9220 Extended CONNECT
+// with :protocol: webtransport) and returns a shareable WebTransportSession handle.
+func (cc ClientConn) OpenWebTransport(authority, path string, hdr http.Header) (WebTransportSession, error) {
+	if !cc.hub.valid {
+		return WebTransportSession{}, errors.New("http3: WebTransport not enabled on ClientConn")
+	}
+	rw := check cc.OpenRequest("CONNECT", "https", authority, path, "webtransport", hdr)
+	sid := rw.Stream().ID()
+	reg := check cc.hub.register(sid)
+	sr, err := rw.Response()
+	if err != nil {
+		cc.hub.unregister(sid)
+		return WebTransportSession{}, err
+	}
+	if sr.Status != 200 {
+		cc.hub.unregister(sid)
+		return WebTransportSession{}, errors.New("http3: WebTransport CONNECT rejected with non-200 status")
+	}
+	cc.hub.watchConnect(sid, rw.Stream())
+	return WebTransportSession{
+		valid:         true,
+		sessionID:     sid,
+		conn:          cc.conn,
+		connectStream: rw.Stream(),
+		bidiCh:        reg.bidiCh,
+		uniCh:         reg.uniCh,
+		dgCh:          reg.dgCh,
+		closedCh:      reg.closedCh,
+		hub:           cc.hub,
+	}, nil
+}
+
 // Close closes the underlying HTTP/3 QUIC connection cleanly with H3_NO_ERROR.
 func (cc ClientConn) Close() error {
-	return cc.conn.Close(ErrNoError, "")
+	err := cc.conn.Close(ErrNoError, "")
+	cc.hub.stop()
+	return err
 }

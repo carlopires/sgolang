@@ -287,12 +287,90 @@ func testSGoClient(cliBin string) {
 	fmt.Println("test-udp: sgo-client: ok (DialUDP, attenuated Dialer.DialUDP, sgo.Go PacketConn promotion, 0-byte)")
 }
 
+func testSGoUnixWild(unixBin, sockDir string) {
+	cmd := exec.Command(unixBin, sockDir)
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		fatal("unix pipe: %v", err)
+	}
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Start(); err != nil {
+		fatal("start unix server: %v", err)
+	}
+	sc := bufio.NewScanner(stdout)
+	if !sc.Scan() || sc.Text() != "READY" {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		fatal("unix server not ready: %q stderr=%s", sc.Text(), stderr.String())
+	}
+	for _, name := range []string{"git-http.sock", "git-realtime.sock"} {
+		c, err := net.DialTimeout("unix", sockDir+"/"+name, 3*time.Second)
+		if err != nil {
+			_ = cmd.Process.Kill()
+			fatal("dial unix %s: %v", name, err)
+		}
+		_, _ = c.Write([]byte("ping-" + name + "\n"))
+		buf := make([]byte, 128)
+		n, err := c.Read(buf)
+		c.Close()
+		if err != nil {
+			_ = cmd.Process.Kill()
+			fatal("read unix %s: %v", name, err)
+		}
+		want := "ok:" + name + ":ping-" + name + "\n"
+		if string(buf[:n]) != want {
+			_ = cmd.Process.Kill()
+			fatal("unix %s mismatch: got %q want %q", name, string(buf[:n]), want)
+		}
+	}
+	if err := cmd.Wait(); err != nil {
+		fatal("unix server exit: %v stderr=%s", err, stderr.String())
+	}
+	fmt.Println("test-udp: sgo-unix-wild: ok (dynamic multi-socket unix:DIR/* against Go net.Dial)")
+}
+
 func main() {
-	if len(os.Args) != 3 {
-		fatal("usage: driver <sgo-server> <sgo-client>")
+	if len(os.Args) != 5 {
+		fatal("usage: driver <sgo-server> <sgo-client> <sgo-unix-wild> <sock-dir>")
 	}
 	testSGoServer(os.Args[1])
 	testSGoClient(os.Args[2])
+	testSGoUnixWild(os.Args[3], os.Args[4])
+}
+'''
+
+SGO_UNIX_WILD = r'''package main
+
+import (
+	"sgo"
+	"std/errors"
+)
+
+func main(root *sgo.Context) error {
+	args := root.Args()
+	if len(args) != 1 {
+		return errors.New("expected sock dir")
+	}
+	dir := args[0]
+	l1 := check root.Listen("unix:" + dir + "/git-http.sock")
+	l2 := check root.Listen("unix:" + dir + "/git-realtime.sock")
+	check root.Stdout().WriteString("READY\n")
+	nursery (n) {
+		n.Spawn(func(t *sgo.Context) error {
+			c := check l1.Accept(t)
+			line := check c.ReadLine(128)
+			check c.Write("ok:git-http.sock:" + line + "\n")
+			return nil
+		})
+		n.Spawn(func(t *sgo.Context) error {
+			c := check l2.Accept(t)
+			line := check c.ReadLine(128)
+			check c.Write("ok:git-realtime.sock:" + line + "\n")
+			return nil
+		})
+	}
+	return nil
 }
 '''
 
@@ -305,9 +383,13 @@ def main():
     with tempfile.TemporaryDirectory(prefix="sgo-test-udp-") as td:
         srv_dir = os.path.join(td, "srv")
         cli_dir = os.path.join(td, "cli")
+        unix_dir = os.path.join(td, "unx")
+        sock_dir = os.path.join(td, "s")
         drv_dir = os.path.join(td, "drv")
         os.makedirs(srv_dir)
         os.makedirs(cli_dir)
+        os.makedirs(unix_dir)
+        os.makedirs(sock_dir)
         os.makedirs(drv_dir)
 
         open(os.path.join(srv_dir, "sgo.mod"), "w").write(
@@ -325,15 +407,23 @@ def main():
         )
         open(os.path.join(cli_dir, "main.sgo"), "w").write(SGO_CLIENT)
 
+        open(os.path.join(unix_dir, "sgo.mod"), "w").write(
+            f"module example.com/unixwild\n\nsgo {ver}\n"
+            f"grant listen unix:{sock_dir}/*\n"
+        )
+        open(os.path.join(unix_dir, "main.sgo"), "w").write(SGO_UNIX_WILD)
+
         srv_bin = os.path.join(td, "udpsrv")
         cli_bin = os.path.join(td, "udpcli")
+        unix_bin = os.path.join(td, "unixwild")
         subprocess.run([sgo_bin, "build", "-o", srv_bin, "."], cwd=srv_dir, check=True)
         subprocess.run([sgo_bin, "build", "-o", cli_bin, "."], cwd=cli_dir, check=True)
+        subprocess.run([sgo_bin, "build", "-o", unix_bin, "."], cwd=unix_dir, check=True)
 
         open(os.path.join(drv_dir, "go.mod"), "w").write("module example.com/drv\n\ngo 1.26\n")
         open(os.path.join(drv_dir, "main.go"), "w").write(GO_DRIVER)
         env = dict(os.environ, GOTOOLCHAIN="local", GOPROXY="off")
-        subprocess.run([go_bin, "run", ".", srv_bin, cli_bin], cwd=drv_dir, env=env, check=True)
+        subprocess.run([go_bin, "run", ".", srv_bin, cli_bin, unix_bin, sock_dir], cwd=drv_dir, env=env, check=True)
         print("test-udp: ok")
 
 

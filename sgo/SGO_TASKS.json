@@ -1345,6 +1345,29 @@
       "blockers": [],
       "commit": "w37",
       "completion_note": "Audit and hardening pass across all 41 src/sgostd/ packages at spec 0.31.0 (zero public API changes): flushed pending QUIC stream/FIN packets before CONNECTION_CLOSE in std/net/quic, extracted check-based initClientEngine/initServerEngine helpers, enforced RFC 9114 critical uni-stream closure (ErrClosedCriticalStream) in std/net/http3, added panic-safe defer c.Close() in std/net/http Serve/ServeStream connection tasks, and modernized remaining stdlib test files to use check. Verified via full 47-step EC2 linux/amd64 spot gate."
+    },
+    {
+      "id": "W38",
+      "title": "Directory-confined Unix socket wildcards and WebTransport-over-HTTP/3 sessions",
+      "depends_on": [
+        "W37"
+      ],
+      "risk": "medium",
+      "status": "passed",
+      "plan_section": "sgo/docs/w38-plan.md (D220-D221)",
+      "deliverables": [
+        "Directory-confined Unix socket wildcard grants (SGO-NET-002 v7, SGO-NET-003 v5, D220): unix:DIR/* and unix:@runtime/* with single-component confinement and Dialer subsumption",
+        "WebTransport-over-HTTP/3 sessions in std/net/http3 (SGO-STD-041 v2, D221): WebTransportSession, AcceptWebTransport, OpenWebTransport, 0x41 bidi / 0x54 uni / RFC 9297 datagram demux, capsule 0x2843, WebTransport SETTINGS",
+        "External QUIC/H3 interop hardening: QPACK 0x20 tolerance, cookie-less QUIC-TLS HRR, 0-byte server SCID adoption",
+        "Conformance fixtures, runtime tests, live Unix + WebTransport tests, and spec 0.32.0 freeze"
+      ],
+      "acceptance_case_ids": [],
+      "evidence": [
+        "sgo/evidence/w38/README.md"
+      ],
+      "blockers": [],
+      "commit": "w38",
+      "completion_note": "Frozen spec 0.32.0 (D220-D221): directory-confined single-component Unix wildcard grants (unix:DIR/*, unix:@runtime/*) with Dialer subsumption attenuation, full WebTransport-over-HTTP/3 session multiplexing in std/net/http3 (0x41 bidi, 0x54 uni, RFC 9297 datagrams, capsule 0x2843, WebTransport SETTINGS, single-task wtHub actor), and external QUIC/H3 interop fixes (QPACK 0x20 tolerance, cookie-less QUIC-TLS HRR, 0-byte server SCID adoption). Verified via full 47-step EC2 linux/amd64 spot gate."
     }
   ],
   "language_policy": "One specification-defined S-Go language; no Go compatibility path. Bare go rejected; explicit nursery capabilities; missing contracts rejected transitively. Host/reference tools are external build dependencies.",

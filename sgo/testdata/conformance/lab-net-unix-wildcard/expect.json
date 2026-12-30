@@ -1,0 +1,16 @@
+{
+ "kind": "lab",
+ "clauses": [
+  "SGO-NET-002",
+  "SGO-NET-003",
+  "SGO-LAB-002"
+ ],
+ "exit": 0,
+ "sweep": {
+  "seeds": "0..7",
+  "outcomes": [
+   "dir=ok:git runtime=ok:admin\n"
+  ]
+ },
+ "note": "D220: deterministic lab sweep for unix:handlers/* and unix:@runtime/* wildcard sockets plus Dialer attenuation."
+}

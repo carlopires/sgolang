@@ -39,6 +39,7 @@ type sgoNetGrant struct {
 	udp       bool // UDP datagram grant or endpoint (D216)
 	addr      string
 	unix      bool // a Unix domain socket at path (D60)
+	unixWild  bool // true for directory-confined Unix wildcard "unix:DIR/*" (path holds DIR without "/*", D220)
 	path      string
 	ip        [16]byte
 	v6        bool
@@ -48,7 +49,7 @@ type sgoNetGrant struct {
 	host      string // canonical host name, or suffix for "*.suffix", or "" for "*"
 	hostWild  bool   // true for "*" (host=="") or "*.suffix" (host==suffix) (D215)
 	app       bool   // a socket in the application's runtime directory (D182)
-	name      string // its address as the program writes it: @runtime/NAME, without the application
+	name      string // its address as the program writes it: @runtime/NAME or @runtime/*, without the application
 	err       string // why the endpoint is unusable: an application socket that cannot be placed
 }
 
@@ -99,17 +100,22 @@ func sgoIOGrantsInit() {
 			if g.listen && (g.host != "" || g.hostWild) {
 				throw("sgo: corrupt listen grant")
 			}
-			if g.unix && g.path[0] == '@' { // the application's runtime directory (D182)
-				// "@runtime/APP/NAME" (the linker checked the form): the program writes @runtime/NAME.
-				i := sgoIndexByte(g.path[len("@runtime/"):], '/') + len("@runtime/")
-				g.name = "@runtime" + g.path[i:]
+			if g.unix && g.path[0] == '@' { // the application's runtime directory (D182, D220)
+				if g.unixWild {
+					// "@runtime/APP/*" parsed into g.path = "@runtime/APP", g.unixWild = true.
+					g.name = "@runtime/*"
+				} else {
+					// "@runtime/APP/NAME" (the linker checked the form): the program writes @runtime/NAME.
+					i := sgoIndexByte(g.path[len("@runtime/"):], '/') + len("@runtime/")
+					g.name = "@runtime" + g.path[i:]
+				}
 			}
 			if g.unix && g.path[0] == '@' && sgoLab == nil {
 				p, ok := sgoAppPath(g.path)
 				switch {
 				case !ok:
 					g.err = "NotFound"
-				case len(p) > sgoMaxUnixPath:
+				case (!g.unixWild && len(p) > sgoMaxUnixPath) || (g.unixWild && len(p)+2 > sgoMaxUnixPath):
 					g.err = "PathRejected"
 				default:
 					g.path, g.app = p, true
@@ -377,6 +383,17 @@ func sgoParseEndpoint(a string, g *sgoNetGrant) bool {
 		if p == "" || len(p) > sgoMaxUnixPath || sgoIndexByte(p, 0) >= 0 {
 			return false
 		}
+		if sgoIndexByte(p, '*') >= 0 {
+			if len(p) < 3 || p[len(p)-2] != '/' || p[len(p)-1] != '*' {
+				return false
+			}
+			dir := p[:len(p)-2]
+			if dir == "" || dir[len(dir)-1] == '/' || sgoIndexByte(dir, '*') >= 0 {
+				return false
+			}
+			g.unix, g.unixWild, g.path = true, true, dir
+			return true
+		}
 		g.unix, g.path = true, p
 		return true
 	}
@@ -481,14 +498,96 @@ func sgoHostMatches(g *sgoNetGrant, h string) bool {
 	return g.host != "" && g.host == h
 }
 
+// sgoValidUnixWildName checks a single file name matched against a directory-confined Unix
+// wildcard ("unix:DIR/*" or "unix:@runtime/*", D220): non-empty, single component (no '/'),
+// not '.' or '..', no '*' or NUL; for @runtime/*, matches appName ([a-z0-9][a-z0-9._-]{0,63}).
+func sgoValidUnixWildName(name string, app bool) bool {
+	if name == "" || name == "." || name == ".." {
+		return false
+	}
+	if app {
+		if len(name) > 64 {
+			return false
+		}
+		c0 := name[0]
+		if !((c0 >= 'a' && c0 <= 'z') || (c0 >= '0' && c0 <= '9')) {
+			return false
+		}
+		for i := 1; i < len(name); i++ {
+			c := name[i]
+			if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-') {
+				return false
+			}
+		}
+		return true
+	}
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		if c == '/' || c == '*' || c == 0 {
+			return false
+		}
+	}
+	return true
+}
+
+// sgoResolveUnixMatch matches concrete Unix endpoint c against Unix grant ng (exact or
+// directory-confined wildcard) and returns the resolved concrete sgoNetGrant by value.
+func sgoResolveUnixMatch(ng, c *sgoNetGrant) (sgoNetGrant, bool) {
+	if !ng.unix || !c.unix || ng.listen != c.listen || ng.udp || c.udp {
+		return sgoNetGrant{}, false
+	}
+	if sgoIndexByte(c.path, '*') >= 0 {
+		return sgoNetGrant{}, false
+	}
+	if !ng.unixWild {
+		if ng.path == c.path || (ng.name != "" && ng.name == c.path) {
+			return *ng, true
+		}
+		return sgoNetGrant{}, false
+	}
+	if ng.name == "@runtime/*" {
+		const pref = "@runtime/"
+		if len(c.path) <= len(pref) || c.path[:len(pref)] != pref {
+			return sgoNetGrant{}, false
+		}
+		elem := c.path[len(pref):]
+		if !sgoValidUnixWildName(elem, true) {
+			return sgoNetGrant{}, false
+		}
+		if ng.err != "" {
+			return sgoNetGrant{listen: c.listen, unix: true, app: true, err: ng.err, addr: c.addr}, true
+		}
+		rp := ng.path + "/" + elem
+		if sgoLab == nil && len(rp) > sgoMaxUnixPath {
+			return sgoNetGrant{listen: c.listen, unix: true, app: ng.app, err: "PathRejected", addr: c.addr}, true
+		}
+		return sgoNetGrant{listen: c.listen, unix: true, app: ng.app, path: rp, addr: "unix:" + rp}, true
+	}
+	if len(c.path) <= len(ng.path)+1 || c.path[:len(ng.path)] != ng.path || c.path[len(ng.path)] != '/' {
+		return sgoNetGrant{}, false
+	}
+	elem := c.path[len(ng.path)+1:]
+	if !sgoValidUnixWildName(elem, false) {
+		return sgoNetGrant{}, false
+	}
+	return sgoNetGrant{listen: c.listen, unix: true, path: c.path, addr: "unix:" + c.path}, true
+}
+
 // sgoNetGrantSubsumes reports whether grant ng subsumes sub (same direction and protocol,
-// equal or narrower host/IP/CIDR and port set). Used for Dialer attenuation (D215).
+// equal or narrower host/IP/CIDR/Unix and port set). Used for Dialer attenuation (D215, D220).
 func sgoNetGrantSubsumes(ng, sub *sgoNetGrant) bool {
 	if ng.listen != sub.listen || ng.udp != sub.udp {
 		return false
 	}
 	if sub.unix {
-		return ng.unix && (ng.path == sub.path || (ng.name != "" && ng.name == sub.path))
+		if !ng.unix {
+			return false
+		}
+		if sub.unixWild {
+			return ng.unixWild && (ng.path == sub.path || (ng.name != "" && ng.name == sub.path+"/*"))
+		}
+		_, ok := sgoResolveUnixMatch(ng, sub)
+		return ok
 	}
 	if ng.unix {
 		return false
@@ -525,7 +624,8 @@ func sgoNetGrantMatchesConcrete(ng, c *sgoNetGrant) bool {
 		return false
 	}
 	if c.unix {
-		return ng.unix && (ng.path == c.path || (ng.name != "" && ng.name == c.path))
+		_, ok := sgoResolveUnixMatch(ng, c)
+		return ok
 	}
 	if ng.unix || ng.host != "" || ng.hostWild {
 		return false
@@ -566,10 +666,13 @@ func sgoNetGrantFor(addr string, listen bool) (sgoNetGrant, bool) {
 	if sgoParseConcrete(addr, listen, false, true, listen, &c) {
 		for i := range sgoNetGrants {
 			ng := &sgoNetGrants[i]
-			if sgoNetGrantMatchesConcrete(ng, &c) {
-				if c.unix {
-					return *ng, true
+			if c.unix {
+				if resolved, ok := sgoResolveUnixMatch(ng, &c); ok {
+					return resolved, true
 				}
+				continue
+			}
+			if sgoNetGrantMatchesConcrete(ng, &c) {
 				return c, true
 			}
 		}

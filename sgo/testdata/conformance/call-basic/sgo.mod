@@ -1,3 +1,3 @@
 module example.com/call-basic
 
-sgo 0.31.0
+sgo 0.32.0

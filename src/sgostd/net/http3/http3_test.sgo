@@ -164,3 +164,42 @@ func TestSettingsAndHeaderValidation(t *sgo.T) error {
 	}
 	return nil
 }
+
+func TestWebTransportSettingsAndCapsule(t *sgo.T) error {
+	// WebTransport SETTINGS (0x2b603742 + 0xc671706a) round-trip.
+	wtSet := Settings{
+		MaxFieldSectionSize:     16384,
+		WebTransportMaxSessions: 16,
+	}
+	wtWire := check marshalSettings(wtSet)
+	wtParsed := check parseSettings(wtWire)
+	if !wtParsed.EnableConnectProtocol || !wtParsed.EnableDatagrams || wtParsed.WebTransportMaxSessions != 16 {
+		return errors.New("WebTransport SETTINGS round-trip mismatch")
+	}
+
+	// CLOSE_WEBTRANSPORT_SESSION capsule (0x2843) round-trip (non-empty and empty reason).
+	capBytes := check appendCloseWTCapsule([]byte{}, 1003, "unsupported stream type")
+	cCode, cReason := check parseCloseWTCapsule(capBytes)
+	if cCode != 1003 || cReason != "unsupported stream type" {
+		return errors.New("CLOSE_WEBTRANSPORT_SESSION capsule round-trip mismatch")
+	}
+	emptyCap := check appendCloseWTCapsule([]byte{}, 0, "")
+	eCode, eReason := check parseCloseWTCapsule(emptyCap)
+	if eCode != 0 || eReason != "" {
+		return errors.New("empty CLOSE_WEBTRANSPORT_SESSION capsule mismatch")
+	}
+
+	// Negative tests: truncated capsule, wrong capsule type, and payload shorter than 4-byte code.
+	if _, _, err := parseCloseWTCapsule(capBytes[:len(capBytes)-1]); err == nil {
+		return errors.New("expected truncated capsule to fail")
+	}
+	if _, _, err := parseCloseWTCapsule([]byte{0x00, 0x04, 0, 0, 0, 1}); err == nil {
+		return errors.New("expected wrong capsule type to fail")
+	}
+	shortPayload := append([]byte{}, capBytes[:2]...)
+	shortPayload = append(shortPayload, 0x02, 0x00, 0x01)
+	if _, _, err := parseCloseWTCapsule(shortPayload); err == nil {
+		return errors.New("expected short close capsule payload to fail")
+	}
+	return nil
+}

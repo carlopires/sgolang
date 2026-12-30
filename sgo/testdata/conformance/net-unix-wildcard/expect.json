@@ -1,0 +1,10 @@
+{
+ "kind": "run",
+ "clauses": [
+  "SGO-NET-002",
+  "SGO-NET-003"
+ ],
+ "exit": 0,
+ "stdout": "http=unix:handlers/git-http.sock|pong:http rt=unix:handlers/git-realtime.sock|pong:rt\n",
+ "note": "D220: directory-confined Unix socket wildcard unix:handlers/* allows binding multiple dynamic handler sockets and dialing directly or via an attenuated Dialer."
+}

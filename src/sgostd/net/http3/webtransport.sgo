@@ -1,0 +1,478 @@
+// Copyright 2026 The S-Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+// WebTransport over HTTP/3 session multiplexing (draft-ietf-webtrans-http3, RFC 9297,
+// SGO-STD-041 v2, D221). All session routing and CONNECT-stream lifecycle watchers live
+// strictly inside a single wtHub nursery owned by the HTTP/3 connection's nursery.
+
+package http3
+
+import (
+	"sgo"
+	"std/encoding/binary"
+	"std/errors"
+	"std/io"
+	"std/net/quic"
+)
+
+type wtRegReply struct {
+	bidiCh   chan quic.Stream
+	uniCh    chan quic.Stream
+	dgCh     chan string
+	closedCh chan int
+	err      error
+}
+
+type wtRegReq struct {
+	sessionID int
+	reply     chan wtRegReply
+}
+
+type wtStreamIn struct {
+	sessionID int
+	stream    quic.Stream
+}
+
+type wtDgramIn struct {
+	sessionID int
+	data      string
+}
+
+type wtSessionEntry struct {
+	bidiCh   chan quic.Stream
+	uniCh    chan quic.Stream
+	dgCh     chan string
+	closedCh chan int
+	closed   bool
+}
+
+// wtHub is a shareable handle to the per-connection WebTransport session router actor.
+type wtHub struct {
+	valid    bool
+	regCh    chan wtRegReq
+	watchCh  chan wtStreamIn
+	unregCh  chan int
+	bidiInCh chan wtStreamIn
+	uniInCh  chan wtStreamIn
+	dgInCh   chan wtDgramIn
+	stopCh   chan int
+	doneCh   chan int
+}
+
+func makeWTHub(enabled bool) wtHub {
+	if !enabled {
+		return wtHub{}
+	}
+	return wtHub{
+		valid:    true,
+		regCh:    make(chan wtRegReq, 16),
+		watchCh:  make(chan wtStreamIn, 16),
+		unregCh:  make(chan int, 32),
+		bidiInCh: make(chan wtStreamIn, 32),
+		uniInCh:  make(chan wtStreamIn, 32),
+		dgInCh:   make(chan wtDgramIn, 64),
+		stopCh:   make(chan int, 1),
+		doneCh:   make(chan int),
+	}
+}
+
+func (h wtHub) register(sessionID int) (wtRegReply, error) {
+	if !h.valid {
+		return wtRegReply{}, errors.New("http3: WebTransport not enabled on connection")
+	}
+	rep := make(chan wtRegReply, 1)
+	select {
+	case h.regCh <- wtRegReq{sessionID: sessionID, reply: rep}:
+	case <-h.doneCh:
+		return wtRegReply{}, errors.New("http3: connection closed")
+	}
+	select {
+	case res := <-rep:
+		if res.err != nil {
+			return wtRegReply{}, res.err
+		}
+		return res, nil
+	case <-h.doneCh:
+		return wtRegReply{}, errors.New("http3: connection closed")
+	}
+}
+
+func (h wtHub) watchConnect(sessionID int, connectStream quic.Stream) {
+	if !h.valid {
+		return
+	}
+	select {
+	case h.watchCh <- wtStreamIn{sessionID: sessionID, stream: connectStream}:
+	case <-h.doneCh:
+	}
+}
+
+func (h wtHub) stop() {
+	if !h.valid {
+		return
+	}
+	select {
+	case h.stopCh <- 1:
+	default:
+	}
+}
+
+func (h wtHub) unregister(sessionID int) {
+	if !h.valid {
+		return
+	}
+	select {
+	case h.unregCh <- sessionID:
+	case <-h.doneCh:
+	}
+}
+
+func (h wtHub) deliverBidi(sessionID int, stream quic.Stream) {
+	if !h.valid {
+		_ = stream.Reset(ErrRequestRejected)
+		return
+	}
+	select {
+	case h.bidiInCh <- wtStreamIn{sessionID: sessionID, stream: stream}:
+	case <-h.doneCh:
+	}
+}
+
+func (h wtHub) deliverUni(sessionID int, stream quic.Stream) {
+	if !h.valid {
+		_ = stream.StopSending(ErrRequestRejected)
+		return
+	}
+	select {
+	case h.uniInCh <- wtStreamIn{sessionID: sessionID, stream: stream}:
+	case <-h.doneCh:
+	}
+}
+
+func (h wtHub) deliverDatagram(sessionID int, data string) {
+	if !h.valid {
+		return
+	}
+	select {
+	case h.dgInCh <- wtDgramIn{sessionID: sessionID, data: data}:
+	default:
+	}
+}
+
+func appendCloseWTCapsule(dst []byte, code int, reason string) ([]byte, error) {
+	rb := []byte(reason)
+	dst = check quic.AppendVarint(dst, CapsuleCloseWebTransportSession)
+	dst = check quic.AppendVarint(dst, 4+len(rb))
+	codeBuf := make([]byte, 4)
+	binary.BigEndian.PutUint32(codeBuf, uint32(code))
+	dst = append(dst, codeBuf...)
+	return append(dst, rb...), nil
+}
+
+func parseCloseWTCapsule(raw []byte) (int, string, error) {
+	ct, n1, ok1 := quic.ConsumeVarint(raw)
+	if !ok1 || ct != CapsuleCloseWebTransportSession {
+		return 0, "", errors.New("http3: unexpected WebTransport capsule type")
+	}
+	clen, n2, ok2 := quic.ConsumeVarint(raw[n1:])
+	if !ok2 || clen < 4 || n1+n2+clen > len(raw) {
+		return 0, "", errors.New("http3: malformed CLOSE_WEBTRANSPORT_SESSION capsule")
+	}
+	body := raw[n1+n2 : n1+n2+clen]
+	code := int(binary.BigEndian.Uint32(body[0:4]))
+	return code, string(body[4:]), nil
+}
+
+func watchConnectStream(t *sgo.Context, connectStream quic.Stream, sessionID int, unregCh chan int, doneCh chan int) {
+	// Drain DATA capsules on the CONNECT stream until peer closes or sends CLOSE_WEBTRANSPORT_SESSION.
+	for {
+		ft, fl, err := readFrameHead(connectStream)
+		if err != nil {
+			break
+		}
+		if ft == FrameData {
+			if fl > 65536 {
+				break
+			}
+			raw, rerr := readExact(connectStream, fl)
+			if rerr != nil {
+				break
+			}
+			if len(raw) > 0 {
+				if ct, _, ok := quic.ConsumeVarint(raw); ok && ct == CapsuleCloseWebTransportSession {
+					break
+				}
+			}
+			continue
+		}
+		if derr := discardExact(connectStream, fl); derr != nil {
+			break
+		}
+	}
+	select {
+	case unregCh <- sessionID:
+	case <-doneCh:
+	}
+}
+
+func runWTHub(t *sgo.Context, h wtHub) error {
+	sessions := map[int]*wtSessionEntry{}
+	pendingBidi := map[int][]quic.Stream{}
+	pendingUni := map[int][]quic.Stream{}
+	pendingDG := map[int][]string{}
+
+	defer func() {
+		for _, ent := range sessions {
+			if !ent.closed {
+				ent.closed = true
+				close(ent.closedCh)
+			}
+		}
+		close(h.doneCh)
+	}()
+
+	nursery (wn) {
+	hubLoop:
+		for {
+			select {
+			case <-h.stopCh:
+				wn.Cancel()
+				break hubLoop
+			case req := <-h.regCh:
+				if _, exists := sessions[req.sessionID]; exists {
+					req.reply <- wtRegReply{err: errors.New("http3: duplicate WebTransport session ID")}
+					continue
+				}
+				ent := &wtSessionEntry{
+					bidiCh:   make(chan quic.Stream, 32),
+					uniCh:    make(chan quic.Stream, 32),
+					dgCh:     make(chan string, 64),
+					closedCh: make(chan int),
+				}
+				if pend, ok := pendingBidi[req.sessionID]; ok {
+					for i := 0; i < len(pend); i++ {
+						select {
+						case ent.bidiCh <- pend[i]:
+						default:
+						}
+					}
+					delete(pendingBidi, req.sessionID)
+				}
+				if pend, ok := pendingUni[req.sessionID]; ok {
+					for i := 0; i < len(pend); i++ {
+						select {
+						case ent.uniCh <- pend[i]:
+						default:
+						}
+					}
+					delete(pendingUni, req.sessionID)
+				}
+				if pend, ok := pendingDG[req.sessionID]; ok {
+					for i := 0; i < len(pend); i++ {
+						select {
+						case ent.dgCh <- pend[i]:
+						default:
+						}
+					}
+					delete(pendingDG, req.sessionID)
+				}
+				sessions[req.sessionID] = ent
+				req.reply <- wtRegReply{
+					bidiCh:   ent.bidiCh,
+					uniCh:    ent.uniCh,
+					dgCh:     ent.dgCh,
+					closedCh: ent.closedCh,
+				}
+			case wreq := <-h.watchCh:
+				if _, ok := sessions[wreq.sessionID]; ok {
+					sid := wreq.sessionID
+					cs := wreq.stream
+					wn.Spawn(func(wt *sgo.Context) error {
+						watchConnectStream(wt, cs, sid, h.unregCh, h.doneCh)
+						return nil
+					})
+				}
+			case sid := <-h.unregCh:
+				if ent, ok := sessions[sid]; ok {
+					if !ent.closed {
+						ent.closed = true
+						close(ent.closedCh)
+					}
+					delete(sessions, sid)
+				}
+				delete(pendingBidi, sid)
+				delete(pendingUni, sid)
+				delete(pendingDG, sid)
+			case in := <-h.bidiInCh:
+				if ent, ok := sessions[in.sessionID]; ok {
+					select {
+					case ent.bidiCh <- in.stream:
+					default:
+						_ = in.stream.Reset(ErrExcessiveLoad)
+					}
+				} else if len(pendingBidi) < 64 && len(pendingBidi[in.sessionID]) < 32 {
+					pendingBidi[in.sessionID] = append(pendingBidi[in.sessionID], in.stream)
+				} else {
+					_ = in.stream.Reset(ErrRequestRejected)
+				}
+			case in := <-h.uniInCh:
+				if ent, ok := sessions[in.sessionID]; ok {
+					select {
+					case ent.uniCh <- in.stream:
+					default:
+						_ = in.stream.StopSending(ErrExcessiveLoad)
+					}
+				} else if len(pendingUni) < 64 && len(pendingUni[in.sessionID]) < 32 {
+					pendingUni[in.sessionID] = append(pendingUni[in.sessionID], in.stream)
+				} else {
+					_ = in.stream.StopSending(ErrRequestRejected)
+				}
+			case in := <-h.dgInCh:
+				if ent, ok := sessions[in.sessionID]; ok {
+					select {
+					case ent.dgCh <- in.data:
+					default:
+					}
+				} else if len(pendingDG) < 64 && len(pendingDG[in.sessionID]) < 32 {
+					pendingDG[in.sessionID] = append(pendingDG[in.sessionID], in.data)
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func runWTDatagramDemux(t *sgo.Context, conn quic.Conn, hub wtHub) error {
+	for {
+		raw, err := conn.ReceiveDatagram()
+		if err != nil {
+			return nil
+		}
+		qid, n, ok := quic.ConsumeVarint([]byte(raw))
+		if !ok || n > len(raw) {
+			continue
+		}
+		hub.deliverDatagram(qid*4, raw[n:])
+	}
+}
+
+// WebTransportSession is a shareable handle to an active WebTransport-over-HTTP/3 session
+// (draft-ietf-webtrans-http3). It holds only immutable values and channels and may be shared
+// across concurrent tasks within its nursery without copy.
+type WebTransportSession struct {
+	valid         bool
+	sessionID     int
+	conn          quic.Conn
+	connectStream quic.Stream
+	bidiCh        chan quic.Stream
+	uniCh         chan quic.Stream
+	dgCh          chan string
+	closedCh      chan int
+	hub           wtHub
+}
+
+// SessionID returns the QUIC stream ID of the Extended CONNECT stream anchoring this session.
+func (s WebTransportSession) SessionID() int {
+	return s.sessionID
+}
+
+// OpenStream opens a new WebTransport bidirectional stream prefixed with [0x41][sessionID].
+func (s WebTransportSession) OpenStream() (quic.Stream, error) {
+	if !s.valid {
+		return quic.Stream{}, errors.New("http3: zero WebTransportSession")
+	}
+	st := check s.conn.OpenStream()
+	hdr := check quic.AppendVarint([]byte{}, FrameWebTransportBidi)
+	hdr = check quic.AppendVarint(hdr, s.sessionID)
+	if err := writeAll(st, string(hdr)); err != nil {
+		_ = st.Reset(ErrRequestCancelled)
+		return quic.Stream{}, err
+	}
+	return st, nil
+}
+
+// AcceptStream waits for the next peer-opened WebTransport bidirectional stream on this session.
+func (s WebTransportSession) AcceptStream() (quic.Stream, error) {
+	if !s.valid {
+		return quic.Stream{}, errors.New("http3: zero WebTransportSession")
+	}
+	select {
+	case st := <-s.bidiCh:
+		return st, nil
+	case <-s.closedCh:
+		return quic.Stream{}, io.EOF()
+	case <-s.hub.doneCh:
+		return quic.Stream{}, io.EOF()
+	}
+}
+
+// OpenUniStream opens a new WebTransport unidirectional stream prefixed with [0x54][sessionID].
+func (s WebTransportSession) OpenUniStream() (quic.Stream, error) {
+	if !s.valid {
+		return quic.Stream{}, errors.New("http3: zero WebTransportSession")
+	}
+	st := check s.conn.OpenUniStream()
+	hdr := check quic.AppendVarint([]byte{}, StreamTypeWebTransportUni)
+	hdr = check quic.AppendVarint(hdr, s.sessionID)
+	if err := writeAll(st, string(hdr)); err != nil {
+		_ = st.Reset(ErrRequestCancelled)
+		return quic.Stream{}, err
+	}
+	return st, nil
+}
+
+// AcceptUniStream waits for the next peer-opened WebTransport unidirectional stream on this session.
+func (s WebTransportSession) AcceptUniStream() (quic.Stream, error) {
+	if !s.valid {
+		return quic.Stream{}, errors.New("http3: zero WebTransportSession")
+	}
+	select {
+	case st := <-s.uniCh:
+		return st, nil
+	case <-s.closedCh:
+		return quic.Stream{}, io.EOF()
+	case <-s.hub.doneCh:
+		return quic.Stream{}, io.EOF()
+	}
+}
+
+// SendDatagram sends an RFC 9297 HTTP/3 datagram tagged with this session's quarter stream ID.
+func (s WebTransportSession) SendDatagram(data string) error {
+	if !s.valid {
+		return errors.New("http3: zero WebTransportSession")
+	}
+	hdr := check quic.AppendVarint([]byte{}, s.sessionID/4)
+	hdr = append(hdr, []byte(data)...)
+	return s.conn.SendDatagram(string(hdr))
+}
+
+// ReceiveDatagram waits for the next incoming WebTransport datagram for this session.
+func (s WebTransportSession) ReceiveDatagram() (string, error) {
+	if !s.valid {
+		return "", errors.New("http3: zero WebTransportSession")
+	}
+	select {
+	case d := <-s.dgCh:
+		return d, nil
+	case <-s.closedCh:
+		return "", io.EOF()
+	case <-s.hub.doneCh:
+		return "", io.EOF()
+	}
+}
+
+// Close emits a CLOSE_WEBTRANSPORT_SESSION capsule (0x2843) on the CONNECT stream, closes its
+// write side, and unregisters the session from the connection router.
+func (s WebTransportSession) Close(code int, reason string) error {
+	if !s.valid {
+		return nil
+	}
+	capBytes, cerr := appendCloseWTCapsule([]byte{}, code, reason)
+	if cerr == nil {
+		_ = writeFrame(s.connectStream, FrameData, capBytes)
+	}
+	_ = s.connectStream.CloseWrite()
+	s.hub.unregister(s.sessionID)
+	return nil
+}

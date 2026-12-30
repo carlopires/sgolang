@@ -280,6 +280,7 @@ type connEngine struct {
 	havePeerTP        bool
 	handshakeDone     bool
 	sentHandshakeDone bool
+	adoptedServerCID  bool
 	notifiedHS        bool
 	closed            bool
 	closeErr          error
@@ -455,8 +456,9 @@ func (e *connEngine) onDatagram(raw []byte, nowMs int, hsCh chan handshakeResult
 			// Drop undecryptable/spoofed packets silently per RFC 9001 section 5.
 			continue
 		}
-		// Client adopts server's SCID on first decrypted Initial packet (RFC 9000 section 7.2).
-		if !e.isServer && pkt.pktType == pktInitial && len(pkt.scid) > 0 {
+		// Client adopts server's SCID on first decrypted Initial packet, even if 0-length (RFC 9000 section 7.2).
+		if !e.isServer && !e.adoptedServerCID && pkt.pktType == pktInitial {
+			e.adoptedServerCID = true
 			e.peerCID = append([]byte{}, pkt.scid...)
 		}
 		frames, ackEliciting := check parseFrames(pkt.payload)

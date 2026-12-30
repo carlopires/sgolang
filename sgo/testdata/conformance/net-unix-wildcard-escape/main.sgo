@@ -1,0 +1,12 @@
+// Copyright 2026 The S-Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package main
+
+import "sgo"
+
+func main(root *sgo.Context) error {
+	_, err := root.Listen("unix:handlers/../escape.sock")
+	return err
+}

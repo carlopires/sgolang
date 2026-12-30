@@ -161,6 +161,13 @@ func sgoValidNetGrant(isListen bool, target string) bool {
 		if strings.HasPrefix(p, "@") {
 			return sgoAppSocketPath.MatchString(p)
 		}
+		if strings.ContainsRune(p, '*') {
+			if !strings.HasSuffix(p, "/*") {
+				return false
+			}
+			dir := p[:len(p)-2]
+			return dir != "" && !strings.HasSuffix(dir, "/") && !strings.ContainsRune(dir, '*')
+		}
 		return true
 	}
 	i := strings.LastIndexByte(target, ':')
@@ -224,8 +231,8 @@ var sgoGrantName = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)
 // sgoEnvGrantName is an environment grant: a variable name, or a prefix followed by '*' (D180).
 var sgoEnvGrantName = regexp.MustCompile(`^[A-Z_][A-Z0-9_]{0,63}\*?$`)
 
-// sgoAppSocketPath is the path of an application socket grant: "@runtime/APP/NAME" (D182).
-var sgoAppSocketPath = regexp.MustCompile(`^@runtime/[a-z0-9][a-z0-9._-]{0,63}/[a-z0-9][a-z0-9._-]{0,63}$`)
+// sgoAppSocketPath is the path of an application socket grant: "@runtime/APP/NAME" or "@runtime/APP/*" (D182, D220).
+var sgoAppSocketPath = regexp.MustCompile(`^@runtime/[a-z0-9][a-z0-9._-]{0,63}/(\*|[a-z0-9][a-z0-9._-]{0,63})$`)
 
 // sgoAppDirPath is the path of an application directory grant: "@KIND/APP" (D182).
 var sgoAppDirPath = regexp.MustCompile(`^@(config|state|cache)/[a-z0-9][a-z0-9._-]{0,63}$`)

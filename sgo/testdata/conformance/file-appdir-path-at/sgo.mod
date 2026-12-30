@@ -1,4 +1,4 @@
 module example.com/file-appdir-path-at
 
-sgo 0.31.0
+sgo 0.32.0
 grant dir data @config rw

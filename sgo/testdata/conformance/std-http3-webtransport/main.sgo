@@ -1,0 +1,179 @@
+// Copyright 2026 The S-Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package main
+
+import (
+	"sgo"
+	"std/crypto/tls"
+	"std/crypto/x509"
+	"std/errors"
+	"std/fmt"
+	"std/io"
+	"std/net/http3"
+	"std/net/quic"
+)
+
+type wtAppHandler struct{}
+
+func (h wtAppHandler) ServeHTTP3(t *sgo.Context, w *http3.ResponseWriter, req *http3.Request) error {
+	if req.Method == "CONNECT" && req.Protocol == "webtransport" && req.Path == "/admin/status/realtime" {
+		sess := check w.AcceptWebTransport()
+		nursery (sn) {
+			// Handle incoming RFC 9297 WebTransport datagram.
+			sn.Spawn(func(dt *sgo.Context) error {
+				dg, err := sess.ReceiveDatagram()
+				if err != nil {
+					return nil
+				}
+				return sess.SendDatagram("dgram:" + dg)
+			})
+			// Push one WebTransport 0x54 unidirectional stream from server -> client.
+			sn.Spawn(func(ut *sgo.Context) error {
+				inU, err := sess.AcceptUniStream()
+				if err != nil {
+					return nil
+				}
+				msg := check inU.ReadAll(1024)
+				outU := check sess.OpenUniStream()
+				check io.WriteString(outU, "push:"+msg)
+				return outU.CloseWrite()
+			})
+			// Accept multiple multiplexed 0x41 bidirectional streams (control + realtime).
+			for {
+				st, err := sess.AcceptStream()
+				if err != nil {
+					sn.Cancel()
+					break
+				}
+				sn.Spawn(func(bt *sgo.Context) error {
+					msg := check st.ReadAll(4096)
+					if msg == "control:ping" {
+						check io.WriteString(st, "hello:ok")
+					} else if msg == "realtime:refresh" {
+						check io.WriteString(st, "status:synced")
+					} else {
+						check io.WriteString(st, "echo:"+msg)
+					}
+					return st.CloseWrite()
+				})
+			}
+		}
+		return sess.Close(0, "done")
+	}
+	check w.WriteHeader(404)
+	return io.WriteString(w, "not found")
+}
+
+func main(root *sgo.Context) error {
+	ent := root.Entropy()
+	clk := root.Clock()
+	now := 1767323045
+
+	priv := check x509.GenerateEd25519Key(ent)
+	pub := check priv.Public()
+	der := check x509.CreateCertificate(&x509.Certificate{
+		SerialNumber:          []byte{42},
+		Subject:               x509.Name{CommonName: "wt.lab"},
+		NotBefore:             now - 3600,
+		NotAfter:              now + 86400,
+		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+		DNSNames:              []string{"wt.lab"},
+	}, nil, pub, priv)
+	ca := check x509.ParseCertificate(der)
+	pool := x509.NewCertPool()
+	pool.AddCert(ca)
+
+	srvCert := tls.Certificate{Certificate: [][]byte{der}, PrivateKey: priv}
+	srvPC := check root.ListenUDP("127.0.0.1:0")
+	srvAddr := check srvPC.LocalAddr()
+	cliPC := check root.DialUDP(srvAddr)
+
+	certCh := make(chan tls.Certificate, 1)
+	certCh <- sgo.Copy(srvCert)
+
+	outLine := ""
+	nursery (n) {
+		n.Spawn(func(st *sgo.Context) error {
+			cert := <-certCh
+			srvCfg := http3.ServerConfig{
+				QUIC: quic.ServerConfig{
+					TLS: tls.ServerConfig{
+						Certificates: []tls.Certificate{cert},
+						CipherSuites: []int{0x1301},
+					},
+				},
+				EnableWebTransport: true,
+			}
+			_ = http3.Serve(st, srvPC, ent, clk, srvCfg, wtAppHandler{})
+			return nil
+		})
+
+		cliCfg := http3.ClientConfig{
+			QUIC: quic.ClientConfig{
+				TLS: tls.Config{
+					ServerName:   "wt.lab",
+					RootCAs:      pool,
+					Time:         now,
+					CipherSuites: []int{0x1301},
+				},
+			},
+			EnableWebTransport: true,
+		}
+		cc := check http3.Connect(n, root, cliPC, srvAddr, ent, clk, cliCfg)
+		sess := check cc.OpenWebTransport("wt.lab", "/admin/status/realtime", nil)
+		if sess.SessionID() < 0 {
+			return errors.New("negative WebTransport session ID")
+		}
+
+		ctrlCh := make(chan string, 1)
+		rtCh := make(chan string, 1)
+		uniCh := make(chan string, 1)
+		dgCh := make(chan string, 1)
+
+		nursery (work) {
+			work.Spawn(func(t *sgo.Context) error {
+				s := check sess.OpenStream()
+				check io.WriteString(s, "control:ping")
+				check s.CloseWrite()
+				r := check s.ReadAll(1024)
+				ctrlCh <- r
+				return nil
+			})
+			work.Spawn(func(t *sgo.Context) error {
+				s := check sess.OpenStream()
+				check io.WriteString(s, "realtime:refresh")
+				check s.CloseWrite()
+				r := check s.ReadAll(1024)
+				rtCh <- r
+				return nil
+			})
+			work.Spawn(func(t *sgo.Context) error {
+				u := check sess.OpenUniStream()
+				check io.WriteString(u, "event")
+				check u.CloseWrite()
+				inU := check sess.AcceptUniStream()
+				r := check inU.ReadAll(1024)
+				uniCh <- r
+				return nil
+			})
+			work.Spawn(func(t *sgo.Context) error {
+				check sess.SendDatagram("ack")
+				r := check sess.ReceiveDatagram()
+				dgCh <- r
+				return nil
+			})
+		}
+
+		outLine = fmt.Sprintf("ctrl=%s rt=%s uni=%s dg=%s\n", []any{<-ctrlCh, <-rtCh, <-uniCh, <-dgCh})
+		check sess.Close(0, "bye")
+		check cc.Close()
+		n.Cancel()
+	}
+
+	return root.Stdout().WriteString(outLine)
+}

@@ -302,7 +302,7 @@ func (q *QUICConn) clientHandleSH(typ int, msg, body []byte) error {
 		return q.fail(errors.New("local error: tls: illegal parameter"))
 	}
 	if string(sh.random) == helloRetryRandom {
-		if q.didHRR || len(sh.cookie) == 0 || (sh.hasSelGrp && sh.selectedGrp != groupX25519) {
+		if q.didHRR || (len(sh.cookie) == 0 && !sh.hasSelGrp) || (sh.hasSelGrp && sh.selectedGrp != groupX25519) {
 			return q.fail(errors.New("local error: tls: illegal parameter"))
 		}
 		q.didHRR = true

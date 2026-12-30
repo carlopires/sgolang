@@ -1,0 +1,14 @@
+{
+ "kind": "lab",
+ "clauses": [
+  "SGO-STD-041"
+ ],
+ "exit": 0,
+ "sweep": {
+  "seeds": "0..7",
+  "outcomes": [
+   "ctrl=hello:ok rt=status:synced uni=push:event dg=dgram:ack\n"
+  ]
+ },
+ "note": "D221: deterministic lab sweep for WebTransport-over-HTTP/3 session multiplexing (0x41 control + realtime bidi streams, 0x54 uni stream, RFC 9297 datagram, capsule 0x2843 close)."
+}

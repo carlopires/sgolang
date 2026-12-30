@@ -1,0 +1,14 @@
+{
+ "kind": "reject",
+ "clauses": [
+  "SGO-NET-002"
+ ],
+ "diagnostics": [
+  {
+   "code": "SGO_E_USAGE",
+   "file": "sgo.mod",
+   "at": "grant listen"
+  }
+ ],
+ "note": "D220: Unix socket wildcards must have the exact directory-confined form unix:DIR/* or unix:@runtime/*; glob suffixes like *.sock are rejected."
+}

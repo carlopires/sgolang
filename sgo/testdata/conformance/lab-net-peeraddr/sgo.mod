@@ -1,6 +1,6 @@
 module example.com/lab-net-peeraddr
 
-sgo 0.31.0
+sgo 0.32.0
 grant listen 127.0.0.1:47941
 grant connect 127.0.0.1:47941
 grant listen unix:peeraddr.sock

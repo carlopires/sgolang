@@ -1,3 +1,3 @@
 module example.com/tool-go-file-input
 
-sgo 0.31.0
+sgo 0.32.0

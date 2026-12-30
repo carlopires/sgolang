@@ -156,16 +156,25 @@ type Request struct {
 // Implements std/io.Writer.
 type ResponseWriter struct {
 	stream        quic.Stream
+	conn          quic.Conn
+	hub           wtHub
+	reqMethod     string
+	reqProtocol   string
 	header        http.Header
 	wroteHeader   bool
 	wroteTrailers bool
+	wtAccepted    bool
 	status        int
 }
 
-func newResponseWriter(s quic.Stream) *ResponseWriter {
+func newResponseWriter(s quic.Stream, conn quic.Conn, hub wtHub, method, protocol string) *ResponseWriter {
 	return &ResponseWriter{
-		stream: s,
-		header: http.Header{},
+		stream:      s,
+		conn:        conn,
+		hub:         hub,
+		reqMethod:   method,
+		reqProtocol: protocol,
+		header:      http.Header{},
 	}
 }
 
@@ -227,6 +236,40 @@ func (w *ResponseWriter) Stream() quic.Stream {
 	return w.stream
 }
 
+// AcceptWebTransport accepts an RFC 9220 / WebTransport Extended CONNECT request, registers the
+// session with the HTTP/3 connection router before writing 200 OK (so optimistic peer streams are
+// never dropped), and returns a shareable WebTransportSession handle.
+func (w *ResponseWriter) AcceptWebTransport() (WebTransportSession, error) {
+	if w.reqMethod != "CONNECT" || w.reqProtocol != "webtransport" {
+		return WebTransportSession{}, errors.New("http3: request is not a WebTransport CONNECT")
+	}
+	if w.wroteHeader || w.wtAccepted {
+		return WebTransportSession{}, errors.New("http3: response already started")
+	}
+	if !w.hub.valid {
+		return WebTransportSession{}, errors.New("http3: WebTransport not enabled on server")
+	}
+	sid := w.stream.ID()
+	reg := check w.hub.register(sid)
+	if err := w.WriteHeader(200); err != nil {
+		w.hub.unregister(sid)
+		return WebTransportSession{}, err
+	}
+	w.hub.watchConnect(sid, w.stream)
+	w.wtAccepted = true
+	return WebTransportSession{
+		valid:         true,
+		sessionID:     sid,
+		conn:          w.conn,
+		connectStream: w.stream,
+		bidiCh:        reg.bidiCh,
+		uniCh:         reg.uniCh,
+		dgCh:          reg.dgCh,
+		closedCh:      reg.closedCh,
+		hub:           w.hub,
+	}, nil
+}
+
 // Handler processes incoming HTTP/3 requests on a server. Each request task receives its own
 // deep copy via sgo.Copy.
 type Handler interface {
@@ -235,10 +278,12 @@ type Handler interface {
 
 // ServerConfig configures an HTTP/3 server.
 type ServerConfig struct {
-	QUIC                  quic.ServerConfig
-	MaxHeaderBytes        int
-	EnableConnectProtocol bool
-	EnableDatagrams       bool
+	QUIC                    quic.ServerConfig
+	MaxHeaderBytes          int
+	EnableConnectProtocol   bool
+	EnableDatagrams         bool
+	EnableWebTransport      bool
+	WebTransportMaxSessions int
 }
 
 func openControlStream(conn quic.Conn, settings Settings) (quic.Stream, error) {
@@ -254,7 +299,7 @@ func openControlStream(conn quic.Conn, settings Settings) (quic.Stream, error) {
 	return s, nil
 }
 
-func runPeerUniStreams(t *sgo.Context, conn quic.Conn, settingsCh chan Settings) error {
+func runPeerUniStreams(t *sgo.Context, conn quic.Conn, settingsCh chan Settings, hub wtHub) error {
 	sawControl := false
 	sawQEnc := false
 	sawQDec := false
@@ -330,7 +375,8 @@ func runPeerUniStreams(t *sgo.Context, conn quic.Conn, settingsCh chan Settings)
 				}
 				sawQEnc = true
 				un.Spawn(func(ct *sgo.Context) error {
-					// With QPACK_MAX_TABLE_CAPACITY=0, peer must not send encoder instructions.
+					// With QPACK_MAX_TABLE_CAPACITY=0, allow no-op 0x20 (Set Dynamic Table Capacity = 0,
+					// RFC 9204 section 4.3.1) emitted by peers such as h3/Chrome; reject all other instructions.
 					for {
 						chunk, rerr := s.Read(1024)
 						if rerr != nil {
@@ -339,9 +385,11 @@ func runPeerUniStreams(t *sgo.Context, conn quic.Conn, settingsCh chan Settings)
 							}
 							return nil
 						}
-						if len(chunk) > 0 {
-							_ = conn.Close(ErrGeneralProtocolError, "unexpected QPACK encoder data")
-							return nil
+						for i := 0; i < len(chunk); i++ {
+							if chunk[i] != 0x20 {
+								_ = conn.Close(ErrGeneralProtocolError, "unexpected QPACK encoder instruction")
+								return nil
+							}
 						}
 					}
 				})
@@ -363,6 +411,17 @@ func runPeerUniStreams(t *sgo.Context, conn quic.Conn, settingsCh chan Settings)
 						}
 					}
 				})
+			case StreamTypeWebTransportUni:
+				if !hub.valid {
+					_ = s.StopSending(ErrRequestRejected)
+					continue
+				}
+				sid, serr := readVarintFrom(s)
+				if serr != nil {
+					_ = s.StopSending(ErrFrameError)
+					continue
+				}
+				hub.deliverUni(sid, s)
 			default:
 				// RFC 9114 section 6.2: ignore unknown/GREASE unidirectional streams.
 				_ = s.StopSending(ErrNoError)
@@ -383,25 +442,43 @@ func ServeConn(c *sgo.Context, conn quic.Conn, cfg ServerConfig, h Handler) erro
 		hdrLimit = 65536
 	}
 	maxHdr := hdrLimit
-	enableConnect := cfg.EnableConnectProtocol
+	wtMax := cfg.WebTransportMaxSessions
+	if cfg.EnableWebTransport && wtMax <= 0 {
+		wtMax = 64
+	}
+	wtEnabled := wtMax > 0
+	enableConnect := cfg.EnableConnectProtocol || wtEnabled
+	enableDgrams := cfg.EnableDatagrams || wtEnabled
 	localSettings := Settings{
-		MaxFieldSectionSize:   maxHdr,
-		EnableConnectProtocol: enableConnect,
-		EnableDatagrams:       cfg.EnableDatagrams,
+		MaxFieldSectionSize:     maxHdr,
+		EnableConnectProtocol:   enableConnect,
+		EnableDatagrams:         enableDgrams,
+		WebTransportMaxSessions: wtMax,
 	}
 	// Open and retain the server Control stream for the lifetime of the connection.
 	ctrlStream := check openControlStream(conn, localSettings)
 	_ = ctrlStream
 
+	hub := makeWTHub(wtEnabled)
+
 	nursery (n) {
+		if wtEnabled {
+			n.Spawn(func(ht *sgo.Context) error {
+				return runWTHub(ht, hub)
+			})
+			n.Spawn(func(dt *sgo.Context) error {
+				return runWTDatagramDemux(dt, conn, hub)
+			})
+		}
 		peerSetCh := make(chan Settings, 1)
 		n.Spawn(func(ut *sgo.Context) error {
-			return runPeerUniStreams(ut, conn, peerSetCh)
+			return runPeerUniStreams(ut, conn, peerSetCh, hub)
 		})
 
 		for {
 			stream, err := conn.AcceptStream()
 			if err != nil {
+				hub.stop()
 				n.Cancel()
 				break
 			}
@@ -409,7 +486,7 @@ func ServeConn(c *sgo.Context, conn quic.Conn, cfg ServerConfig, h Handler) erro
 			hCh <- sgo.Copy(h)
 			n.Spawn(func(rt *sgo.Context) error {
 				myH := <-hCh
-				serveRequestStream(rt, stream, maxHdr, enableConnect, myH)
+				serveRequestStream(rt, conn, stream, maxHdr, enableConnect, hub, myH)
 				return nil
 			})
 		}
@@ -417,12 +494,32 @@ func ServeConn(c *sgo.Context, conn quic.Conn, cfg ServerConfig, h Handler) erro
 	return nil
 }
 
-func serveRequestStream(t *sgo.Context, stream quic.Stream, maxHdr int, enableConnect bool, h Handler) {
-	// Read initial HEADERS frame (skipping unknown/GREASE frames).
+func serveRequestStream(t *sgo.Context, conn quic.Conn, stream quic.Stream, maxHdr int, enableConnect bool, hub wtHub, h Handler) {
+	// Read initial frame/stream type varint: 0x41 is a WebTransport bidi stream signal (not a framed type+len).
 	hdrRaw := []byte{}
+	firstRead := true
 	for {
-		ft, fl, err := readFrameHead(stream)
+		ft, err := readVarintFrom(stream)
 		if err != nil {
+			_ = stream.Reset(ErrRequestIncomplete)
+			return
+		}
+		if firstRead && ft == FrameWebTransportBidi {
+			if !hub.valid {
+				_ = stream.Reset(ErrFrameUnexpected)
+				return
+			}
+			sid, serr := readVarintFrom(stream)
+			if serr != nil {
+				_ = stream.Reset(ErrFrameError)
+				return
+			}
+			hub.deliverBidi(sid, stream)
+			return
+		}
+		firstRead = false
+		fl, lerr := readVarintFrom(stream)
+		if lerr != nil {
 			_ = stream.Reset(ErrRequestIncomplete)
 			return
 		}
@@ -470,8 +567,13 @@ func serveRequestStream(t *sgo.Context, stream quic.Stream, maxHdr int, enableCo
 		Body:      newBodyReader(stream, maxHdr),
 		Stream:    stream,
 	}
-	w := newResponseWriter(stream)
+	w := newResponseWriter(stream, conn, hub, method, protocol)
 	herr := h.ServeHTTP3(t, w, req)
+	if w.wtAccepted {
+		hub.unregister(stream.ID())
+		_ = stream.CloseWrite()
+		return
+	}
 	if herr != nil {
 		if !w.wroteHeader {
 			_ = stream.Reset(ErrInternalError)
@@ -487,17 +589,21 @@ func serveRequestStream(t *sgo.Context, stream quic.Stream, maxHdr int, enableCo
 }
 
 type h3QuicAdapter struct {
-	maxHeaderBytes  int
-	enableConnect   bool
-	enableDatagrams bool
-	h               Handler
+	maxHeaderBytes          int
+	enableConnect           bool
+	enableDatagrams         bool
+	enableWebTransport      bool
+	webTransportMaxSessions int
+	h                       Handler
 }
 
 func (a h3QuicAdapter) ServeQUIC(t *sgo.Context, conn quic.Conn) error {
 	cfg := ServerConfig{
-		MaxHeaderBytes:        a.maxHeaderBytes,
-		EnableConnectProtocol: a.enableConnect,
-		EnableDatagrams:       a.enableDatagrams,
+		MaxHeaderBytes:          a.maxHeaderBytes,
+		EnableConnectProtocol:   a.enableConnect,
+		EnableDatagrams:         a.enableDatagrams,
+		EnableWebTransport:      a.enableWebTransport,
+		WebTransportMaxSessions: a.webTransportMaxSessions,
 	}
 	return ServeConn(t, conn, cfg, a.h)
 }
@@ -512,14 +618,17 @@ func Serve(c *sgo.Context, pc *sgo.PacketConn, ent *sgo.Entropy, clk *sgo.Clock,
 	if len(qcfg.TLS.NextProtos) == 0 {
 		qcfg.TLS.NextProtos = []string{ALPN}
 	}
-	if cfg.EnableDatagrams && qcfg.MaxDatagramSize == 0 {
+	needDgrams := cfg.EnableDatagrams || cfg.EnableWebTransport || cfg.WebTransportMaxSessions > 0
+	if needDgrams && qcfg.MaxDatagramSize == 0 {
 		qcfg.MaxDatagramSize = 65535
 	}
 	adapter := h3QuicAdapter{
-		maxHeaderBytes:  cfg.MaxHeaderBytes,
-		enableConnect:   cfg.EnableConnectProtocol,
-		enableDatagrams: cfg.EnableDatagrams,
-		h:               h,
+		maxHeaderBytes:          cfg.MaxHeaderBytes,
+		enableConnect:           cfg.EnableConnectProtocol,
+		enableDatagrams:         cfg.EnableDatagrams,
+		enableWebTransport:      cfg.EnableWebTransport,
+		webTransportMaxSessions: cfg.WebTransportMaxSessions,
+		h:                       h,
 	}
 	return quic.Serve(c, pc, ent, clk, qcfg, adapter)
 }

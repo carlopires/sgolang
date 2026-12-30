@@ -184,14 +184,27 @@ func parseNetEndpoint(raw string, isListen bool) (string, string) {
 		if udpPrefix != "" {
 			return "", fmt.Sprintf("%q: Unix datagram sockets are not admitted (D216)", raw)
 		}
+		if path == "" || len(path) > maxUnixPath || strings.ContainsRune(path, 0) {
+			return "", fmt.Sprintf("%q is not a Unix socket endpoint (unix:PATH or unix:DIR/* with a path of 1 to %d bytes, D60, D220)", raw, maxUnixPath)
+		}
+		if strings.ContainsRune(path, '*') {
+			if !strings.HasSuffix(path, "/*") {
+				return "", fmt.Sprintf("%q: Unix socket wildcard must have the form unix:DIR/* or unix:@runtime/* (D220)", raw)
+			}
+			dir := path[:len(path)-2]
+			if dir == "" || strings.HasSuffix(dir, "/") || strings.ContainsRune(dir, '*') {
+				return "", fmt.Sprintf("%q: Unix socket wildcard must have the form unix:DIR/* or unix:@runtime/* with a non-empty directory (D220)", raw)
+			}
+			if strings.HasPrefix(dir, "@") && dir != "@runtime" {
+				return "", fmt.Sprintf("%q: an application socket wildcard must be unix:@runtime/* (D182, D220)", raw)
+			}
+			return "unix:" + path, ""
+		}
 		if rest, app := strings.CutPrefix(path, "@"); app {
 			name, ok := strings.CutPrefix(rest, "runtime/")
 			if !ok || !appName.MatchString(name) {
-				return "", fmt.Sprintf("%q: an application socket is unix:@runtime/NAME, with NAME one file name of [a-z0-9._-] (D182)", raw)
+				return "", fmt.Sprintf("%q: an application socket is unix:@runtime/NAME or unix:@runtime/*, with NAME one file name of [a-z0-9._-] (D182, D220)", raw)
 			}
-		}
-		if path == "" || len(path) > maxUnixPath || strings.ContainsRune(path, 0) {
-			return "", fmt.Sprintf("%q is not a Unix socket endpoint (unix:PATH with a path of 1 to %d bytes, D60)", raw, maxUnixPath)
 		}
 		return "unix:" + path, ""
 	}

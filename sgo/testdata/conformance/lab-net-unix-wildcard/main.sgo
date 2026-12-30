@@ -1,0 +1,41 @@
+// Copyright 2026 The S-Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package main
+
+import (
+	"sgo"
+	"std/fmt"
+)
+
+func main(root *sgo.Context) error {
+	lDir := check root.Listen("unix:handlers/git.sock")
+	lApp := check root.Listen("unix:@runtime/admin.sock")
+	dApp := root.Dialer([]string{"unix:@runtime/*"})
+
+	rDir := ""
+	rApp := ""
+	nursery (n) {
+		n.Spawn(func(t *sgo.Context) error {
+			c := check lDir.Accept(t)
+			s := check c.ReadLine(64)
+			check c.Write("ok:" + s + "\n")
+			return nil
+		})
+		n.Spawn(func(t *sgo.Context) error {
+			c := check lApp.Accept(t)
+			s := check c.ReadLine(64)
+			check c.Write("ok:" + s + "\n")
+			return nil
+		})
+		c1 := check n.Dial("unix:handlers/git.sock")
+		check c1.Write("git\n")
+		rDir = check c1.ReadLine(64)
+
+		c2 := check dApp.Dial(n, "unix:@runtime/admin.sock")
+		check c2.Write("admin\n")
+		rApp = check c2.ReadLine(64)
+	}
+	return fmt.Fprintf(root.Stdout(), "dir=%s runtime=%s\n", []any{rDir, rApp})
+}

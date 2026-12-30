@@ -1,8 +1,8 @@
 {
  "schema_version": 1,
  "clause": "SGO-TCB-002",
- "spec_version": "0.31.0",
- "allowlist_digest": "52e4764b0957f5a6c94d4261785d0e376cbe65a89e4f1b7c7fc29d5087bb7ade",
+ "spec_version": "0.32.0",
+ "allowlist_digest": "c102a01eef5bee6bfcc621eb1a04cee99d6c75343e0a2db9f2dd1b2c66cd9988",
  "approval": {
   "decision": "Runtime admitted as trusted target code by exact source identity",
   "approved_by": "user",
@@ -4597,7 +4597,7 @@
   },
   {
    "path": "src/runtime/sgo_iogrant.go",
-   "sha256": "f8e41a38e2bcf0fe89f77370df929c40c40d653efddab96053774eb64681d284",
+   "sha256": "bf1242f3207feb3678994f3333cebc43ee3c8399797f6ab7ce99f684a5dc2049",
    "upstream_identical": false
   },
   {
@@ -4657,7 +4657,7 @@
   },
   {
    "path": "src/runtime/sgo_netdial.go",
-   "sha256": "d1fde1df46d3e8c7ce0fa25c06531824220f7fd3a605911ef4d711808bcd2178",
+   "sha256": "d6aa996abbcca5e6533664a05c462a2f26c3ae6aff009c263f78a8a1c3603e54",
    "upstream_identical": false
   },
   {

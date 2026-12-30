@@ -43,6 +43,7 @@ func TestSGoGrantPatterns(t *testing.T) {
 		"[fd00::/8]:*", "[::/0]:443", "example.com:*", "*.example.com:443", "*.example.com:*",
 		"*:443", "*:*", "udp:127.0.0.1:4433", "udp:127.0.0.0/8:*", "udp:[::/0]:*",
 		"udp:*.example.com:443", "udp:*:443",
+		"unix:/run/unweb/handlers/*", "unix:sockets/*", "unix:@runtime/app/*",
 	}
 	for _, s := range parseOK {
 		if !runtime.SGoParseEndpoint(s) {
@@ -53,6 +54,7 @@ func TestSGoGrantPatterns(t *testing.T) {
 		"10.1.2.3/8:80", "[2001:db8::1/32]:443", "127.0.0.1/33:80", "[::/129]:80",
 		"udp:unix:/tmp/a.sock", "*.:443", "*.127.0.0.1:443", "127.0.0.1:0", "127.0.0.1:080",
 		"127.0.0.0/08:80",
+		"unix:*", "unix:/*", "unix:/a//*", "unix:/a/*/b", "unix:/run/unweb/*.sock", "udp:unix:/tmp/*",
 	}
 	for _, s := range parseBad {
 		if runtime.SGoParseEndpoint(s) {
@@ -88,10 +90,30 @@ func TestSGoGrantPatterns(t *testing.T) {
 		{"127.0.0.1:*", "udp:127.0.0.1:4433", false},
 		{"udp:127.0.0.1:*", "127.0.0.1:4433", false},
 		{"udp:127.0.0.0/8:*", "udp:127.0.0.1:4433", true},
+		{"unix:/run/unweb/handlers/*", "unix:/run/unweb/handlers/*", true},
+		{"unix:/run/unweb/handlers/*", "unix:/run/unweb/handlers/git-http.sock", true},
+		{"unix:/run/unweb/handlers/*", "unix:/run/unweb/handlers/sub/a.sock", false},
+		{"unix:/run/unweb/handlers/*", "unix:/run/unweb/handlers/..", false},
+		{"unix:/run/unweb/handlers/*", "unix:/run/unweb/handlers/.", false},
+		{"unix:/run/unweb/handlers/*", "unix:/run/unweb/other/a.sock", false},
+		{"unix:/run/unweb/handlers/git-http.sock", "unix:/run/unweb/handlers/*", false},
 	} {
 		if got := runtime.SGoNetSubsumes(tc.grant, tc.sub); got != tc.want {
 			t.Errorf("SGoNetSubsumes(%q, %q) = %v, want %v", tc.grant, tc.sub, got, tc.want)
 		}
+	}
+
+	if !runtime.SGoNetMatches("unix:/run/unweb/handlers/*", "unix:/run/unweb/handlers/git.sock", true, false) {
+		t.Error("unix wildcard listen should match direct child")
+	}
+	if runtime.SGoNetMatches("unix:/run/unweb/handlers/*", "unix:/run/unweb/handlers/sub/git.sock", true, false) {
+		t.Error("unix wildcard must not match nested subdirectory")
+	}
+	if runtime.SGoNetMatches("unix:/run/unweb/handlers/*", "unix:/run/unweb/handlers/..", true, false) {
+		t.Error("unix wildcard must not match ..")
+	}
+	if runtime.SGoNetMatches("unix:/run/unweb/handlers/*", "unix:/run/unweb/handlers/*", true, false) {
+		t.Error("unix wildcard must not match literal *")
 	}
 
 	if !runtime.SGoNetMatches("127.0.0.1:*", "127.0.0.1:0", true, false) {

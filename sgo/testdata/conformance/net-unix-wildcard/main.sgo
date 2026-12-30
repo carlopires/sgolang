@@ -1,0 +1,51 @@
+// Copyright 2026 The S-Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package main
+
+import (
+	"sgo"
+	"std/fmt"
+)
+
+func main(root *sgo.Context) error {
+	work := root.Dir("work")
+	check work.Mkdir("handlers")
+
+	lHTTP := check root.Listen("unix:handlers/git-http.sock")
+	lRT := check root.Listen("unix:handlers/git-realtime.sock")
+	aHTTP := check lHTTP.Addr()
+	aRT := check lRT.Addr()
+
+	// Narrow the wildcard connect grant to one specific handler socket in a Dialer.
+	rtDialer := root.Dialer([]string{"unix:handlers/git-realtime.sock"})
+
+	resHTTP := ""
+	resRT := ""
+	nursery (n) {
+		n.Spawn(func(t *sgo.Context) error {
+			c := check lHTTP.Accept(t)
+			msg := check c.ReadLine(64)
+			check c.Write("pong:" + msg + "\n")
+			return nil
+		})
+		n.Spawn(func(t *sgo.Context) error {
+			c := check lRT.Accept(t)
+			msg := check c.ReadLine(64)
+			check c.Write("pong:" + msg + "\n")
+			return nil
+		})
+		c1 := check n.Dial("unix:handlers/git-http.sock")
+		check c1.Write("http\n")
+		resHTTP = check c1.ReadLine(64)
+
+		c2 := check rtDialer.Dial(n, "unix:handlers/git-realtime.sock")
+		check c2.Write("rt\n")
+		resRT = check c2.ReadLine(64)
+	}
+	_ = lHTTP.Close()
+	_ = lRT.Close()
+	_ = work.Remove("handlers")
+	return fmt.Fprintf(root.Stdout(), "http=%s|%s rt=%s|%s\n", []any{aHTTP, resHTTP, aRT, resRT})
+}

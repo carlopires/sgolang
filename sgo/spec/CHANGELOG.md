@@ -2,6 +2,18 @@
 
 Amendments of frozen clauses and version changes of the specification (status rules in `README.md`). Each entry names the clauses whose version changed and why.
 
+## 0.32.0 — 2026-12-30
+
+Directory-confined Unix domain socket wildcard grants and WebTransport-over-HTTP/3 session multiplexing in `std/net/http3`, plus external QUIC/HTTP/3 interop hardening (W38; D220–D221). Every program valid under 0.31.0 keeps its meaning: the release extends Unix endpoint grant syntax, `Dialer` attenuation, and `std/net/http3`.
+
+Amended clauses:
+
+- SGO-NET-002 (v7) — TCP/Unix endpoint grants: adds directory-confined Unix domain socket wildcard grants `unix:DIR/*` and `unix:@runtime/*` (canonical `unix:@runtime/APP/*`) for both `grant listen` and `grant connect`, matching only single-component socket names directly inside `DIR` (rejecting `/`, `.`, `..`, `*`, and NUL, and enforcing the 103-byte `sun_path` limit).
+- SGO-NET-003 (v5) — `Dialer`: extends `root.Dialer(endpoints)` subsumption attenuation to `unix:DIR/*` and `unix:@runtime/*` (narrowing to the same wildcard or single-component concrete sockets inside `DIR`).
+- SGO-STD-041 (v2) — `std/net/http3`: adds full WebTransport-over-HTTP/3 session multiplexing (`WebTransportSession`, `(*ResponseWriter).AcceptWebTransport()`, `(ClientConn).OpenWebTransport(...)`, `FrameWebTransportBidi` `0x41`, `StreamTypeWebTransportUni` `0x54`, `SettingEnableWebTransport` `0x2b603742`, `SettingWebTransportMaxSessions` `0xc671706a`, `CapsuleCloseWebTransportSession` `0x2843`, RFC 9297 Quarter Stream ID datagram demultiplexing, and `ServerConfig`/`ClientConfig` `EnableWebTransport`/`WebTransportMaxSessions`), driven by a single-task `wtHub` actor inside the connection nursery. Also adds external QUIC/H3 interop fixes: RFC 9204 section 4.3.1 QPACK encoder `0x20` (`Set Dynamic Table Capacity = 0`) tolerance, cookie-less RFC 8446 QUIC-TLS HelloRetryRequest handling, and 0-byte server SCID adoption in `std/net/quic`.
+
+Checked via runtime unit tests (`TestSGoGrantPatterns`), 5 new conformance fixtures (`net-unix-wildcard`, `lab-net-unix-wildcard`, `net-unix-wildcard-bad`, `net-unix-wildcard-escape`, `std-http3-webtransport` 8-seed deterministic lab sweeps), `src/sgostd/net/http3` package tests (`TestWebTransportSettingsAndCapsule`), live Go `net.Dial("unix", ...)` interop (`sgo/scripts/test-udp.py`), and live UDP WebTransport tests (`sgo/scripts/test-quic-h3.py`).
+
 ## 0.31.0 — 2026-12-29
 
 Pure-S-Go QUIC-TLS 1.3 handshake engine, QUIC v1 transport (`std/net/quic`), and HTTP/3 with QPACK (`std/net/http3`) built strictly on S-Go structured concurrency (`nursery`), shareable channel-backed handles, and `*sgo.PacketConn` (W36; D217–D219). Every program valid under 0.30.0 keeps its meaning: the release extends `std/crypto/tls` and adds two standard packages.
