@@ -1,0 +1,11 @@
+{
+ "kind": "run",
+ "clauses": [
+  "SGO-NET-005"
+ ],
+ "exit": 2,
+ "stdout": "",
+ "stderr_kind": "MissingCapability",
+ "stderr_message": "PacketConn.WriteTo \"127.0.0.1:9999\": no udp connect grant covers this endpoint",
+ "note": "D216: ListenUDP alone does not authorize sending datagrams; WriteTo requires a matching grant connect udp:..."
+}

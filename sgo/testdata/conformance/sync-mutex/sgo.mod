@@ -1,3 +1,3 @@
 module example.com/sync-mutex
 
-sgo 0.29.0
+sgo 0.30.0

@@ -371,9 +371,8 @@ func sgoKeepResolvable(ips []sgoNetGrant) []sgoNetGrant {
 	return out
 }
 
-// sgoFormatAddr is the canonical text of an IP address and port, as grants write it: a.b.c.d:port
-// or [h:...]:port with the longest run of two or more zero groups shortened to "::" (RFC 5952).
-func sgoFormatAddr(g *sgoNetGrant, port uint16) string {
+// sgoFormatIP is the canonical text of an IP address without brackets or port (RFC 5952).
+func sgoFormatIP(g *sgoNetGrant) string {
 	var b []byte
 	dec := func(v int) {
 		var d [5]byte
@@ -394,45 +393,60 @@ func sgoFormatAddr(g *sgoNetGrant, port uint16) string {
 			}
 			dec(int(g.ip[k]))
 		}
-	} else {
-		const hexd = "0123456789abcdef"
-		best, bestLen := -1, 1
-		for k := 0; k < 8; {
-			if g.ip[2*k] != 0 || g.ip[2*k+1] != 0 {
-				k++
-				continue
-			}
-			j := k
-			for j < 8 && g.ip[2*j] == 0 && g.ip[2*j+1] == 0 {
-				j++
-			}
-			if j-k > bestLen {
-				best, bestLen = k, j-k
-			}
-			k = j
-		}
-		b = append(b, '[')
-		for k := 0; k < 8; k++ {
-			if k == best {
-				b = append(b, ':', ':')
-				k += bestLen - 1
-				continue
-			}
-			if k > 0 && b[len(b)-1] != ':' {
-				b = append(b, ':')
-			}
-			v := int(g.ip[2*k])<<8 | int(g.ip[2*k+1])
-			started := false
-			for s := 12; s >= 0; s -= 4 {
-				if d := (v >> s) & 0xf; d != 0 || started || s == 0 {
-					b = append(b, hexd[d])
-					started = true
-				}
-			}
-		}
-		b = append(b, ']')
+		return string(b)
 	}
-	b = append(b, ':')
-	dec(int(port))
+	const hexd = "0123456789abcdef"
+	best, bestLen := -1, 1
+	for k := 0; k < 8; {
+		if g.ip[2*k] != 0 || g.ip[2*k+1] != 0 {
+			k++
+			continue
+		}
+		j := k
+		for j < 8 && g.ip[2*j] == 0 && g.ip[2*j+1] == 0 {
+			j++
+		}
+		if j-k > bestLen {
+			best, bestLen = k, j-k
+		}
+		k = j
+	}
+	for k := 0; k < 8; k++ {
+		if k == best {
+			b = append(b, ':', ':')
+			k += bestLen - 1
+			continue
+		}
+		if k > 0 && b[len(b)-1] != ':' {
+			b = append(b, ':')
+		}
+		v := int(g.ip[2*k])<<8 | int(g.ip[2*k+1])
+		started := false
+		for s := 12; s >= 0; s -= 4 {
+			if d := (v >> s) & 0xf; d != 0 || started || s == 0 {
+				b = append(b, hexd[d])
+				started = true
+			}
+		}
+	}
 	return string(b)
+}
+
+// sgoFormatAddr is the canonical text of an IP address and port, as grants write it: a.b.c.d:port
+// or [h:...]:port with the longest run of two or more zero groups shortened to "::" (RFC 5952).
+func sgoFormatAddr(g *sgoNetGrant, port uint16) string {
+	ip := sgoFormatIP(g)
+	var d [5]byte
+	k, v := len(d), int(port)
+	for {
+		k--
+		d[k] = byte('0' + v%10)
+		if v /= 10; v == 0 {
+			break
+		}
+	}
+	if !g.v6 {
+		return ip + ":" + string(d[k:])
+	}
+	return "[" + ip + "]:" + string(d[k:])
 }

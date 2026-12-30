@@ -1,0 +1,14 @@
+{
+ "kind": "lab",
+ "clauses": [
+  "SGO-NET-003"
+ ],
+ "exit": 0,
+ "sweep": {
+  "seeds": "0..15",
+  "outcomes": [
+   "peer 198.51.100.10:443\npeer 198.51.100.20:8443\npeer 198.51.100.30:9000\n"
+  ]
+ },
+ "note": "D215: wildcard subdomain (*.DOMAIN:PORT), any-host (*:PORT), and wildcard-port host (HOST:*) resolution and dialing in lab."
+}

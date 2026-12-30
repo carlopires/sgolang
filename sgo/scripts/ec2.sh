@@ -518,6 +518,7 @@ run_step "test-std-http"    sgo/scripts/test-std-http.py
 run_step "test-http-live"   sgo/scripts/test-http-live.py
 run_step "test-std-ws"      sgo/scripts/test-std-ws.py --seed 1
 run_step "test-tls-server"  sgo/scripts/test-tls-server.py
+run_step "test-udp"         sgo/scripts/test-udp.py
 run_step "test-examples"    sgo/scripts/test-examples.py --sgo "\$SGO"
 run_step "test-lab"         sgo/scripts/test-lab.py
 run_step "test-modules"     sgo/scripts/test-modules.py

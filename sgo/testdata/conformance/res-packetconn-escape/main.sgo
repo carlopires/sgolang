@@ -1,0 +1,17 @@
+package main
+
+import "sgo"
+
+type holder struct {
+	p *sgo.PacketConn
+}
+
+func main(root *sgo.Context) error {
+	outer := holder{}
+	nursery (n) {
+		p := check n.ListenUDP("127.0.0.1:0")
+		outer.p = p
+	}
+	_ = outer
+	return nil
+}

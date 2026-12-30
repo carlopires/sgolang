@@ -2,13 +2,14 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-// Lab fake of the network adapters (W09 step 4, D58): a loopback network inside the run. A Dial
-// to a granted endpoint connects to the run's open listener on that endpoint (else
-// ConnectionRefused); there is no host network. Each direction of a connection is an S-Go
+// Lab fake of the network adapters (W09 step 4, D58; W35, D215, D216): a loopback network inside
+// the run. A Dial to a granted endpoint connects to the run's open listener on that endpoint (else
+// ConnectionRefused); there is no host network. Each direction of a TCP/Unix connection is an S-Go
 // channel of string chunks and a listener's backlog is a channel of connections, so waiting,
 // cancellation, choice points, and deadlock detection are those of channels. Closing one end
 // closes both directions: the peer reads EOF after the data already sent, and its writes fail
-// with ConnectionReset.
+// with ConnectionReset. UDP sockets (sgoFakePacketConn) deliver datagrams over buffered channels
+// with deterministic ephemeral ports and wildcard-bind matching.
 
 package runtime
 
@@ -103,6 +104,7 @@ func sgoFakeRemote(g *sgoNetGrant) (h *sgoHandle, e *sgoIOErr, ok bool) {
 			return nil, &sgoIOErr{"Cancelled", 0}, true
 		}
 		addr := sgoFormatAddr(&x.at, x.at.port)
+		local := sgoFakeLoopbackAddr(x.at.v6, sgoFakeNextPort())
 		in, out := sgoChanNew(sgoFakeChunks), sgoChanNew(sgoFakeChunks)
 		p, err := sgoChanReserve(in, t) // an empty buffered channel: never waits
 		if err != nil {
@@ -115,15 +117,16 @@ func sgoFakeRemote(g *sgoNetGrant) (h *sgoHandle, e *sgoIOErr, ok bool) {
 		}
 		sgoChanClose(in)
 		h := sgoHandleNew(sgoHConn, -1, addr)
-		h.conn = &sgoFakeConn{in: in, out: out, addr: addr, peer: addr}
+		h.conn = &sgoFakeConn{in: in, out: out, addr: addr, local: local, peer: addr}
 		return h, nil, true
 	}
 	return nil, nil, false
 }
 
 const (
-	sgoFakeChunks  = 16 // capacity of a direction, in chunks
-	sgoFakeBacklog = 16 // pending connections of a listener
+	sgoFakeChunks   = 16 // capacity of a TCP direction, in chunks
+	sgoFakeBacklog  = 16 // pending connections of a listener
+	sgoFakeUDPQueue = 64 // buffered datagrams per fake UDP socket
 )
 
 type sgoFakeConn struct {
@@ -131,26 +134,91 @@ type sgoFakeConn struct {
 	pend    string   // the rest of a chunk longer than a Read's max
 	backlog *sgoChan // listeners: pending server ends (*sgoFakeConn)
 	addr    string
+	local   string // LocalAddr of a TCP connection (D215)
 	peer    string // PeerAddr of a TCP connection (D204)
 	unix    bool
+	v6      bool
+	any     bool   // listener bound to 0.0.0.0 or ::
+	port    uint16
 }
 
 // sgoFakeListeners are the open fake listeners of the run (serialized by the baton).
 var sgoFakeListeners []*sgoFakeConn
 
-// sgoFakeEphemeral assigns deterministic client ports for lab PeerAddr on accepted TCP sockets.
+// sgoFakeEphemeral assigns deterministic client and ephemeral-bind ports in lab runs.
 var sgoFakeEphemeral uint16 = 49152
+
+func sgoFakeNextPort() uint16 {
+	p := sgoFakeEphemeral
+	sgoFakeEphemeral++
+	if sgoFakeEphemeral < 49152 {
+		sgoFakeEphemeral = 49152
+	}
+	return p
+}
+
+func sgoFakeLoopbackAddr(v6 bool, port uint16) string {
+	var lg sgoNetGrant
+	if v6 {
+		lg.v6 = true
+		lg.ip[15] = 1
+	} else {
+		lg.ip[10], lg.ip[11], lg.ip[12], lg.ip[15] = 0xff, 0xff, 127, 1
+	}
+	return sgoFormatAddr(&lg, port)
+}
+
+func sgoFakeIsAnyIP(g *sgoNetGrant) bool {
+	if !g.v6 {
+		return g.ip[12] == 0 && g.ip[13] == 0 && g.ip[14] == 0 && g.ip[15] == 0
+	}
+	for _, b := range g.ip {
+		if b != 0 {
+			return false
+		}
+	}
+	return true
+}
 
 func sgoFakeListen(g *sgoNetGrant) (*sgoHandle, *sgoIOErr) {
 	sgoLabPoint()
-	for _, l := range sgoFakeListeners {
-		if l.addr == g.addr {
+	addr := g.addr
+	port := g.port
+	if !g.unix && port == 0 {
+		for tries := 0; tries < 16384; tries++ {
+			cand := sgoFakeNextPort()
+			candAddr := sgoFormatAddr(g, cand)
+			clash := false
+			for _, l := range sgoFakeListeners {
+				if l.addr == candAddr {
+					clash = true
+					break
+				}
+			}
+			if !clash {
+				port, addr = cand, candAddr
+				break
+			}
+		}
+		if port == 0 {
 			return nil, &sgoIOErr{kind: "AddressInUse"}
 		}
 	}
-	l := &sgoFakeConn{backlog: sgoChanNew(sgoFakeBacklog), addr: g.addr, unix: g.unix}
+	for _, l := range sgoFakeListeners {
+		if l.addr == addr {
+			return nil, &sgoIOErr{kind: "AddressInUse"}
+		}
+	}
+	l := &sgoFakeConn{
+		backlog: sgoChanNew(sgoFakeBacklog),
+		addr:    addr,
+		unix:    g.unix,
+		v6:      g.v6,
+		any:     !g.unix && sgoFakeIsAnyIP(g),
+		port:    port,
+	}
 	sgoFakeListeners = append(sgoFakeListeners, l)
-	h := sgoHandleNew(sgoHListener, -1, g.addr)
+	h := sgoHandleNew(sgoHListener, -1, addr)
 	h.conn = l
 	return h, nil
 }
@@ -161,38 +229,36 @@ func sgoFakeDial(g *sgoNetGrant) (*sgoHandle, *sgoIOErr) {
 	if sgoTaskCancellation(t) != nil {
 		return nil, &sgoIOErr{kind: "Cancelled"}
 	}
-	var l *sgoFakeConn
 	if h, e, ok := sgoFakeRemote(g); ok {
 		return h, e
 	}
+	var l *sgoFakeConn
 	for _, x := range sgoFakeListeners {
 		if x.addr == g.addr {
 			l = x
+			break
+		}
+	}
+	if l == nil && !g.unix {
+		for _, x := range sgoFakeListeners {
+			if !x.unix && x.any && x.v6 == g.v6 && x.port == g.port {
+				l = x
+				break
+			}
 		}
 	}
 	if l == nil {
 		return nil, &sgoIOErr{kind: "ConnectionRefused"}
 	}
 	a, b := sgoChanNew(sgoFakeChunks), sgoChanNew(sgoFakeChunks)
-	var clientPeer, serverPeer string
+	var clientPeer, serverPeer, serverLocal string
 	if !g.unix {
 		clientPeer = sgoFormatAddr(g, g.port)
-		p := sgoFakeEphemeral
-		sgoFakeEphemeral++
-		if sgoFakeEphemeral < 49152 {
-			sgoFakeEphemeral = 49152
-		}
-		var lg sgoNetGrant
-		if g.v6 {
-			lg.v6 = true
-			lg.ip[15] = 1
-		} else {
-			lg.ip[10], lg.ip[11], lg.ip[12], lg.ip[15] = 0xff, 0xff, 127, 1
-		}
-		serverPeer = sgoFormatAddr(&lg, p)
+		serverLocal = clientPeer
+		serverPeer = sgoFakeLoopbackAddr(g.v6, sgoFakeNextPort())
 	}
-	client := &sgoFakeConn{in: a, out: b, addr: g.addr, peer: clientPeer, unix: g.unix}
-	server := &sgoFakeConn{in: b, out: a, addr: g.addr, peer: serverPeer, unix: g.unix}
+	client := &sgoFakeConn{in: a, out: b, addr: g.addr, local: serverPeer, peer: clientPeer, unix: g.unix}
+	server := &sgoFakeConn{in: b, out: a, addr: g.addr, local: serverLocal, peer: serverPeer, unix: g.unix}
 	p, err := sgoChanReserve(l.backlog, t) // a full backlog waits, as a real connect does
 	if err != nil {
 		if err == sgoErrReserveClosed {
@@ -297,4 +363,175 @@ func sgoFakeConnClose(h *sgoHandle) {
 		sgoChanClose(s.in)
 		sgoChanClose(s.out)
 	}
+}
+
+// sgoFakeDatagram is one queued UDP datagram in a lab run (D216).
+type sgoFakeDatagram struct {
+	data string
+	from string
+}
+
+// sgoFakePacketConn is a fake UDP socket in a lab run (D216).
+type sgoFakePacketConn struct {
+	in   *sgoChan // incoming *sgoFakeDatagram values
+	addr string   // bound canonical IP:PORT
+	ip   [16]byte
+	v6   bool
+	any  bool // bound to 0.0.0.0 or ::
+	port uint16
+	peer string // connected peer canonical IP:PORT (DialUDP), or ""
+}
+
+// sgoFakeUDPs are the open fake UDP sockets of the run (serialized by the lab baton).
+var sgoFakeUDPs []*sgoFakePacketConn
+
+func sgoFakeAllocUDPPort(g *sgoNetGrant) (uint16, string, bool) {
+	for tries := 0; tries < 16384; tries++ {
+		cand := sgoFakeNextPort()
+		candAddr := sgoFormatAddr(g, cand)
+		clash := false
+		for _, u := range sgoFakeUDPs {
+			if u.addr == candAddr {
+				clash = true
+				break
+			}
+		}
+		if !clash {
+			return cand, candAddr, true
+		}
+	}
+	return 0, "", false
+}
+
+func sgoFakeListenUDP(g *sgoNetGrant) (*sgoHandle, *sgoIOErr) {
+	sgoLabPoint()
+	c := *g
+	if c.port == 0 {
+		p, a, ok := sgoFakeAllocUDPPort(&c)
+		if !ok {
+			return nil, &sgoIOErr{kind: "AddressInUse"}
+		}
+		c.port, c.addr = p, a
+	}
+	for _, u := range sgoFakeUDPs {
+		if u.addr == c.addr {
+			return nil, &sgoIOErr{kind: "AddressInUse"}
+		}
+	}
+	p := &sgoFakePacketConn{
+		in:   sgoChanNew(sgoFakeUDPQueue),
+		addr: c.addr,
+		ip:   c.ip,
+		v6:   c.v6,
+		any:  sgoFakeIsAnyIP(&c),
+		port: c.port,
+	}
+	sgoFakeUDPs = append(sgoFakeUDPs, p)
+	h := sgoHandleNew(sgoHPacketConn, -1, c.addr)
+	h.v6 = c.v6
+	h.pkt = p
+	return h, nil
+}
+
+func sgoFakeDialUDP(g *sgoNetGrant) (*sgoHandle, *sgoIOErr) {
+	sgoLabPoint()
+	if sgoTaskCancellation(sgoCurrent()) != nil {
+		return nil, &sgoIOErr{kind: "Cancelled"}
+	}
+	var lg sgoNetGrant
+	if g.v6 {
+		lg.v6 = true
+		lg.ip[15] = 1
+	} else {
+		lg.ip[10], lg.ip[11], lg.ip[12], lg.ip[15] = 0xff, 0xff, 127, 1
+	}
+	port, localAddr, ok := sgoFakeAllocUDPPort(&lg)
+	if !ok {
+		return nil, &sgoIOErr{kind: "AddressInUse"}
+	}
+	p := &sgoFakePacketConn{
+		in:   sgoChanNew(sgoFakeUDPQueue),
+		addr: localAddr,
+		ip:   lg.ip,
+		v6:   lg.v6,
+		port: port,
+		peer: g.addr,
+	}
+	sgoFakeUDPs = append(sgoFakeUDPs, p)
+	h := sgoHandleNew(sgoHPacketConn, -1, g.addr)
+	h.v6 = g.v6
+	h.connected = true
+	h.peerAddr = g.addr
+	h.pkt = p
+	return h, nil
+}
+
+func sgoFakeUDPWriteTo(h *sgoHandle, data string, dst *sgoNetGrant) (int, *sgoIOErr) {
+	sgoLabPoint()
+	t := sgoCurrent()
+	if sgoTaskCancellation(t) != nil {
+		return 0, &sgoIOErr{kind: "Cancelled"}
+	}
+	var target *sgoFakePacketConn
+	for _, u := range sgoFakeUDPs {
+		if u.v6 == dst.v6 && u.port == dst.port && !u.any && u.ip == dst.ip {
+			target = u
+			break
+		}
+	}
+	if target == nil {
+		for _, u := range sgoFakeUDPs {
+			if u.v6 == dst.v6 && u.port == dst.port && u.any {
+				target = u
+				break
+			}
+		}
+	}
+	if target != nil {
+		srcAddr := h.pkt.addr
+		if h.pkt.any {
+			srcAddr = sgoFakeLoopbackAddr(h.pkt.v6, h.pkt.port)
+		}
+		if target.peer == "" || target.peer == srcAddr {
+			dg := &sgoFakeDatagram{data: data, from: srcAddr}
+			lock(&target.in.lock)
+			canSend := !target.in.closed && (target.in.count < target.in.cap || target.in.recvs.first != nil)
+			unlock(&target.in.lock)
+			if canSend {
+				if p, err := sgoChanReserve(target.in, t); err == nil {
+					sgoChanCommit(p, unsafe.Pointer(dg))
+				}
+			}
+		}
+	}
+	return len(data), nil
+}
+
+func sgoFakeUDPReadFrom(h *sgoHandle, limit int) (string, string, *sgoIOErr) {
+	sgoLabPoint()
+	v, ok, err := sgoChanReceive(h.pkt.in, sgoCurrent())
+	switch {
+	case err != nil:
+		return "", "", &sgoIOErr{kind: "Cancelled"}
+	case !ok:
+		return "", "", &sgoIOErr{kind: "HandleClosed"}
+	}
+	dg := (*sgoFakeDatagram)(v)
+	s := dg.data
+	if len(s) > limit {
+		s = s[:limit]
+	}
+	return s, dg.from, nil
+}
+
+func sgoFakeUDPClose(h *sgoHandle) {
+	p := h.pkt
+	h.pkt = nil
+	for i, u := range sgoFakeUDPs {
+		if u == p {
+			sgoFakeUDPs = append(sgoFakeUDPs[:i:i], sgoFakeUDPs[i+1:]...)
+			break
+		}
+	}
+	sgoChanClose(p.in)
 }

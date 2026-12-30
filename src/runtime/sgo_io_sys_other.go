@@ -40,9 +40,11 @@ func sgoClearNonblock(fd int32) {}
 func sgoStatSize(b *sgoStatBuf) int64 { return 0 }
 
 const (
+	sgoAF_INET, sgoAF_INET6                                           = 2, 10
 	sgoEAGAIN, sgoEINPROGRESS, sgoEPIPE, sgoEADDRINUSE, sgoECONNRESET = -1, -2, -3, -4, -5
 	sgoECONNREFUSED, sgoENETUNREACH, sgoEHOSTUNREACH, sgoETIMEDOUT    = -6, -7, -8, -9
 	sgoSOL_SOCKET, sgoSO_ERROR, sgoSO_REUSEADDR                       = 0, 0, 0
+	sgoIPPROTO_IPV6, sgoIPV6_V6ONLY                                   = 41, 26
 )
 
 func sgoSockaddr(b *sgoSockaddrBuf, g *sgoNetGrant) uintptr { return 0 }
@@ -51,13 +53,21 @@ func sgoSocketType(g *sgoNetGrant, typ uintptr) int32       { return -sgoENOSYS 
 
 const sgoSOCK_DGRAM = 2
 
-func sgoConnectSys(fd int32, sa *sgoSockaddrBuf, n uintptr) int32 { return -sgoENOSYS }
-func sgoBind(fd int32, sa *sgoSockaddrBuf, n uintptr) int32       { return -sgoENOSYS }
-func sgoListenSys(fd int32, backlog int32) int32                  { return -sgoENOSYS }
-func sgoAccept(fd int32) int32                                    { return -sgoENOSYS }
-func sgoSetsockoptInt(fd, level, name, v int32) int32             { return -sgoENOSYS }
-func sgoGetsockoptInt(fd, level, name int32) (int32, int32)       { return 0, -sgoENOSYS }
-func sgoLocalPort(fd int32) (uint16, int32)                       { return 0, -sgoENOSYS }
+func sgoConnectSys(fd int32, sa *sgoSockaddrBuf, n uintptr) int32            { return -sgoENOSYS }
+func sgoBind(fd int32, sa *sgoSockaddrBuf, n uintptr) int32                  { return -sgoENOSYS }
+func sgoListenSys(fd int32, backlog int32) int32                             { return -sgoENOSYS }
+func sgoAccept(fd int32) int32                                               { return -sgoENOSYS }
+func sgoSetsockoptInt(fd, level, name, v int32) int32                        { return -sgoENOSYS }
+func sgoGetsockoptInt(fd, level, name int32) (int32, int32)                  { return 0, -sgoENOSYS }
+func sgoLocalPort(fd int32) (uint16, int32)                                  { return 0, -sgoENOSYS }
+func sgoLocalAddr(fd int32) (sgoNetGrant, uint16, int32)                     { return sgoNetGrant{}, 0, -sgoENOSYS }
+func sgoPeerAddr(fd int32) (sgoNetGrant, uint16, int32)                      { return sgoNetGrant{}, 0, -sgoENOSYS }
+func sgoRecvFrom(fd int32, buf unsafe.Pointer, n int32) (int32, sgoNetGrant, uint16) {
+	return -sgoENOSYS, sgoNetGrant{}, 0
+}
+func sgoSendTo(fd int32, buf unsafe.Pointer, n int32, sa *sgoSockaddrBuf, saLen uintptr) int32 {
+	return -sgoENOSYS
+}
 
 func sgoReadDirNames(fd int32) ([]string, int32) { return nil, -sgoENOSYS }
 

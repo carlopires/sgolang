@@ -1,0 +1,12 @@
+{
+ "kind": "run",
+ "clauses": [
+  "SGO-NET-002",
+  "SGO-NET-005"
+ ],
+ "exit": 2,
+ "stdout": "",
+ "stderr_kind": "MissingCapability",
+ "stderr_message": "DialUDP \"127.0.0.1:9999\": no udp connect grant covers this endpoint",
+ "note": "D216: TCP connect grants never authorize UDP DialUDP."
+}

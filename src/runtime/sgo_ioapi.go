@@ -185,14 +185,14 @@ func sgo_close(h unsafe.Pointer, op string) error {
 func sgo_dial(task, nurs unsafe.Pointer, addr string) (unsafe.Pointer, error) {
 	n, b := sgoScopeOf(task, nurs)
 	l := sgoResTarget(n, b, "Dial")
-	g := sgoNetGrantFor(addr, false)
-	if g == nil {
+	g, ok := sgoNetGrantFor(addr, false)
+	if !ok {
 		panic(error(&sgoFailure{"MissingCapability", "Dial " + quoteKind(addr) + ": no connect grant for this endpoint", ""}))
 	}
 	if g.host != "" {
 		panic(error(&sgoFailure{"MissingCapability", "Dial " + quoteKind(addr) + ": a host name is dialed through a Dialer after Resolve", ""}))
 	}
-	return sgoDialGrantInto(g, "Dial", l, n, b)
+	return sgoDialGrantInto(&g, "Dial", l, n, b)
 }
 
 // sgoDialGrantInto connects to the endpoint of connect grant g; the connection is a resource of
@@ -216,16 +216,16 @@ func sgoDialGrantInto(g *sgoNetGrant, op string, l *sgoResList, n *sgoScope, b *
 func sgo_listen(task, nurs unsafe.Pointer, addr string) (unsafe.Pointer, error) {
 	n, b := sgoScopeOf(task, nurs)
 	l := sgoResTarget(n, b, "Listen")
-	g := sgoNetGrantFor(addr, true)
-	if g == nil {
+	g, ok := sgoNetGrantFor(addr, true)
+	if !ok {
 		panic(error(&sgoFailure{"MissingCapability", "Listen " + quoteKind(addr) + ": no listen grant for this endpoint", ""}))
 	}
 	var h *sgoHandle
 	var e *sgoIOErr
 	if sgoLab != nil {
-		h, e = sgoFakeListen(g)
+		h, e = sgoFakeListen(&g)
 	} else {
-		h, e = sgoNetListen(g)
+		h, e = sgoNetListen(&g)
 	}
 	if e != nil {
 		return nil, sgoIOResult(e, "Listen")
@@ -262,4 +262,88 @@ func sgo_peerUID(h unsafe.Pointer) (int, error) {
 func sgo_peerAddr(h unsafe.Pointer) (string, error) {
 	addr, e := sgoNetPeerAddr((*sgoHandle)(h))
 	return addr, sgoIOResult(e, "Conn.PeerAddr")
+}
+
+//go:linkname sgo_connLocalAddr sgo.runtime_connLocalAddr
+func sgo_connLocalAddr(h unsafe.Pointer) (string, error) {
+	addr, e := sgoNetConnLocalAddr((*sgoHandle)(h))
+	return addr, sgoIOResult(e, "Conn.LocalAddr")
+}
+
+//go:linkname sgo_listenerAddr sgo.runtime_listenerAddr
+func sgo_listenerAddr(h unsafe.Pointer) (string, error) {
+	addr, e := sgoNetListenerAddr((*sgoHandle)(h))
+	return addr, sgoIOResult(e, "Listener.Addr")
+}
+
+//go:linkname sgo_listenUDP sgo.runtime_listenUDP
+func sgo_listenUDP(task, nurs unsafe.Pointer, addr string) (unsafe.Pointer, error) {
+	n, b := sgoScopeOf(task, nurs)
+	l := sgoResTarget(n, b, "ListenUDP")
+	g, ok := sgoNetGrantForUDP(addr, true)
+	if !ok {
+		panic(error(&sgoFailure{"MissingCapability", "ListenUDP " + quoteKind(addr) + ": no udp listen grant covers this endpoint", ""}))
+	}
+	var h *sgoHandle
+	var e *sgoIOErr
+	if sgoLab != nil {
+		h, e = sgoFakeListenUDP(&g)
+	} else {
+		h, e = sgoNetListenUDP(&g)
+	}
+	if e != nil {
+		return nil, sgoIOResult(e, "ListenUDP")
+	}
+	sgoResPlace(h, l, n, b)
+	return unsafe.Pointer(h), nil
+}
+
+//go:linkname sgo_dialUDP sgo.runtime_dialUDP
+func sgo_dialUDP(task, nurs unsafe.Pointer, addr string) (unsafe.Pointer, error) {
+	n, b := sgoScopeOf(task, nurs)
+	l := sgoResTarget(n, b, "DialUDP")
+	g, ok := sgoNetGrantForUDP(addr, false)
+	if !ok {
+		panic(error(&sgoFailure{"MissingCapability", "DialUDP " + quoteKind(addr) + ": no udp connect grant covers this endpoint", ""}))
+	}
+	return sgoDialUDPGrantInto(&g, "DialUDP", l, n, b)
+}
+
+func sgoDialUDPGrantInto(g *sgoNetGrant, op string, l *sgoResList, n *sgoScope, b *sgoTask) (unsafe.Pointer, error) {
+	var h *sgoHandle
+	var e *sgoIOErr
+	if sgoLab != nil {
+		h, e = sgoFakeDialUDP(g)
+	} else {
+		h, e = sgoNetDialUDP(g)
+	}
+	if e != nil {
+		return nil, sgoIOResult(e, op)
+	}
+	sgoResPlace(h, l, n, b)
+	return unsafe.Pointer(h), nil
+}
+
+//go:linkname sgo_udpReadFrom sgo.runtime_udpReadFrom
+func sgo_udpReadFrom(h unsafe.Pointer, limit int) (string, string, error) {
+	data, peer, e := sgoNetUDPReadFrom((*sgoHandle)(h), limit)
+	return data, peer, sgoIOResult(e, "PacketConn.ReadFrom")
+}
+
+//go:linkname sgo_udpWriteTo sgo.runtime_udpWriteTo
+func sgo_udpWriteTo(h unsafe.Pointer, data, addr string) (int, error) {
+	n, e := sgoNetUDPWriteTo((*sgoHandle)(h), data, addr)
+	return n, sgoIOResult(e, "PacketConn.WriteTo")
+}
+
+//go:linkname sgo_udpLocalAddr sgo.runtime_udpLocalAddr
+func sgo_udpLocalAddr(h unsafe.Pointer) (string, error) {
+	addr, e := sgoNetUDPLocalAddr((*sgoHandle)(h))
+	return addr, sgoIOResult(e, "PacketConn.LocalAddr")
+}
+
+//go:linkname sgo_udpPeerAddr sgo.runtime_udpPeerAddr
+func sgo_udpPeerAddr(h unsafe.Pointer) (string, error) {
+	addr, e := sgoNetUDPPeerAddr((*sgoHandle)(h))
+	return addr, sgoIOResult(e, "PacketConn.PeerAddr")
 }

@@ -1,0 +1,6 @@
+resolve a.example.com 198.51.100.10 5
+peer 198.51.100.10:443 5
+resolve sub.any.test 198.51.100.20 5
+peer 198.51.100.20:8443 5
+resolve api.other.test 198.51.100.30 5
+peer 198.51.100.30:9000 5

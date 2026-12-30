@@ -1,0 +1,40 @@
+package main
+
+import (
+	"sgo"
+	"std/errors"
+)
+
+func main(root *sgo.Context) error {
+	srv := check root.ListenUDP("127.0.0.1:0")
+	addr := check srv.LocalAddr()
+	if _, perr := srv.PeerAddr(); perr == nil {
+		return errors.New("unconnected UDP socket should reject PeerAddr")
+	}
+
+	cli := check root.DialUDP(addr)
+	peer := check cli.PeerAddr()
+	if peer != addr {
+		return errors.New("DialUDP PeerAddr mismatch: " + peer)
+	}
+
+	out := ""
+	nursery (n) {
+		n.Spawn(func(t *sgo.Context) error {
+			for {
+				data, from := check srv.ReadFrom(64)
+				check srv.WriteTo("echo:"+data, from)
+			}
+		})
+		check cli.WriteTo("hello", addr)
+		r1, from1 := check cli.ReadFrom(64)
+		check cli.WriteTo("", addr)
+		r2, _ := check cli.ReadFrom(64)
+		if from1 != addr {
+			return errors.New("unexpected reply peer: " + from1)
+		}
+		out = r1 + "|" + r2 + "\n"
+		n.Cancel() // wakes server's blocked ReadFrom and joins cleanly
+	}
+	return root.Stdout().WriteString(out)
+}

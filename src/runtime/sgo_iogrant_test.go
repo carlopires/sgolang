@@ -34,3 +34,76 @@ func TestSGoParseAddr(t *testing.T) {
 		t.Errorf("fields: %q", got)
 	}
 }
+
+// TestSGoGrantPatterns checks W35 CIDR, port wildcard, host wildcard, UDP isolation, and Dialer
+// subsumption rules (D215, D216).
+func TestSGoGrantPatterns(t *testing.T) {
+	parseOK := []string{
+		"127.0.0.1:*", "[::1]:*", "127.0.0.0/8:*", "10.0.0.0/8:8080", "0.0.0.0/0:443",
+		"[fd00::/8]:*", "[::/0]:443", "example.com:*", "*.example.com:443", "*.example.com:*",
+		"*:443", "*:*", "udp:127.0.0.1:4433", "udp:127.0.0.0/8:*", "udp:[::/0]:*",
+		"udp:*.example.com:443", "udp:*:443",
+	}
+	for _, s := range parseOK {
+		if !runtime.SGoParseEndpoint(s) {
+			t.Errorf("SGoParseEndpoint(%q) = false, want true", s)
+		}
+	}
+	parseBad := []string{
+		"10.1.2.3/8:80", "[2001:db8::1/32]:443", "127.0.0.1/33:80", "[::/129]:80",
+		"udp:unix:/tmp/a.sock", "*.:443", "*.127.0.0.1:443", "127.0.0.1:0", "127.0.0.1:080",
+		"127.0.0.0/08:80",
+	}
+	for _, s := range parseBad {
+		if runtime.SGoParseEndpoint(s) {
+			t.Errorf("SGoParseEndpoint(%q) = true, want false", s)
+		}
+	}
+
+	type subCase struct {
+		grant, sub string
+		want       bool
+	}
+	for _, tc := range []subCase{
+		{"127.0.0.0/8:*", "127.0.0.1:8080", true},
+		{"127.0.0.0/8:*", "127.0.0.1:*", true},
+		{"127.0.0.0/8:*", "127.0.1.0/24:80", true},
+		{"127.0.0.0/8:*", "10.0.0.1:80", false},
+		{"127.0.0.0/8:80", "127.0.0.1:80", true},
+		{"127.0.0.0/8:80", "127.0.0.1:81", false},
+		{"127.0.0.0/8:80", "127.0.0.1:*", false},
+		{"[fd00::/8]:*", "[fd12::1]:443", true},
+		{"[fd00::/8]:*", "[fe80::1]:443", false},
+		{"[fd00::/8]:*", "127.0.0.1:443", false},
+		{"*.example.com:443", "a.example.com:443", true},
+		{"*.example.com:443", "a.b.example.com:443", true},
+		{"*.example.com:443", "*.sub.example.com:443", true},
+		{"*.example.com:443", "example.com:443", false},
+		{"*.example.com:443", "notexample.com:443", false},
+		{"*:443", "example.com:443", true},
+		{"*:443", "*.example.com:443", true},
+		{"*:443", "127.0.0.1:443", false},
+		{"*:*", "example.com:8443", true},
+		{"*:*", "*:443", true},
+		{"127.0.0.1:*", "udp:127.0.0.1:4433", false},
+		{"udp:127.0.0.1:*", "127.0.0.1:4433", false},
+		{"udp:127.0.0.0/8:*", "udp:127.0.0.1:4433", true},
+	} {
+		if got := runtime.SGoNetSubsumes(tc.grant, tc.sub); got != tc.want {
+			t.Errorf("SGoNetSubsumes(%q, %q) = %v, want %v", tc.grant, tc.sub, got, tc.want)
+		}
+	}
+
+	if !runtime.SGoNetMatches("127.0.0.1:*", "127.0.0.1:0", true, false) {
+		t.Error("listen 127.0.0.1:* should allow port 0")
+	}
+	if runtime.SGoNetMatches("127.0.0.1:8080", "127.0.0.1:0", true, false) {
+		t.Error("listen 127.0.0.1:8080 must not allow port 0")
+	}
+	if runtime.SGoNetMatches("127.0.0.1:*", "127.0.0.1:0", false, false) {
+		t.Error("connect 127.0.0.1:* must not allow port 0")
+	}
+	if !runtime.SGoNetMatches("udp:0.0.0.0/0:*", "203.0.113.5:51234", false, true) {
+		t.Error("udp connect 0.0.0.0/0:* should match arbitrary IPv4 peer")
+	}
+}

@@ -22,6 +22,8 @@ const (
 	sgoSOL_SOCKET   = 1
 	sgoSO_REUSEADDR = 2
 	sgoSO_ERROR     = 4
+	sgoIPPROTO_IPV6 = 41
+	sgoIPV6_V6ONLY  = 26
 
 	sgoEAGAIN       = 11
 	sgoEPIPE        = 32
@@ -117,6 +119,51 @@ func sgoLocalPort(fd int32) (uint16, int32) {
 	KeepAlive(&b)
 	KeepAlive(&n)
 	return uint16(b[2])<<8 | uint16(b[3]), r
+}
+
+// sgoLocalAddr returns the local IP:PORT of socket fd.
+func sgoLocalAddr(fd int32) (sgoNetGrant, uint16, int32) {
+	var b [28]byte
+	n := uint32(len(b))
+	r := sgoSys(sgoSYS_getsockname, uintptr(fd), uintptr(unsafe.Pointer(&b)), uintptr(unsafe.Pointer(&n)), 0)
+	KeepAlive(&b)
+	KeepAlive(&n)
+	if r < 0 {
+		return sgoNetGrant{}, 0, r
+	}
+	af := uint16(b[0]) | uint16(b[1])<<8
+	return sgoDecodePeerSockaddr(byte(af), &b, n)
+}
+
+// sgoRecvFrom receives one datagram from non-blocking UDP socket fd into buf[:n].
+func sgoRecvFrom(fd int32, buf unsafe.Pointer, n int32) (int32, sgoNetGrant, uint16) {
+	var sa [28]byte
+	saLen := uint32(len(sa))
+	r, _, errno := sgoSyscall6(sgoSYS_recvfrom, uintptr(fd), uintptr(buf), uintptr(n), 0, uintptr(unsafe.Pointer(&sa)), uintptr(unsafe.Pointer(&saLen)))
+	KeepAlive(&sa)
+	KeepAlive(&saLen)
+	if errno != 0 {
+		return -int32(errno), sgoNetGrant{}, 0
+	}
+	if saLen == 0 {
+		return int32(r), sgoNetGrant{}, 0
+	}
+	af := uint16(sa[0]) | uint16(sa[1])<<8
+	g, port, dr := sgoDecodePeerSockaddr(byte(af), &sa, saLen)
+	if dr < 0 {
+		return int32(r), sgoNetGrant{}, 0
+	}
+	return int32(r), g, port
+}
+
+// sgoSendTo sends one datagram from buf[:n] over non-blocking UDP socket fd to sa (nil if connected).
+func sgoSendTo(fd int32, buf unsafe.Pointer, n int32, sa *sgoSockaddrBuf, saLen uintptr) int32 {
+	r, _, errno := sgoSyscall6(sgoSYS_sendto, uintptr(fd), uintptr(buf), uintptr(n), 0, uintptr(unsafe.Pointer(sa)), saLen)
+	KeepAlive(sa)
+	if errno != 0 {
+		return -int32(errno)
+	}
+	return int32(r)
 }
 
 // sgoPeerAddr returns the peer IP:PORT of TCP socket fd.

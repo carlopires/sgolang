@@ -1,3 +1,3 @@
 module example.com/comp-string-index-slice
 
-sgo 0.29.0
+sgo 0.30.0

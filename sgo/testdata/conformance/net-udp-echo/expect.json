@@ -1,0 +1,9 @@
+{
+ "kind": "run",
+ "clauses": [
+  "SGO-NET-005"
+ ],
+ "exit": 0,
+ "stdout": "echo:hello|echo:\n",
+ "note": "D216: UDP ListenUDP (:0 + LocalAddr), DialUDP (PeerAddr), normal and 0-byte datagrams, and nursery cancellation of blocked ReadFrom."
+}

@@ -27,9 +27,11 @@ const (
 	sgoHFile
 	sgoHConn
 	sgoHListener
-	sgoHDialer // a delegated dialer (sgo_netdial.go, D143)
-	_          // formerly the connection slot (withdrawn, D158)
-	sgoHStdin  // standard input (sgo_stdin.go, D178)
+	sgoHDialer     // a delegated dialer (sgo_netdial.go, D143)
+	_              // formerly the connection slot (withdrawn, D158)
+	sgoHStdin      // standard input (sgo_stdin.go, D178)
+	_              // sgoHUser = 7 (sgo_res.go)
+	sgoHPacketConn // UDP datagram socket (sgo_net.go, D216)
 
 	sgoIOChunk = 1 << 20
 )
@@ -38,11 +40,15 @@ type sgoHandle struct {
 	kind     uint8
 	fd       int32
 	pd       *pollDesc    // sockets: the poller registration (sgo_net.go)
-	fake     *sgoFakeFile // lab: a fake file (sgo_iofake.go)
-	conn     *sgoFakeConn // lab: a fake connection or listener (sgo_netfake.go)
-	dial     *sgoDialer   // a dialer: its endpoints (sgo_netdial.go)
-	tmr      *sgoChan     // a scope timer: its channel (sgo_timer.go, D171)
-	unix     bool         // a Unix domain socket (D60)
+	fake      *sgoFakeFile       // lab: a fake file (sgo_iofake.go)
+	conn      *sgoFakeConn       // lab: a fake connection or listener (sgo_netfake.go)
+	pkt       *sgoFakePacketConn // lab: a fake UDP socket (sgo_netfake.go, D216)
+	dial      *sgoDialer         // a dialer: its endpoints (sgo_netdial.go)
+	tmr       *sgoChan           // a scope timer: its channel (sgo_timer.go, D171)
+	unix      bool               // a Unix domain socket (D60)
+	v6        bool               // a UDP socket's address family (D216)
+	connected bool               // a connected UDP socket (DialUDP, D216)
+	peerAddr  string             // connected UDP peer canonical IP:PORT (D216)
 	sockPath *byte        // a Unix listener: its socket file, removed at close (sgo_net.go)
 	sockID   sgoFileID
 	readOnly bool // a directory opened from an ro grant, or ReadOnly
@@ -138,6 +144,9 @@ func sgoHandleFree(h *sgoHandle) *sgoIOErr {
 	}
 	if h.conn != nil {
 		sgoFakeConnClose(h)
+	}
+	if h.pkt != nil {
+		sgoFakeUDPClose(h)
 	}
 	var e *sgoIOErr
 	if h.fd >= 0 {

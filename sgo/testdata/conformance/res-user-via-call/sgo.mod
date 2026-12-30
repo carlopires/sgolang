@@ -1,3 +1,3 @@
 module example.com/res-user-via-call
 
-sgo 0.29.0
+sgo 0.30.0

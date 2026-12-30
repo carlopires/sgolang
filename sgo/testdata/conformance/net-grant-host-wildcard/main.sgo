@@ -1,0 +1,37 @@
+package main
+
+import (
+	"sgo"
+	"std/errors"
+)
+
+func fetch(root *sgo.Context, d *sgo.Dialer, addr string) (string, error) {
+	c := check d.Dial(root, addr)
+	return c.ReadAll(128)
+}
+
+func main(root *sgo.Context) error {
+	dSub := root.Dialer([]string{"*.example.com:443"})
+	a1 := check dSub.Resolve("a.example.com", "ip4")
+	if len(a1) != 1 || a1[0] != "198.51.100.10:443" {
+		return errors.New("unexpected *.example.com resolve")
+	}
+	m1 := check fetch(root, dSub, a1[0])
+
+	dAny := root.Dialer([]string{"*:8443"})
+	a2 := check dAny.Resolve("sub.any.test", "ip4")
+	if len(a2) != 1 || a2[0] != "198.51.100.20:8443" {
+		return errors.New("unexpected *:8443 resolve")
+	}
+	m2 := check fetch(root, dAny, a2[0])
+
+	// Wildcard port entry returns bare canonical IP and allows dialing any port 1..65535.
+	dWildPort := root.Dialer([]string{"api.other.test:*"})
+	a3 := check dWildPort.Resolve("api.other.test", "ip4")
+	if len(a3) != 1 || a3[0] != "198.51.100.30" {
+		return errors.New("unexpected api.other.test:* resolve")
+	}
+	m3 := check fetch(root, dWildPort, a3[0]+":9000")
+
+	return root.Stdout().WriteString(m1 + m2 + m3)
+}

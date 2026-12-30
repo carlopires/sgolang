@@ -1,0 +1,11 @@
+{
+ "kind": "run",
+ "clauses": [
+  "SGO-NET-003"
+ ],
+ "exit": 2,
+ "stdout": "",
+ "stderr_kind": "MissingCapability",
+ "stderr_message": "Dialer \"example.com:443\": no connect grant covers this endpoint",
+ "note": "D215: *.example.com matches strict proper subdomains only, never the apex example.com."
+}

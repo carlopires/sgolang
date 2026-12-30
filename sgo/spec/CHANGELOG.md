@@ -2,6 +2,23 @@
 
 Amendments of frozen clauses and version changes of the specification (status rules in `README.md`). Each entry names the clauses whose version changed and why.
 
+## 0.30.0 — 2026-12-29
+
+Bounded network grant patterns, local socket address inspection, and UDP datagrams (`*sgo.PacketConn`) as a scoped resource (W35; D215–D216). Every program valid under 0.29.0 keeps its meaning: the release extends network grant syntax, adds local address methods, and admits `*sgo.PacketConn`.
+
+Amended clauses:
+
+- SGO-NET-002 (v6) — TCP/Unix endpoint grants: adds port wildcard `*` (allowing ephemeral `:0` on `Listen`), canonical CIDR prefixes (rejecting non-zero host bits with `SGO_E_USAGE`), `(*sgo.Listener).Addr() (string, error)`, and `(*sgo.Conn).LocalAddr() (string, error)`.
+- SGO-NET-003 (v4) — `Dialer`: adds wildcard host grants (`*.DOMAIN:PORT`, `*.DOMAIN:*`, `*:PORT`, `*:*`), port wildcard `HOST:*` (returning bare canonical IPs from `Resolve`), strict subsumption attenuation in `root.Dialer(endpoints)`, and `(*sgo.Dialer).DialUDP(s sgo.Scope, addr string) (*sgo.PacketConn, error)`.
+- SGO-RES-001 (v5), SGO-RES-002 (v6) — Structured resources: adds `*sgo.PacketConn` to built-in scoped resource types (`sgoResKind`, `builtinHandles`, `MoveTo`, `sgo.Go` promotion).
+- SGO-AUTH-002 (v5) — Root grants: notes `root.ListenUDP`, `root.DialUDP`, and `root.Dialer` alongside root network accessors.
+
+New clauses:
+
+- SGO-NET-005 — UDP datagrams (`*sgo.PacketConn`): `grant listen udp:<endpoint>` and `grant connect udp:<endpoint>` with strict TCP/UDP isolation, `ListenUDP`/`DialUDP`/`Dialer.DialUDP`, cancellable `ReadFrom`/`WriteTo`, `LocalAddr`/`PeerAddr`, `IPV6_V6ONLY=1` on IPv6 sockets, and a deterministic in-memory UDP fabric in `sgo lab`.
+
+Checked via runtime unit tests (`TestSGoGrantPatterns`, `TestSGoNetUDP`), 10 new conformance fixtures (production + lab 16-seed sweeps + negative capability/escape tests), and Go `net.ListenUDP`/`net.DialUDP` live interop (`sgo/scripts/test-udp.py`).
+
 ## 0.29.0 — 2026-12-29
 
 ECDSA signing, reflection-free ASN.1 DER builder, X.509 private keys, CSRs, and certificate creation, and TLS 1.3 server with SNI and ALPN (W34; D211–D214). Every program valid under 0.28.0 keeps its meaning: the release extends four existing standard packages.

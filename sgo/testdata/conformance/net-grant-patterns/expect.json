@@ -1,0 +1,10 @@
+{
+ "kind": "run",
+ "clauses": [
+  "SGO-NET-002",
+  "SGO-NET-003"
+ ],
+ "exit": 0,
+ "stdout": "patterns-ok\n",
+ "note": "D215: wildcard listen port (:0 ephemeral bind + Listener.Addr), CIDR connect grant attenuated by Dialer, and Conn.LocalAddr."
+}

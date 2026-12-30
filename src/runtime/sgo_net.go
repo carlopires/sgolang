@@ -281,6 +281,246 @@ func sgoDecodePeerSockaddr(af byte, b *[28]byte, n uint32) (sgoNetGrant, uint16,
 	return g, 0, -1
 }
 
+// sgoNetListenerAddr is l.Addr(): the bound canonical IP:PORT or unix:PATH (D215).
+func sgoNetListenerAddr(h *sgoHandle) (string, *sgoIOErr) {
+	if e := sgoHandleBegin(h, "Listener.Addr"); e != nil {
+		return "", e
+	}
+	defer sgoHandleEnd(h)
+	if h.conn != nil {
+		sgoLabPoint()
+		return h.conn.addr, nil
+	}
+	if h.unix {
+		return h.name, nil
+	}
+	g, port, r := sgoLocalAddr(h.fd)
+	if r < 0 {
+		return "", &sgoIOErr{sgoNetErrKind(r), 0}
+	}
+	return sgoFormatAddr(&g, port), nil
+}
+
+// sgoNetConnLocalAddr is c.LocalAddr(): the local canonical IP:PORT on a TCP connection (D215).
+func sgoNetConnLocalAddr(h *sgoHandle) (string, *sgoIOErr) {
+	if e := sgoHandleBegin(h, "Conn.LocalAddr"); e != nil {
+		return "", e
+	}
+	defer sgoHandleEnd(h)
+	if h.conn != nil {
+		sgoLabPoint()
+		if h.conn.unix {
+			return "", &sgoIOErr{kind: "Unsupported"}
+		}
+		return h.conn.local, nil
+	}
+	if h.unix {
+		return "", &sgoIOErr{kind: "Unsupported"}
+	}
+	g, port, r := sgoLocalAddr(h.fd)
+	if r < 0 {
+		return "", &sgoIOErr{sgoNetErrKind(r), 0}
+	}
+	return sgoFormatAddr(&g, port), nil
+}
+
+// sgoMaxUDPBytes is the maximum UDP payload size (65535 - 20 IPv4 hdr - 8 UDP hdr).
+const sgoMaxUDPBytes = 65507
+
+// sgoNetListenUDP binds a non-blocking UDP socket at g (port 0 chooses an ephemeral port).
+// IPv6 sockets set IPV6_V6ONLY=1 so IPv4 and IPv6 binds on the same port stay independent (D216).
+func sgoNetListenUDP(g *sgoNetGrant) (*sgoHandle, *sgoIOErr) {
+	fd := sgoSocketType(g, sgoSOCK_DGRAM)
+	if fd < 0 {
+		return nil, &sgoIOErr{sgoNetErrKind(fd), 0}
+	}
+	if g.v6 {
+		if r := sgoSetsockoptInt(fd, sgoIPPROTO_IPV6, sgoIPV6_V6ONLY, 1); r < 0 {
+			sgoCloseFD(fd)
+			return nil, &sgoIOErr{sgoNetErrKind(r), 0}
+		}
+	}
+	sa := new(sgoSockaddrBuf)
+	n := sgoSockaddr(sa, g)
+	if r := sgoBind(fd, sa, n); r < 0 {
+		sgoCloseFD(fd)
+		return nil, &sgoIOErr{sgoNetErrKind(r), 0}
+	}
+	h, e := sgoNetHandle(sgoHPacketConn, fd, g.addr)
+	if e != nil {
+		return nil, e
+	}
+	h.v6 = g.v6
+	return h, nil
+}
+
+// sgoNetDialUDP creates a connected non-blocking UDP socket bound to an ephemeral local port
+// and pinned to peer g (D216).
+func sgoNetDialUDP(g *sgoNetGrant) (*sgoHandle, *sgoIOErr) {
+	if err := sgoTaskCancellation(sgoCurrent()); err != nil {
+		return nil, &sgoIOErr{"Cancelled", 0}
+	}
+	fd := sgoSocketType(g, sgoSOCK_DGRAM)
+	if fd < 0 {
+		return nil, &sgoIOErr{sgoNetErrKind(fd), 0}
+	}
+	if g.v6 {
+		if r := sgoSetsockoptInt(fd, sgoIPPROTO_IPV6, sgoIPV6_V6ONLY, 1); r < 0 {
+			sgoCloseFD(fd)
+			return nil, &sgoIOErr{sgoNetErrKind(r), 0}
+		}
+	}
+	sa := new(sgoSockaddrBuf)
+	n := sgoSockaddr(sa, g)
+	r := sgoConnectSys(fd, sa, n)
+	for r == -sgoEINTR {
+		r = sgoConnectSys(fd, sa, n)
+	}
+	if r < 0 {
+		sgoCloseFD(fd)
+		return nil, &sgoIOErr{sgoNetErrKind(r), 0}
+	}
+	h, e := sgoNetHandle(sgoHPacketConn, fd, g.addr)
+	if e != nil {
+		return nil, e
+	}
+	h.v6 = g.v6
+	h.connected = true
+	h.peerAddr = g.addr
+	return h, nil
+}
+
+// sgoNetUDPReadFrom reads one UDP datagram of at most limit bytes from h (cancellable on netpoll).
+func sgoNetUDPReadFrom(h *sgoHandle, limit int) (string, string, *sgoIOErr) {
+	if e := sgoHandleBegin(h, "PacketConn.ReadFrom"); e != nil {
+		return "", "", e
+	}
+	defer sgoHandleEnd(h)
+	if limit < 0 {
+		limit = 0
+	}
+	if limit > 65535 {
+		limit = 65535
+	}
+	if h.pkt != nil {
+		return sgoFakeUDPReadFrom(h, limit)
+	}
+	buf := make([]byte, max(limit, 1))
+	for {
+		n, fromG, fromPort := sgoRecvFrom(h.fd, unsafe.Pointer(&buf[0]), int32(limit))
+		KeepAlive(buf)
+		switch {
+		case n >= 0:
+			peer := h.peerAddr
+			if fromPort != 0 {
+				peer = sgoFormatAddr(&fromG, fromPort)
+			}
+			return string(buf[:n]), peer, nil
+		case n == -sgoEINTR:
+			continue
+		case n == -sgoEAGAIN:
+			if e := sgoNetAwait(h, 'r'); e != nil {
+				return "", "", e
+			}
+			continue
+		}
+		return "", "", &sgoIOErr{sgoNetErrKind(n), 0}
+	}
+}
+
+// sgoNetUDPWriteTo sends one UDP datagram data to addr over h (cancellable on netpoll).
+func sgoNetUDPWriteTo(h *sgoHandle, data, addr string) (int, *sgoIOErr) {
+	if e := sgoHandleBegin(h, "PacketConn.WriteTo"); e != nil {
+		return 0, e
+	}
+	defer sgoHandleEnd(h)
+	var dst sgoNetGrant
+	if !sgoParseConcrete(addr, false, true, false, false, &dst) {
+		panic(error(&sgoFailure{"InvalidArgument", "PacketConn.WriteTo: " + quoteKind(addr) + " is not a valid IP:PORT", ""}))
+	}
+	if h.connected {
+		if dst.addr != h.peerAddr {
+			panic(error(&sgoFailure{"MissingCapability", "PacketConn.WriteTo " + quoteKind(addr) + ": connected UDP socket permits only peer " + quoteKind(h.peerAddr), ""}))
+		}
+	} else {
+		if _, ok := sgoNetGrantForUDP(addr, false); !ok {
+			panic(error(&sgoFailure{"MissingCapability", "PacketConn.WriteTo " + quoteKind(addr) + ": no udp connect grant covers this endpoint", ""}))
+		}
+	}
+	if dst.v6 != h.v6 {
+		panic(error(&sgoFailure{"InvalidArgument", "PacketConn.WriteTo " + quoteKind(addr) + ": address family does not match socket", ""}))
+	}
+	if len(data) > sgoMaxUDPBytes {
+		return 0, &sgoIOErr{"IOError", 0}
+	}
+	if h.pkt != nil {
+		return sgoFakeUDPWriteTo(h, data, &dst)
+	}
+	var dummy byte
+	p := unsafe.Pointer(&dummy)
+	if len(data) > 0 {
+		p = unsafe.Pointer(unsafe.StringData(data))
+	}
+	var sa *sgoSockaddrBuf
+	var saLen uintptr
+	if !h.connected {
+		sa = new(sgoSockaddrBuf)
+		saLen = sgoSockaddr(sa, &dst)
+	}
+	for {
+		n := sgoSendTo(h.fd, p, int32(len(data)), sa, saLen)
+		KeepAlive(data)
+		switch {
+		case n >= 0:
+			return int(n), nil
+		case n == -sgoEINTR:
+			continue
+		case n == -sgoEAGAIN:
+			if e := sgoNetAwait(h, 'w'); e != nil {
+				return 0, e
+			}
+			continue
+		}
+		return 0, &sgoIOErr{sgoNetErrKind(n), 0}
+	}
+}
+
+// sgoNetUDPLocalAddr is pc.LocalAddr(): the bound canonical IP:PORT (D216).
+func sgoNetUDPLocalAddr(h *sgoHandle) (string, *sgoIOErr) {
+	if e := sgoHandleBegin(h, "PacketConn.LocalAddr"); e != nil {
+		return "", e
+	}
+	defer sgoHandleEnd(h)
+	if h.pkt != nil {
+		sgoLabPoint()
+		return h.pkt.addr, nil
+	}
+	g, port, r := sgoLocalAddr(h.fd)
+	if r < 0 {
+		return "", &sgoIOErr{sgoNetErrKind(r), 0}
+	}
+	return sgoFormatAddr(&g, port), nil
+}
+
+// sgoNetUDPPeerAddr is pc.PeerAddr(): the connected peer's IP:PORT, or Unsupported if unconnected.
+func sgoNetUDPPeerAddr(h *sgoHandle) (string, *sgoIOErr) {
+	if e := sgoHandleBegin(h, "PacketConn.PeerAddr"); e != nil {
+		return "", e
+	}
+	defer sgoHandleEnd(h)
+	if h.pkt != nil {
+		sgoLabPoint()
+		if !h.connected {
+			return "", &sgoIOErr{kind: "Unsupported"}
+		}
+		return h.peerAddr, nil
+	}
+	if !h.connected {
+		return "", &sgoIOErr{kind: "Unsupported"}
+	}
+	return h.peerAddr, nil
+}
+
 // sgoNetPeerAddr is c.PeerAddr(): the peer's canonical IP:PORT on a TCP connection (D204).
 func sgoNetPeerAddr(h *sgoHandle) (string, *sgoIOErr) {
 	if e := sgoHandleBegin(h, "Conn.PeerAddr"); e != nil {

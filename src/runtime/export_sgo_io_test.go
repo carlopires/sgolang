@@ -257,3 +257,79 @@ func SGoReadLine(h *SGoHandle, max int) (string, string) {
 	return s, sgoIOErrKind(e)
 }
 func SGoSetReadLineHook(f func(h *SGoHandle)) { sgoReadLineHook = f }
+
+// W35 (D215, D216): grant pattern matching, local addresses, and UDP PacketConn hooks.
+func SGoNetSubsumes(grant, sub string) bool {
+	var ng, sg sgoNetGrant
+	if !sgoParseEndpoint(grant, &ng) || !sgoParseEndpoint(sub, &sg) {
+		return false
+	}
+	return sgoNetGrantSubsumes(&ng, &sg)
+}
+
+func SGoNetMatches(grant, concrete string, listen, udp bool) bool {
+	var ng, c sgoNetGrant
+	ng.listen = listen
+	if !sgoParseEndpoint(grant, &ng) || !sgoParseConcrete(concrete, listen, udp, !udp, listen, &c) {
+		return false
+	}
+	return sgoNetGrantMatchesConcrete(&ng, &c)
+}
+
+func SGoListenerAddr(h *SGoHandle) (string, string) {
+	a, e := sgoNetListenerAddr(h)
+	return a, sgoIOErrKind(e)
+}
+
+func SGoConnLocalAddr(h *SGoHandle) (string, string) {
+	a, e := sgoNetConnLocalAddr(h)
+	return a, sgoIOErrKind(e)
+}
+
+func SGoListenUDP(addr string) (*SGoHandle, string, string) {
+	var g sgoNetGrant
+	if !sgoParseConcrete(addr, true, true, false, true, &g) {
+		return nil, "", "InvalidArgument"
+	}
+	h, e := sgoNetListenUDP(&g)
+	if e != nil {
+		return nil, "", e.kind
+	}
+	la, le := sgoNetUDPLocalAddr(h)
+	return h, la, sgoIOErrKind(le)
+}
+
+func SGoDialUDP(addr string) (*SGoHandle, string) {
+	var g sgoNetGrant
+	if !sgoParseConcrete(addr, false, true, false, false, &g) {
+		return nil, "InvalidArgument"
+	}
+	h, e := sgoNetDialUDP(&g)
+	return h, sgoIOErrKind(e)
+}
+
+func SGoUDPReadFrom(h *SGoHandle, limit int) (string, string, string) {
+	d, p, e := sgoNetUDPReadFrom(h, limit)
+	return d, p, sgoIOErrKind(e)
+}
+
+func SGoUDPWriteTo(h *SGoHandle, data, addr string) (int, string) {
+	saved := sgoNetGrants
+	var g4, g6 sgoNetGrant
+	sgoParseEndpoint("udp:0.0.0.0/0:*", &g4)
+	sgoParseEndpoint("udp:[::/0]:*", &g6)
+	sgoNetGrants = []sgoNetGrant{g4, g6}
+	defer func() { sgoNetGrants = saved }()
+	n, e := sgoNetUDPWriteTo(h, data, addr)
+	return n, sgoIOErrKind(e)
+}
+
+func SGoUDPLocalAddr(h *SGoHandle) (string, string) {
+	a, e := sgoNetUDPLocalAddr(h)
+	return a, sgoIOErrKind(e)
+}
+
+func SGoUDPPeerAddr(h *SGoHandle) (string, string) {
+	a, e := sgoNetUDPPeerAddr(h)
+	return a, sgoIOErrKind(e)
+}

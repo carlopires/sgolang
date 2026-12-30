@@ -23,6 +23,8 @@ const (
 	sgoSOL_SOCKET   = 0xffff
 	sgoSO_REUSEADDR = 0x4
 	sgoSO_ERROR     = 0x1007
+	sgoIPPROTO_IPV6 = 41
+	sgoIPV6_V6ONLY  = 27
 
 	sgoEPIPE        = 32
 	sgoEAGAIN       = 35
@@ -138,6 +140,46 @@ func sgoLocalPort(fd int32) (uint16, int32) {
 	return uint16(b[2])<<8 | uint16(b[3]), r
 }
 
+// sgoLocalAddr returns the local IP:PORT of socket fd.
+func sgoLocalAddr(fd int32) (sgoNetGrant, uint16, int32) {
+	var b [28]byte
+	n := uint32(len(b))
+	r := sgoLibc(abi.FuncPCABI0(sgo_getsockname_trampoline), uintptr(fd), uintptr(unsafe.Pointer(&b)), uintptr(unsafe.Pointer(&n)))
+	KeepAlive(&b)
+	KeepAlive(&n)
+	if r < 0 {
+		return sgoNetGrant{}, 0, r
+	}
+	return sgoDecodePeerSockaddr(b[1], &b, n)
+}
+
+// sgoRecvFrom receives one datagram from non-blocking UDP socket fd into buf[:n].
+func sgoRecvFrom(fd int32, buf unsafe.Pointer, n int32) (int32, sgoNetGrant, uint16) {
+	var sa [28]byte
+	saLen := uint32(len(sa))
+	r := sgoLibc(abi.FuncPCABI0(sgo_recvfrom_trampoline), uintptr(fd), uintptr(buf), uintptr(n), 0, uintptr(unsafe.Pointer(&sa)), uintptr(unsafe.Pointer(&saLen)))
+	KeepAlive(&sa)
+	KeepAlive(&saLen)
+	if r < 0 {
+		return r, sgoNetGrant{}, 0
+	}
+	if saLen == 0 {
+		return r, sgoNetGrant{}, 0
+	}
+	g, port, dr := sgoDecodePeerSockaddr(sa[1], &sa, saLen)
+	if dr < 0 {
+		return r, sgoNetGrant{}, 0
+	}
+	return r, g, port
+}
+
+// sgoSendTo sends one datagram from buf[:n] over non-blocking UDP socket fd to sa (nil if connected).
+func sgoSendTo(fd int32, buf unsafe.Pointer, n int32, sa *sgoSockaddrBuf, saLen uintptr) int32 {
+	r := sgoLibc(abi.FuncPCABI0(sgo_sendto_trampoline), uintptr(fd), uintptr(buf), uintptr(n), 0, uintptr(unsafe.Pointer(sa)), saLen)
+	KeepAlive(sa)
+	return r
+}
+
 // sgoPeerAddr returns the peer IP:PORT of TCP socket fd.
 func sgoPeerAddr(fd int32) (sgoNetGrant, uint16, int32) {
 	var b [28]byte
@@ -161,6 +203,8 @@ func sgo_getsockopt_trampoline()
 func sgo_getsockname_trampoline()
 func sgo_getpeername_trampoline()
 func sgo_getpeereid_trampoline()
+func sgo_sendto_trampoline()
+func sgo_recvfrom_trampoline()
 
 // sgoPeerUID is the user ID of the process at the other end of Unix socket fd (getpeereid).
 func sgoPeerUID(fd int32) (int, int32) {
@@ -187,6 +231,8 @@ func sgoStatMode(b *sgoStatBuf) uint32 { return uint32(*(*uint16)(unsafe.Pointer
 //go:cgo_import_dynamic libc_getsockname getsockname "/usr/lib/libSystem.B.dylib"
 //go:cgo_import_dynamic libc_getpeername getpeername "/usr/lib/libSystem.B.dylib"
 //go:cgo_import_dynamic libc_getpeereid getpeereid "/usr/lib/libSystem.B.dylib"
+//go:cgo_import_dynamic libc_sendto sendto "/usr/lib/libSystem.B.dylib"
+//go:cgo_import_dynamic libc_recvfrom recvfrom "/usr/lib/libSystem.B.dylib"
 
 // sgoReadDirNames returns the names in directory fd (closing fd), without "." and "..", or a
 // negated errno. libc's fdopendir takes fd; readdir_r fills a struct dirent (d_namlen uint16 at

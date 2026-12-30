@@ -1,8 +1,8 @@
 {
  "schema_version": 1,
  "clause": "SGO-TCB-002",
- "spec_version": "0.29.0",
- "allowlist_digest": "6c693cdf5e011a46f34905712f9d00090dede88b250369c963cc7e0f9650d071",
+ "spec_version": "0.30.0",
+ "allowlist_digest": "52e4764b0957f5a6c94d4261785d0e376cbe65a89e4f1b7c7fc29d5087bb7ade",
  "approval": {
   "decision": "Runtime admitted as trusted target code by exact source identity",
   "approved_by": "user",
@@ -4547,7 +4547,7 @@
   },
   {
    "path": "src/runtime/sgo_io.go",
-   "sha256": "78ec513a176107823e95f841ab1c64e69849fb8a4ef874ed519b267ab377cb02",
+   "sha256": "81553989bfb0af8215c87b1ac4b38d1cbd320b95bbffd39918ecc4f6d7b60669",
    "upstream_identical": false
   },
   {
@@ -4557,7 +4557,7 @@
   },
   {
    "path": "src/runtime/sgo_io_sys_darwin_arm64.s",
-   "sha256": "166d186b7e2ad8983abd4e557754ff98e194a3d451dedb0219b8c17389bcecd5",
+   "sha256": "c0c050c3317a3586687c15a7202cb2b1a33a877e35b51ef80d3599c94fd45f69",
    "upstream_identical": false
   },
   {
@@ -4567,22 +4567,22 @@
   },
   {
    "path": "src/runtime/sgo_io_sys_linux_amd64.go",
-   "sha256": "9ebbaf8a005565184b17336fde807b1732eee5e41b08192d3a7bd20951530393",
+   "sha256": "bbddaf1e3388e51aadf53cf9873575b3d70c960a3f961356221c28db5a7032e1",
    "upstream_identical": false
   },
   {
    "path": "src/runtime/sgo_io_sys_linux_arm64.go",
-   "sha256": "f5fc9537adf578f9533aa4f706d54322843fdf4aecd8796ab0cc3849aaaaf944",
+   "sha256": "3236c4d9c3b462a0327b7bdf05379477f82529a4ce5c812ab4617d2685c5e176",
    "upstream_identical": false
   },
   {
    "path": "src/runtime/sgo_io_sys_other.go",
-   "sha256": "861eeb0d625ecfeddbaa0e75bd72246749792dfaff21add396af49b828d7a927",
+   "sha256": "1af25ab78ef3693ce823a540825ce17c6e709956c9bb349148a918178060c8e9",
    "upstream_identical": false
   },
   {
    "path": "src/runtime/sgo_ioapi.go",
-   "sha256": "5f5c66c46d87b5aeaa2801e71bf985dffebf8f8291432e92a4d62e39224d75a5",
+   "sha256": "3cc0285e587ae16ac2819408fd14221e6aa7c2a1ee8b5098e3d1a0ac523b2dbc",
    "upstream_identical": false
   },
   {
@@ -4597,7 +4597,7 @@
   },
   {
    "path": "src/runtime/sgo_iogrant.go",
-   "sha256": "53078d529bb9b3025acdd6f44279dd98f3f89d473cdfdca22074c2d4ef250407",
+   "sha256": "f8e41a38e2bcf0fe89f77370df929c40c40d653efddab96053774eb64681d284",
    "upstream_identical": false
   },
   {
@@ -4642,32 +4642,32 @@
   },
   {
    "path": "src/runtime/sgo_net.go",
-   "sha256": "cd2d16ee40f5a43303271e9dccd45af0784ed86e430f3704cc0c8952f52215cf",
+   "sha256": "7e429affc641407b347843612656b7e4b08dd7cc9bcb0fcd7008dd7b076c9a0b",
    "upstream_identical": false
   },
   {
    "path": "src/runtime/sgo_net_sys_darwin.go",
-   "sha256": "dc01e9120006b5d02089eafeb2e911cf2cd070c1aa9d6499fd105e59336318cf",
+   "sha256": "187b0c3c94034350c79319c10504988fa7dff348d543eb5404eb63a3a147c1d2",
    "upstream_identical": false
   },
   {
    "path": "src/runtime/sgo_net_sys_linux.go",
-   "sha256": "d70bc58f2c3797820513ab4a7ccc323133578dd646233c8a68586c8d8debf51b",
+   "sha256": "1eca411fe8ff97b110d8aeb2a340843565a2efc790666b4b9ef3ed5803b5641a",
    "upstream_identical": false
   },
   {
    "path": "src/runtime/sgo_netdial.go",
-   "sha256": "6a0882a5d623cb085265b589835f435193574bdc6063d652493d2761d6785c94",
+   "sha256": "d1fde1df46d3e8c7ce0fa25c06531824220f7fd3a605911ef4d711808bcd2178",
    "upstream_identical": false
   },
   {
    "path": "src/runtime/sgo_netfake.go",
-   "sha256": "8dc7d908e53b1af01a0dfdb99f99a392526fce70927b422120a272cb30dbef53",
+   "sha256": "18adaf5672a1614836272e3675dd35c247c991dcf40601711c7972f45999c59f",
    "upstream_identical": false
   },
   {
    "path": "src/runtime/sgo_netresolve.go",
-   "sha256": "9fff220449f00c926b657677a67c85841dbe07f70fd0b5ec35e88365c61dd7c3",
+   "sha256": "46ea27b6cbb6bb8f20f4b7fdb5851b2f3fc1f3c63706f224deba86d5a868ba0d",
    "upstream_identical": false
   },
   {
@@ -4702,7 +4702,7 @@
   },
   {
    "path": "src/runtime/sgo_res.go",
-   "sha256": "a4695f8448f974a8d18b7aa9fa0de5da7b82d67946482f4af3f5de6957f5604d",
+   "sha256": "bdd4ef7ea85c9faf088fe1f14034c85c055be94aa6d55ef654c8c6e550a11fcf",
    "upstream_identical": false
   },
   {
@@ -5882,7 +5882,7 @@
   },
   {
    "path": "src/sgo/io.go",
-   "sha256": "37499785ddc69a7f0de800f2b6e8ec41f00993c5c6e67067147c1d4cfa8e48dd",
+   "sha256": "dc407c93bb02de30e18d310a7f97cfc76c4d6796a2647b73800a6ad9b22dfaa7",
    "upstream_identical": false
   },
   {
@@ -5912,7 +5912,7 @@
   },
   {
    "path": "src/sgo/task.go",
-   "sha256": "27ce23d921d10c925be08a8bf969ae3d10572fe68312073275875521172be516",
+   "sha256": "28b711884c37281f4e7c54f7aa62afb8c72103e279376670079ccdb20bedb4cc",
    "upstream_identical": false
   },
   {

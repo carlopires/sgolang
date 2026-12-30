@@ -14,17 +14,20 @@ import (
 	"strings"
 )
 
-// File and network grants of the main sgo.mod (W09, D52, D57):
+// File and network grants of the main sgo.mod (W09, D52, D57; W35, D215, D216):
 //
 //	grant dir NAME PATH ro|rw
 //	grant dir config|state|cache ro|rw     (a per-user application directory, D182)
 //	grant env NAME | PREFIX*               (an environment variable or prefix, D180)
 //	grant path args ro|rw                  (the paths named as arguments, D181)
-//	grant connect IP:PORT | unix:PATH
-//	grant listen IP:PORT | unix:PATH
+//	grant connect [udp:]ENDPOINT | unix:PATH
+//	grant listen  [udp:]ENDPOINT | unix:PATH
 //
-// The driver keeps them in canonical form, sorted: "dir NAME ro|rw PATH", "connect IP:PORT",
-// "listen IP:PORT" (netip's canonical address form). The linker records the text for the runtime
+// where ENDPOINT is IP:PORT, IP:*, CIDR:PORT, CIDR:*, or (connect only) HOST:PORT, HOST:*,
+// *.DOMAIN:PORT, *.DOMAIN:*, *:PORT, *:*. IPv6 literals and IPv6 CIDRs are bracketed
+// ([::1]:443, [fd00::/8]:*). Non-zero host bits in a CIDR are rejected.
+//
+// The driver keeps them in canonical form, sorted. The linker records the text for the runtime
 // (-sgoiogrants), and the build ID names its digest (/io=).
 
 var grantName = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)
@@ -139,45 +142,13 @@ func (m *module) parseIOGrant(fields []string, text, at string) (bool, error) {
 		m.ioGrants = append(m.ioGrants, line)
 	case "connect", "listen":
 		if len(fields) != 3 {
-			return true, usage(fmt.Sprintf("%q: an endpoint grant is \"grant %s IP:PORT\" or \"grant %s unix:PATH\"", text, fields[1], fields[1]))
+			return true, usage(fmt.Sprintf("%q: an endpoint grant is \"grant %s [udp:]ENDPOINT\" or \"grant %s unix:PATH\"", text, fields[1], fields[1]))
 		}
-		if path, ok := strings.CutPrefix(fields[2], "unix:"); ok {
-			if rest, app := strings.CutPrefix(path, "@"); app {
-				// A socket in the application's runtime directory (D182): unix:@runtime/NAME.
-				name, ok := strings.CutPrefix(rest, "runtime/")
-				if !ok || !appName.MatchString(name) {
-					return true, usage(fmt.Sprintf("%q: an application socket is unix:@runtime/NAME, with NAME one file name of [a-z0-9._-] (D182)", fields[2]))
-				}
-			}
-			// A Unix domain socket (D60): an exact path, absolute or relative to the working
-			// directory at start, within the portable sun_path limit.
-			if path == "" || len(path) > maxUnixPath || strings.ContainsRune(path, 0) {
-				return true, usage(fmt.Sprintf("%q is not a Unix socket endpoint (unix:PATH with a path of 1 to %d bytes, D60)", fields[2], maxUnixPath))
-			}
-			line := fields[1] + " unix:" + path
-			if slices.Contains(m.ioGrants, line) {
-				return true, usage(fmt.Sprintf("%s is granted twice", line))
-			}
-			m.ioGrants = append(m.ioGrants, line)
-			break
+		canon, errMsg := parseNetEndpoint(fields[2], fields[1] == "listen")
+		if errMsg != "" {
+			return true, usage(errMsg)
 		}
-		if host, port, ok := hostPort(fields[2]); ok {
-			// A host name (D145): connect only; resolved at run time through a Dialer.
-			if fields[1] != "connect" {
-				return true, usage(fmt.Sprintf("%q: a listen grant names an IP:PORT or unix:PATH, not a host name (D145)", fields[2]))
-			}
-			line := "connect " + host + ":" + port
-			if slices.Contains(m.ioGrants, line) {
-				return true, usage(fmt.Sprintf("%s is granted twice", line))
-			}
-			m.ioGrants = append(m.ioGrants, line)
-			break
-		}
-		ap, err := netip.ParseAddrPort(fields[2])
-		if err != nil || ap.Port() == 0 || ap.Addr().Zone() != "" || ap.Addr().Is4In6() {
-			return true, usage(fmt.Sprintf("%q is not an IP:PORT endpoint (an IPv4 or [IPv6] literal, not IPv4-mapped, and a port 1-65535; or for connect, a lower-case HOST:PORT, D57, D145)", fields[2]))
-		}
-		line := fields[1] + " " + ap.String()
+		line := fields[1] + " " + canon
 		if slices.Contains(m.ioGrants, line) {
 			return true, usage(fmt.Sprintf("%s is granted twice", line))
 		}
@@ -199,33 +170,120 @@ func ioDigest(grants []string) string {
 	return hex.EncodeToString(sum[:8])
 }
 
-// hostPort splits a NAME:PORT endpoint whose NAME is a canonical host name (D145): dot-separated
-// labels of [a-z0-9-] of 1 to 63 bytes not starting or ending with '-', 253 bytes in all, with at
-// least one letter or '-' (so not an IP literal), and a port 1-65535 without leading zeros. The
-// runtime applies the same rule (sgoParseHostPort).
-func hostPort(s string) (host, port string, ok bool) {
-	i := strings.LastIndexByte(s, ':')
-	if i <= 0 {
-		return "", "", false
+// parseNetEndpoint validates and canonicalizes a network grant endpoint (D57, D60, D145, D182,
+// D215, D216): optional "udp:" prefix, unix:PATH (TCP/Unix only), IP:PORT, IP:*, CIDR:PORT,
+// CIDR:*, or (connect only) HOST:PORT, HOST:*, *.DOMAIN:PORT, *.DOMAIN:*, *:PORT, *:*.
+func parseNetEndpoint(raw string, isListen bool) (string, string) {
+	udpPrefix := ""
+	s := raw
+	if rest, ok := strings.CutPrefix(s, "udp:"); ok {
+		udpPrefix = "udp:"
+		s = rest
 	}
-	host, port = s[:i], s[i+1:]
-	if len(host) > 253 || port == "" || port[0] == '0' || len(port) > 5 {
-		return "", "", false
-	}
-	n := 0
-	for _, c := range port {
-		if c < '0' || c > '9' {
-			return "", "", false
+	if path, ok := strings.CutPrefix(s, "unix:"); ok {
+		if udpPrefix != "" {
+			return "", fmt.Sprintf("%q: Unix datagram sockets are not admitted (D216)", raw)
 		}
-		n = n*10 + int(c-'0')
+		if rest, app := strings.CutPrefix(path, "@"); app {
+			name, ok := strings.CutPrefix(rest, "runtime/")
+			if !ok || !appName.MatchString(name) {
+				return "", fmt.Sprintf("%q: an application socket is unix:@runtime/NAME, with NAME one file name of [a-z0-9._-] (D182)", raw)
+			}
+		}
+		if path == "" || len(path) > maxUnixPath || strings.ContainsRune(path, 0) {
+			return "", fmt.Sprintf("%q is not a Unix socket endpoint (unix:PATH with a path of 1 to %d bytes, D60)", raw, maxUnixPath)
+		}
+		return "unix:" + path, ""
 	}
-	if n > 65535 {
-		return "", "", false
+	i := strings.LastIndexByte(s, ':')
+	if i <= 0 || i == len(s)-1 {
+		return "", fmt.Sprintf("%q is not a valid endpoint (IP:PORT, CIDR:PORT, IP:*, CIDR:*, or connect HOST:PORT / *.DOMAIN:PORT / *:PORT, D57, D145, D215)", raw)
+	}
+	hostPart, portPart := s[:i], s[i+1:]
+	if portPart != "*" {
+		if portPart[0] == '0' || len(portPart) > 5 {
+			return "", fmt.Sprintf("%q has an invalid port (must be 1-65535 without leading zeros, or *, D57, D215)", raw)
+		}
+		n := 0
+		for _, c := range portPart {
+			if c < '0' || c > '9' {
+				return "", fmt.Sprintf("%q has an invalid port (must be 1-65535 without leading zeros, or *, D57, D215)", raw)
+			}
+			n = n*10 + int(c-'0')
+		}
+		if n < 1 || n > 65535 {
+			return "", fmt.Sprintf("%q has an invalid port (must be 1-65535 without leading zeros, or *, D57, D215)", raw)
+		}
+	}
+	if hostPart == "*" {
+		if isListen {
+			return "", fmt.Sprintf("%q: a listen grant names an IP, CIDR, or unix:PATH, not a host name (D145, D215)", raw)
+		}
+		return udpPrefix + "*:" + portPart, ""
+	}
+	if strings.HasPrefix(hostPart, "*.") {
+		if isListen {
+			return "", fmt.Sprintf("%q: a listen grant names an IP, CIDR, or unix:PATH, not a host name (D145, D215)", raw)
+		}
+		suffix := hostPart[2:]
+		if len(suffix) > 251 || !isValidHostName(suffix) {
+			return "", fmt.Sprintf("%q is not a valid wildcard host endpoint (*.DOMAIN:PORT or *.DOMAIN:*, D215)", raw)
+		}
+		return udpPrefix + "*." + suffix + ":" + portPart, ""
+	}
+	if strings.HasPrefix(hostPart, "[") {
+		if !strings.HasSuffix(hostPart, "]") {
+			return "", fmt.Sprintf("%q is not a valid IPv6 endpoint ([IPv6]:PORT, [IPv6]:*, [IPv6/BITS]:PORT, or [IPv6/BITS]:*, D57, D215)", raw)
+		}
+		inner := hostPart[1 : len(hostPart)-1]
+		if strings.Contains(inner, "/") {
+			p, err := netip.ParsePrefix(inner)
+			if err != nil || !p.Addr().Is6() || p.Addr().Is4In6() || p.Addr().Zone() != "" {
+				return "", fmt.Sprintf("%q is not a valid IPv6 CIDR endpoint ([IPv6/BITS]:PORT or [IPv6/BITS]:*, not IPv4-mapped, no zone, D215)", raw)
+			}
+			if p.Masked() != p {
+				return "", fmt.Sprintf("%q: CIDR grant has non-zero host bits; write %s[%s]:%s (D215)", raw, udpPrefix, p.Masked().String(), portPart)
+			}
+			return udpPrefix + "[" + p.String() + "]:" + portPart, ""
+		}
+		a, err := netip.ParseAddr(inner)
+		if err != nil || !a.Is6() || a.Is4In6() || a.Zone() != "" {
+			return "", fmt.Sprintf("%q is not a valid IPv6 endpoint ([IPv6]:PORT or [IPv6]:*, not IPv4-mapped, no zone, D57, D215)", raw)
+		}
+		return udpPrefix + "[" + a.String() + "]:" + portPart, ""
+	}
+	if strings.Contains(hostPart, "/") {
+		p, err := netip.ParsePrefix(hostPart)
+		if err != nil || !p.Addr().Is4() {
+			return "", fmt.Sprintf("%q is not a valid IPv4 CIDR endpoint (A.B.C.D/BITS:PORT or A.B.C.D/BITS:*, D215)", raw)
+		}
+		if p.Masked() != p {
+			return "", fmt.Sprintf("%q: CIDR grant has non-zero host bits; write %s%s:%s (D215)", raw, udpPrefix, p.Masked().String(), portPart)
+		}
+		return udpPrefix + p.String() + ":" + portPart, ""
+	}
+	if a, err := netip.ParseAddr(hostPart); err == nil && a.Is4() {
+		return udpPrefix + a.String() + ":" + portPart, ""
+	}
+	if isValidHostName(hostPart) {
+		if isListen {
+			return "", fmt.Sprintf("%q: a listen grant names an IP, CIDR, or unix:PATH, not a host name (D145, D215)", raw)
+		}
+		return udpPrefix + hostPart + ":" + portPart, ""
+	}
+	return "", fmt.Sprintf("%q is not an IP:PORT, CIDR:PORT, wildcard, or lower-case HOST:PORT endpoint (D57, D145, D215)", raw)
+}
+
+// isValidHostName checks a canonical host name (D145): dot-separated labels of [a-z0-9-] of 1 to
+// 63 bytes not starting or ending with '-', 253 bytes in all, with at least one letter or '-'.
+func isValidHostName(host string) bool {
+	if host == "" || len(host) > 253 {
+		return false
 	}
 	letter := false
 	for _, l := range strings.Split(host, ".") {
 		if l == "" || len(l) > 63 || l[0] == '-' || l[len(l)-1] == '-' {
-			return "", "", false
+			return false
 		}
 		for _, c := range l {
 			switch {
@@ -233,9 +291,9 @@ func hostPort(s string) (host, port string, ok bool) {
 				letter = true
 			case c >= '0' && c <= '9':
 			default:
-				return "", "", false
+				return false
 			}
 		}
 	}
-	return host, port, letter
+	return letter
 }

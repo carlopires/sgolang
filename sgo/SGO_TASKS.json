@@ -1274,6 +1274,29 @@
       "blockers": [],
       "commit": "w34",
       "completion_note": "Frozen at spec 0.29.0 (D211-D214): std/crypto/ecdsa constant-time Montgomery ladder + deterministic RFC 6979 Sign/SignASN1/GenerateKey/PublicKey/Size (SGO-STD-025 v2), std/encoding/asn1 reflection-free DER Builder (SGO-STD-028 v2), std/crypto/x509 PrivateKey/PKCS#8/SEC1/SPKI/CreateCertificateRequest/CreateCertificate (SGO-STD-029 v4), and std/crypto/tls TLS 1.3 Server with dynamic SNI CertSelector, ALPN, LoadX509KeyPair, HelloRetryRequest, and (*Conn).ServerName (SGO-STD-031 v3). Verified via EC2 linux/amd64 spot full gate (830/830 conformance including std-tls-server lab repeat+replay, 39 std packages / 97 tests, RFC 6979 A.2.5/A.2.6 vectors, Go crypto/ecdsa + crypto/x509 + live crypto/tls + net/http HTTPS interop in test-tls-server.py, all spec/TCB/API/guarantee/license/lowering/runtime/cross-compile gates)."
+    },
+    {
+      "id": "W35",
+      "title": "Bounded network grant patterns, local socket addresses, and UDP PacketConn",
+      "depends_on": [
+        "W34"
+      ],
+      "risk": "high",
+      "status": "passed",
+      "plan_section": "sgo/docs/w35-plan.md (D215-D216)",
+      "deliverables": [
+        "Bounded network grant patterns (SGO-NET-002 v6, SGO-NET-003 v4, D215): port wildcard *, canonical CIDR prefixes, wildcard host names (*.DOMAIN, *), Dialer subsumption attenuation, Listener.Addr(), Conn.LocalAddr()",
+        "UDP datagrams *sgo.PacketConn (SGO-NET-005, SGO-RES-001 v5, SGO-RES-002 v6, D216): grant listen/connect udp:, ListenUDP, DialUDP, Dialer.DialUDP, ReadFrom, WriteTo, LocalAddr, PeerAddr, Close, MoveTo, IPV6_V6ONLY, netpoll cancellation, deterministic lab fabric",
+        "test-udp.py: Go net.ListenUDP/DialUDP interop (IPv4 & IPv6), sgo.Go PacketConn promotion, structured nursery cancellation",
+        "a spec minor version (0.30.0)"
+      ],
+      "acceptance_case_ids": [],
+      "evidence": [
+        "sgo/evidence/w35/README.md"
+      ],
+      "blockers": [],
+      "commit": "w35",
+      "completion_note": "Frozen at spec 0.30.0 (D215-D216): bounded network grant patterns (port wildcard *, canonical CIDR prefixes rejecting non-zero host bits, wildcard host names *.DOMAIN and *, Dialer subsumption attenuation, Listener.Addr, Conn.LocalAddr; SGO-NET-002 v6, SGO-NET-003 v4) and scoped UDP datagrams *sgo.PacketConn (grant listen/connect udp: with strict TCP/UDP isolation, ListenUDP/DialUDP/Dialer.DialUDP, ReadFrom/WriteTo/LocalAddr/PeerAddr/Close/MoveTo, IPV6_V6ONLY=1, netpoll cancellation, deterministic lab UDP fabric; SGO-NET-005, SGO-RES-001 v5, SGO-RES-002 v6). Verified via EC2 linux/amd64 spot full gate (840/840 conformance including 10 new W35 cases, TestSGoGrantPatterns & TestSGoNetUDP, test-udp.py Go IPv4/IPv6 dual-stack & sgo.Go promotion interop, darwin/arm64 + linux/arm64 cross-compile, all spec/TCB/API/guarantee/license/lock-alloc/res-kind/lowering/runtime gates)."
     }
   ],
   "language_policy": "One specification-defined S-Go language; no Go compatibility path. Bare go rejected; explicit nursery capabilities; missing contracts rejected transitively. Host/reference tools are external build dependencies.",

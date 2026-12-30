@@ -34,9 +34,18 @@ func runtime_listen(task, nurs unsafe.Pointer, addr string) (unsafe.Pointer, err
 func runtime_accept(h, task, nurs unsafe.Pointer) (unsafe.Pointer, error)
 func runtime_peerUID(h unsafe.Pointer) (int, error)
 func runtime_peerAddr(h unsafe.Pointer) (string, error)
+func runtime_connLocalAddr(h unsafe.Pointer) (string, error)
+func runtime_listenerAddr(h unsafe.Pointer) (string, error)
 func runtime_dialerNew(task, nurs unsafe.Pointer, endpoints []string) unsafe.Pointer
 func runtime_dialerDial(h, task, nurs unsafe.Pointer, addr string) (unsafe.Pointer, error)
+func runtime_dialerDialUDP(h, task, nurs unsafe.Pointer, addr string) (unsafe.Pointer, error)
 func runtime_dialerResolve(h unsafe.Pointer, host, family string) ([]string, error)
+func runtime_listenUDP(task, nurs unsafe.Pointer, addr string) (unsafe.Pointer, error)
+func runtime_dialUDP(task, nurs unsafe.Pointer, addr string) (unsafe.Pointer, error)
+func runtime_udpReadFrom(h unsafe.Pointer, limit int) (string, string, error)
+func runtime_udpWriteTo(h unsafe.Pointer, data, addr string) (int, error)
+func runtime_udpLocalAddr(h unsafe.Pointer) (string, error)
+func runtime_udpPeerAddr(h unsafe.Pointer) (string, error)
 func runtime_readLine(h unsafe.Pointer, max int) (string, error)
 func runtime_readAll(h unsafe.Pointer, max int) (string, error)
 func runtime_isTooLong(err error) bool
@@ -337,6 +346,10 @@ func (c *Conn) PeerUID() (int, error) { return runtime_peerUID(c.h) }
 // connection it returns an Unsupported error (D204).
 func (c *Conn) PeerAddr() (string, error) { return runtime_peerAddr(c.h) }
 
+// LocalAddr returns the canonical local IP:PORT on a TCP connection; on a Unix domain socket
+// connection it returns an Unsupported error (D215).
+func (c *Conn) LocalAddr() (string, error) { return runtime_connLocalAddr(c.h) }
+
 // Close releases the connection early (SGO-RES-002).
 func (c *Conn) Close() error { return runtime_close(c.h, "Conn.Close") }
 
@@ -372,9 +385,9 @@ func (d *Dialer) Resolve(host, family string) ([]string, error) {
 	return runtime_dialerResolve(d.h, host, family)
 }
 
-// Dial connects to addr, one of the dialer's IP or Unix endpoints or an address its Resolve
-// returned; the connection is a resource of scope s. The caller runs inside the dialer's scope.
-// Waiting for the connection is a cancellation point.
+// Dial connects to addr, one of the dialer's TCP/Unix endpoints (or covered by its CIDR/port
+// patterns) or a TCP address its Resolve returned; the connection is a resource of scope s.
+// The caller runs inside the dialer's scope. Waiting for the connection is a cancellation point.
 func (d *Dialer) Dial(s Scope, addr string) (*Conn, error) {
 	task, nurs := s.sgoScope()
 	h, err := runtime_dialerDial(d.h, task, nurs, addr)
@@ -382,6 +395,18 @@ func (d *Dialer) Dial(s Scope, addr string) (*Conn, error) {
 		return nil, err
 	}
 	return &Conn{h}, nil
+}
+
+// DialUDP creates a connected UDP socket to addr, one of the dialer's udp: endpoints (or covered
+// by its udp: CIDR/port patterns) or a udp: address its Resolve returned; the PacketConn is a
+// resource of scope s (D216). The caller runs inside the dialer's scope.
+func (d *Dialer) DialUDP(s Scope, addr string) (*PacketConn, error) {
+	task, nurs := s.sgoScope()
+	h, err := runtime_dialerDialUDP(d.h, task, nurs, addr)
+	if err != nil {
+		return nil, err
+	}
+	return &PacketConn{h}, nil
 }
 
 // Close releases the dialer early (SGO-RES-002).
@@ -423,11 +448,84 @@ func (l *Listener) Accept(s Scope) (*Conn, error) {
 	return &Conn{h}, nil
 }
 
+// Addr returns the listener's bound canonical IP:PORT (or unix:PATH) (D215).
+func (l *Listener) Addr() (string, error) { return runtime_listenerAddr(l.h) }
+
 // Close releases the listener early (SGO-RES-002).
 func (l *Listener) Close() error { return runtime_close(l.h, "Listener.Close") }
 
 // MoveTo makes l a resource of s, a scope enclosing l's scope (SGO-RES-003).
 func (l *Listener) MoveTo(s Scope) error { return moveTo(l.h, s) }
+
+// PacketConn is a UDP datagram socket, a resource of the scope its ListenUDP or DialUDP named
+// (SGO-NET-005, SGO-RES-001, D216).
+type PacketConn struct{ h unsafe.Pointer }
+
+// ListenUDP binds a UDP socket at addr (IP:PORT; port 0 selects an ephemeral port when a wildcard
+// port grant covers addr), which a "grant listen udp:..." grant must cover (D216).
+func (c *Context) ListenUDP(addr string) (*PacketConn, error) {
+	c.own()
+	return listenUDP(c, addr)
+}
+
+// ListenUDP is c.ListenUDP into nursery n, a nursery of the root task (D216).
+func (n *Nursery) ListenUDP(addr string) (*PacketConn, error) { return listenUDP(n, addr) }
+
+func listenUDP(s Scope, addr string) (*PacketConn, error) {
+	rootOnly("ListenUDP")
+	task, nurs := s.sgoScope()
+	h, err := runtime_listenUDP(task, nurs, addr)
+	if err != nil {
+		return nil, err
+	}
+	return &PacketConn{h}, nil
+}
+
+// DialUDP creates a connected UDP socket bound to an ephemeral local port and pinned to addr
+// (IP:PORT), which a "grant connect udp:..." grant must cover (D216).
+func (c *Context) DialUDP(addr string) (*PacketConn, error) {
+	c.own()
+	return dialUDP(c, addr)
+}
+
+// DialUDP is c.DialUDP into nursery n, a nursery of the root task (D216).
+func (n *Nursery) DialUDP(addr string) (*PacketConn, error) { return dialUDP(n, addr) }
+
+func dialUDP(s Scope, addr string) (*PacketConn, error) {
+	rootOnly("DialUDP")
+	task, nurs := s.sgoScope()
+	h, err := runtime_dialUDP(task, nurs, addr)
+	if err != nil {
+		return nil, err
+	}
+	return &PacketConn{h}, nil
+}
+
+// ReadFrom waits for one UDP datagram of at most limit bytes and returns (payload, peerAddr, err),
+// where peerAddr is canonical IP:PORT. Waiting is a cancellation point (D216).
+func (p *PacketConn) ReadFrom(limit int) (string, string, error) {
+	return runtime_udpReadFrom(p.h, limit)
+}
+
+// WriteTo sends one UDP datagram to addr (canonical IP:PORT). For an unconnected ListenUDP socket
+// addr must be covered by a "grant connect udp:..." grant; for a DialUDP socket addr must match
+// the connected peer. Waiting is a cancellation point (D216).
+func (p *PacketConn) WriteTo(data, addr string) (int, error) {
+	return runtime_udpWriteTo(p.h, data, addr)
+}
+
+// LocalAddr returns the socket's bound canonical IP:PORT (D216).
+func (p *PacketConn) LocalAddr() (string, error) { return runtime_udpLocalAddr(p.h) }
+
+// PeerAddr returns the canonical peer IP:PORT on a DialUDP socket, or Unsupported on an
+// unconnected ListenUDP socket (D216).
+func (p *PacketConn) PeerAddr() (string, error) { return runtime_udpPeerAddr(p.h) }
+
+// Close releases the UDP socket early (SGO-RES-002).
+func (p *PacketConn) Close() error { return runtime_close(p.h, "PacketConn.Close") }
+
+// MoveTo makes p a resource of s, a scope enclosing p's scope (SGO-RES-003).
+func (p *PacketConn) MoveTo(s Scope) error { return moveTo(p.h, s) }
 
 // Scope is a scope resources are acquired into (SGO-RES-001): a task body, named by its
 // *Context, or a nursery, named by its *Nursery. The scope releases its resources when it ends.

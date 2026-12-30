@@ -135,6 +135,10 @@ TEXT runtime·sgo_getsockname_trampoline(SB),NOSPLIT,$0-0
 	JMP	libc_getsockname(SB)
 TEXT runtime·sgo_getpeername_trampoline(SB),NOSPLIT,$0-0
 	JMP	libc_getpeername(SB)
+TEXT runtime·sgo_sendto_trampoline(SB),NOSPLIT,$0-0
+	JMP	libc_sendto(SB)
+TEXT runtime·sgo_recvfrom_trampoline(SB),NOSPLIT,$0-0
+	JMP	libc_recvfrom(SB)
 TEXT runtime·sgo_fdopendir_trampoline(SB),NOSPLIT,$0-0
 	JMP	libc_fdopendir(SB)
 TEXT runtime·sgo_readdir_r_trampoline(SB),NOSPLIT,$0-0

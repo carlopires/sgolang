@@ -1,0 +1,4 @@
+module example.com/net-grant-wildcard-apex-denied
+
+sgo 0.30.0
+grant connect *.example.com:443

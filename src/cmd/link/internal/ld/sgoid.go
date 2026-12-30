@@ -110,8 +110,8 @@ func sgoSetGrants(ctxt *Link, s string) {
 }
 
 // sgoSetIOGrants handles -sgoiogrants=lines: it sets runtime.sgoIOGrants, the file and network
-// grants (D52, D57). Only the driver's canonical form is accepted: sorted, unique lines
-// "dir NAME ro|rw PATH", "connect IP:PORT|unix:PATH|HOST:PORT", "listen IP:PORT|unix:PATH",
+// grants (D52, D57, D215, D216). Only the driver's canonical form is accepted: sorted, unique lines
+// "dir NAME ro|rw PATH", "connect [udp:]ENDPOINT|unix:PATH", "listen [udp:]ENDPOINT|unix:PATH",
 // "env NAME|PREFIX*", "args ro|rw".
 func sgoSetIOGrants(ctxt *Link, s string) {
 	lines := strings.Split(s, "\n")
@@ -130,21 +130,8 @@ func sgoSetIOGrants(ctxt *Link, s string) {
 			ok = len(f) == 2 && (f[1] == "ro" || f[1] == "rw")
 		case f[0] == "env": // an environment variable or prefix (D180)
 			ok = len(f) == 2 && sgoEnvGrantName.MatchString(f[1])
-		case (f[0] == "connect" || f[0] == "listen") && len(f) == 2 && strings.HasPrefix(f[1], "unix:"):
-			p := f[1][len("unix:"):]
-			ok = p != "" && len(p) <= 103 && !strings.ContainsRune(p, 0)
-			if ok && strings.HasPrefix(p, "@") { // a socket in the application's runtime directory (D182)
-				ok = sgoAppSocketPath.MatchString(p)
-			}
-		case f[0] == "connect" && len(f) == 2 && sgoHostPort.MatchString(f[1]) && strings.ContainsAny(f[1][:strings.LastIndexByte(f[1], ':')], "abcdefghijklmnopqrstuvwxyz-"):
-			// A host name endpoint (D145), resolved through a Dialer at run time. A name has a
-			// letter or '-'; all digits and dots is an IP literal, checked below.
-			i := strings.LastIndexByte(f[1], ':')
-			port, _ := strconv.Atoi(f[1][i+1:])
-			ok = i <= 253 && port >= 1 && port <= 65535
-		case f[0] == "connect" || f[0] == "listen":
-			ap, err := netip.ParseAddrPort(f[len(f)-1])
-			ok = len(f) == 2 && err == nil && ap.String() == f[1] && ap.Port() != 0 && !ap.Addr().Is4In6() && ap.Addr().Zone() == ""
+		case (f[0] == "connect" || f[0] == "listen") && len(f) == 2:
+			ok = sgoValidNetGrant(f[0] == "listen", f[1])
 		default:
 			ok = false
 		}
@@ -153,6 +140,83 @@ func sgoSetIOGrants(ctxt *Link, s string) {
 		}
 	}
 	addstrdata1(ctxt, "runtime.sgoIOGrants="+s)
+}
+
+// sgoValidNetGrant reports whether target is a canonical network grant endpoint (D57, D60, D145,
+// D182, D215, D216).
+func sgoValidNetGrant(isListen bool, target string) bool {
+	isUDP := false
+	if rest, ok := strings.CutPrefix(target, "udp:"); ok {
+		isUDP = true
+		target = rest
+	}
+	if strings.HasPrefix(target, "unix:") {
+		if isUDP {
+			return false
+		}
+		p := target[len("unix:"):]
+		if p == "" || len(p) > 103 || strings.ContainsRune(p, 0) {
+			return false
+		}
+		if strings.HasPrefix(p, "@") {
+			return sgoAppSocketPath.MatchString(p)
+		}
+		return true
+	}
+	i := strings.LastIndexByte(target, ':')
+	if i <= 0 || i == len(target)-1 {
+		return false
+	}
+	hostPart, portPart := target[:i], target[i+1:]
+	if portPart != "*" {
+		if len(portPart) == 0 || len(portPart) > 5 || portPart[0] == '0' {
+			return false
+		}
+		port, err := strconv.Atoi(portPart)
+		if err != nil || port < 1 || port > 65535 {
+			return false
+		}
+	}
+	if hostPart == "*" {
+		return !isListen
+	}
+	if strings.HasPrefix(hostPart, "*.") {
+		if isListen {
+			return false
+		}
+		suffix := hostPart[2:]
+		return len(suffix) <= 251 && sgoValidHostName(suffix)
+	}
+	if strings.HasPrefix(hostPart, "[") {
+		if !strings.HasSuffix(hostPart, "]") {
+			return false
+		}
+		inner := hostPart[1 : len(hostPart)-1]
+		if strings.Contains(inner, "/") {
+			p, err := netip.ParsePrefix(inner)
+			return err == nil && p.Addr().Is6() && !p.Addr().Is4In6() && p.Addr().Zone() == "" && p.Masked() == p && p.String() == inner
+		}
+		a, err := netip.ParseAddr(inner)
+		return err == nil && a.Is6() && !a.Is4In6() && a.Zone() == "" && a.String() == inner
+	}
+	if strings.Contains(hostPart, "/") {
+		p, err := netip.ParsePrefix(hostPart)
+		return err == nil && p.Addr().Is4() && p.Masked() == p && p.String() == hostPart
+	}
+	if a, err := netip.ParseAddr(hostPart); err == nil && a.Is4() {
+		return a.String() == hostPart
+	}
+	if isListen {
+		return false
+	}
+	return len(hostPart) <= 253 && sgoValidHostName(hostPart)
+}
+
+func sgoValidHostName(s string) bool {
+	if s == "" || len(s) > 253 || !strings.ContainsAny(s, "abcdefghijklmnopqrstuvwxyz-") {
+		return false
+	}
+	return sgoHostNameOnly.MatchString(s)
 }
 
 var sgoGrantName = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)
@@ -166,9 +230,9 @@ var sgoAppSocketPath = regexp.MustCompile(`^@runtime/[a-z0-9][a-z0-9._-]{0,63}/[
 // sgoAppDirPath is the path of an application directory grant: "@KIND/APP" (D182).
 var sgoAppDirPath = regexp.MustCompile(`^@(config|state|cache)/[a-z0-9][a-z0-9._-]{0,63}$`)
 
-// sgoHostPort matches NAME:PORT with NAME dot-separated labels of [a-z0-9-] (1 to 63 bytes, not
-// starting or ending with '-') and PORT without leading zeros; the caller checks the rest.
-var sgoHostPort = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*:[1-9][0-9]{0,4}$`)
+// sgoHostNameOnly matches dot-separated labels of [a-z0-9-] (1 to 63 bytes, not starting or ending
+// with '-').
+var sgoHostNameOnly = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$`)
 
 // sgoCheckIdentity verifies the S-Go identity of every linked package (SGO-IMP-002). Each package
 // compiled by the S-Go compiler defines go:sgoid.<path>: the line

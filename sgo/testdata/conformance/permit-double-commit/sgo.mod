@@ -1,3 +1,3 @@
 module example.com/permit-double-commit
 
-sgo 0.29.0
+sgo 0.30.0

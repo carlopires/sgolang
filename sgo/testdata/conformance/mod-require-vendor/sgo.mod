@@ -1,4 +1,4 @@
 module example.com/mod-require-vendor
 
-sgo 0.29.0
+sgo 0.30.0
 require example.com/lib v1.2.3

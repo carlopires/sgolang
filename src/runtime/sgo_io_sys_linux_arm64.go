@@ -11,6 +11,8 @@ const (
 	sgoSYS_getdents64  = 61
 	sgoSYS_socket      = 198
 	sgoSYS_connect     = 203
+	sgoSYS_sendto      = 206
+	sgoSYS_recvfrom    = 207
 	sgoSYS_accept4     = 242
 	sgoSYS_bind        = 200
 	sgoSYS_listen      = 201

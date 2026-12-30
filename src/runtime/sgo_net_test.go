@@ -141,3 +141,102 @@ func TestSGoNet(t *testing.T) {
 		}
 	})
 }
+
+// TestSGoNetUDP tests UDP PacketConn (D216) and Listener.Addr / Conn.LocalAddr (D215): IPv4
+// round-trip, 0-byte datagram, DialUDP connected socket, cancellation of blocked ReadFrom wait,
+// and recovery after cancellation.
+func TestSGoNetUDP(t *testing.T) {
+	root(t, func() {
+		// Listener.Addr and Conn.LocalAddr on TCP.
+		tl, port, k := runtime.SGoListen(0)
+		if k != "" {
+			t.Fatalf("tcp listen: %s", k)
+		}
+		la, lk := runtime.SGoListenerAddr(tl)
+		if lk != "" || !strings.HasPrefix(la, "127.0.0.1:") {
+			t.Fatalf("Listener.Addr: %q %q", la, lk)
+		}
+		tc, k1 := runtime.SGoConnect(port)
+		ts, k2 := runtime.SGoAccept(tl)
+		if k1 != "" || k2 != "" {
+			t.Fatalf("tcp connect/accept: %q %q", k1, k2)
+		}
+		if cla, ck := runtime.SGoConnLocalAddr(tc); ck != "" || !strings.HasPrefix(cla, "127.0.0.1:") {
+			t.Errorf("client Conn.LocalAddr: %q %q", cla, ck)
+		}
+		if sla, sk := runtime.SGoConnLocalAddr(ts); sk != "" || sla != la {
+			t.Errorf("server Conn.LocalAddr: %q %q, want %q", sla, sk, la)
+		}
+		runtime.SGoHandleClose(tc)
+		runtime.SGoHandleClose(ts)
+		runtime.SGoHandleClose(tl)
+
+		// UDP ListenUDP + DialUDP echo (normal and 0-byte datagram).
+		srv, srvAddr, k := runtime.SGoListenUDP("127.0.0.1:0")
+		if k != "" {
+			t.Fatalf("ListenUDP: %s", k)
+		}
+		if _, pk := runtime.SGoUDPPeerAddr(srv); pk != "Unsupported" {
+			t.Errorf("unconnected PeerAddr: %q, want Unsupported", pk)
+		}
+		cli, k := runtime.SGoDialUDP(srvAddr)
+		if k != "" {
+			t.Fatalf("DialUDP: %s", k)
+		}
+		if pa, pk := runtime.SGoUDPPeerAddr(cli); pk != "" || pa != srvAddr {
+			t.Errorf("connected PeerAddr: %q %q, want %q", pa, pk, srvAddr)
+		}
+		cliAddr, ck := runtime.SGoUDPLocalAddr(cli)
+		if ck != "" || !strings.HasPrefix(cliAddr, "127.0.0.1:") {
+			t.Fatalf("client LocalAddr: %q %q", cliAddr, ck)
+		}
+
+		for _, payload := range []string{"hello-udp", ""} {
+			if n, wk := runtime.SGoUDPWriteTo(cli, payload, srvAddr); wk != "" || n != len(payload) {
+				t.Fatalf("client WriteTo(%q): %d %q", payload, n, wk)
+			}
+			got, from, rk := runtime.SGoUDPReadFrom(srv, 64)
+			if rk != "" || got != payload || from != cliAddr {
+				t.Fatalf("server ReadFrom: got=%q from=%q err=%q, want %q from %q", got, from, rk, payload, cliAddr)
+			}
+			reply := "re:" + got
+			if n, wk := runtime.SGoUDPWriteTo(srv, reply, from); wk != "" || n != len(reply) {
+				t.Fatalf("server WriteTo: %d %q", n, wk)
+			}
+			got2, from2, rk2 := runtime.SGoUDPReadFrom(cli, 64)
+			if rk2 != "" || got2 != reply || from2 != srvAddr {
+				t.Fatalf("client ReadFrom: got=%q from=%q err=%q, want %q from %q", got2, from2, rk2, reply, srvAddr)
+			}
+		}
+
+		// Cancellation ends a blocked ReadFrom wait; socket remains usable afterwards.
+		s := mustOpen(t)
+		mustSpawn(t, s, func(*runtime.SGoTask) error {
+			if _, _, rk := runtime.SGoUDPReadFrom(srv, 64); rk != "Cancelled" {
+				t.Errorf("ReadFrom under cancellation: %q", rk)
+			}
+			return nil
+		})
+		waitNetWaiters(t, 1)
+		runtime.SGoCancel(s)
+		runtime.SGoJoin(s)
+		if runtime.SGoNetWaiters() != 0 {
+			t.Errorf("socket waiters left after cancel: %d", runtime.SGoNetWaiters())
+		}
+		if _, wk := runtime.SGoUDPWriteTo(cli, "after-cancel", srvAddr); wk != "" {
+			t.Fatalf("WriteTo after cancel: %q", wk)
+		}
+		if got, _, rk := runtime.SGoUDPReadFrom(srv, 64); rk != "" || got != "after-cancel" {
+			t.Fatalf("ReadFrom after cancel: %q %q", got, rk)
+		}
+
+		for _, h := range []*runtime.SGoHandle{cli, srv} {
+			if ck := runtime.SGoHandleClose(h); ck != "" {
+				t.Errorf("close udp: %s", ck)
+			}
+		}
+		if runtime.SGoNetWaiters() != 0 {
+			t.Error("socket waiters left after UDP close")
+		}
+	})
+}

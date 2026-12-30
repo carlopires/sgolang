@@ -399,7 +399,7 @@ func readLabNet(dir string) ([]string, error) {
 		}
 		switch {
 		case f[0] == "resolve" && (len(f) == 3 || len(f) == 4):
-			if h, _, ok := hostPort(f[1] + ":1"); !ok || h != f[1] {
+			if !isValidHostName(f[1]) {
 				return nil, bad("not a canonical host name")
 			}
 			if a, err := netip.ParseAddr(f[2]); err != nil || a.String() != f[2] || a.Zone() != "" || a.Is4In6() {

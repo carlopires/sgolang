@@ -1,0 +1,15 @@
+{
+ "kind": "lab",
+ "clauses": [
+  "SGO-NET-005",
+  "SGO-LAB-002"
+ ],
+ "exit": 0,
+ "sweep": {
+  "seeds": "0..15",
+  "outcomes": [
+   "lab:ping|lab:\n"
+  ]
+ },
+ "note": "D216: deterministic UDP loopback fabric in lab (0.0.0.0:0 wildcard bind, DialUDP, 0-byte datagram, nursery cancellation) across 16 schedules."
+}

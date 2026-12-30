@@ -45,18 +45,20 @@ This program is the conformance case
 
 ## Status
 
-Spec **0.29.0** (the current version is in [`sgo/spec/VERSION`](sgo/spec/VERSION)). The toolchain
+Spec **0.30.0** (the current version is in [`sgo/spec/VERSION`](sgo/spec/VERSION)). The toolchain
 (`sgo build`, `run`, `check`, `test`, `fmt`, `mod`, `lab`, `version`) works on darwin/arm64,
-linux/amd64, and linux/arm64. Work packages W00–W34 are complete (W11, fixed stacks, was
-investigated and not adopted); W26–W34 added checked `uint32`/`uint64`, pure-S-Go cryptography
+linux/amd64, and linux/arm64. Work packages W00–W35 are complete (W11, fixed stacks, was
+investigated and not adopted); W26–W35 added checked `uint32`/`uint64`, pure-S-Go cryptography
 (including constant-time RFC 6979 ECDSA signing and ASN.1 DER building), X.509 parsing, chain
 verification, key/CSR/certificate creation, a TLS 1.3 client and server (with pinned Mozilla roots,
 dynamic SNI, ALPN, and HelloRetryRequest), seeded lab entropy, `std/bufio`, `std/net/http`
 (buffered, streaming SSE/chunked, and `101` hijack), crash-safe confined file rename/sync
-(`Dir.Rename`, `Dir.Sync`, `File.Sync`), `Conn.PeerAddr`, `std/net/netip`, `std/time` UTC/RFC 3339,
-`std/net/url`, reflection-free `std/encoding/json`, `std/crypto/sha1`, and RFC 6455
-`std/net/websocket`. The language is still evolving: each spec version is frozen, and changes are
-recorded in [`sgo/spec/CHANGELOG.md`](sgo/spec/CHANGELOG.md).
+(`Dir.Rename`, `Dir.Sync`, `File.Sync`), `Conn.PeerAddr`/`Conn.LocalAddr`/`Listener.Addr`,
+bounded network grant patterns (CIDR, port `*`, wildcard hosts), scoped UDP `*sgo.PacketConn`
+(production + deterministic lab fabric), `std/net/netip`, `std/time` UTC/RFC 3339, `std/net/url`,
+reflection-free `std/encoding/json`, `std/crypto/sha1`, and RFC 6455 `std/net/websocket`. The
+language is still evolving: each spec version is frozen, and changes are recorded in
+[`sgo/spec/CHANGELOG.md`](sgo/spec/CHANGELOG.md).
 
 ## Getting started
 

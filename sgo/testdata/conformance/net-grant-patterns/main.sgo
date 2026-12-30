@@ -1,0 +1,37 @@
+package main
+
+import (
+	"sgo"
+	"std/errors"
+	"std/strings"
+)
+
+func main(root *sgo.Context) error {
+	l := check root.Listen("127.0.0.1:0")
+	addr := check l.Addr()
+	if !strings.HasPrefix(addr, "127.0.0.1:") {
+		return errors.New("bad Listener.Addr: " + addr)
+	}
+	// Attenuate broad CIDR grant 127.0.0.0/8:* down to the exact ephemeral listener endpoint.
+	d := root.Dialer([]string{addr})
+	nursery (n) {
+		n.Spawn(func(t *sgo.Context) error {
+			s := check l.Accept(t)
+			la := check s.LocalAddr()
+			if la != addr {
+				return errors.New("server LocalAddr mismatch: " + la)
+			}
+			check s.Write("patterns-ok\n")
+			return nil
+		})
+		c := check d.Dial(n, addr)
+		la := check c.LocalAddr()
+		pa := check c.PeerAddr()
+		if !strings.HasPrefix(la, "127.0.0.1:") || pa != addr {
+			return errors.New("client addr mismatch: local=" + la + " peer=" + pa)
+		}
+		msg := check c.ReadAll(64)
+		check root.Stdout().WriteString(msg)
+	}
+	return nil
+}

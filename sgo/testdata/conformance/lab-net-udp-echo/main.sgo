@@ -1,0 +1,35 @@
+package main
+
+import (
+	"sgo"
+	"std/errors"
+	"std/strings"
+)
+
+func main(root *sgo.Context) error {
+	srv := check root.ListenUDP("0.0.0.0:0")
+	la := check srv.LocalAddr()
+	port := la[strings.LastIndex(la, ":")+1:]
+	dst := "127.0.0.1:" + port
+
+	cli := check root.DialUDP(dst)
+	out := ""
+	nursery (n) {
+		n.Spawn(func(t *sgo.Context) error {
+			for {
+				data, from := check srv.ReadFrom(64)
+				check srv.WriteTo("lab:"+data, from)
+			}
+		})
+		check cli.WriteTo("ping", dst)
+		r1, from1 := check cli.ReadFrom(64)
+		check cli.WriteTo("", dst)
+		r2, _ := check cli.ReadFrom(64)
+		if from1 != dst {
+			return errors.New("unexpected lab peer: " + from1)
+		}
+		out = r1 + "|" + r2 + "\n"
+		n.Cancel()
+	}
+	return root.Stdout().WriteString(out)
+}
