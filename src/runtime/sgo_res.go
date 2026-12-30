@@ -320,13 +320,13 @@ func sgoReleaseOutcome(t *sgoTask, failed []sgoReleased, primary bool) any {
 // in an enclosing scope, or released) is left where it is: ownership never moves inward.
 //
 //go:linkname sgo_resPromote sgo.runtime_resPromote
-func sgo_resPromote(v any, builtin *[6]any, nurs unsafe.Pointer) error {
+func sgo_resPromote(v any, builtin *[7]any, nurs unsafe.Pointer) error {
 	t := sgoCurrent()
 	e := efaceOf(&v)
 	if e._type == nil || !e._type.Pointers() {
 		return nil
 	}
-	var kinds [6]*_type
+	var kinds [7]*_type
 	for i := range builtin {
 		kinds[i] = efaceOf(&builtin[i])._type
 	}
@@ -362,7 +362,7 @@ func sgo_resPromote(v any, builtin *[6]any, nurs unsafe.Pointer) error {
 }
 
 // sgoResCollect adds to found the resources of t's body that the value of type typ at p refers to.
-func sgoResCollect(t *sgoTask, typ *_type, p unsafe.Pointer, kinds *[6]*_type, found *[]*sgoHandle) {
+func sgoResCollect(t *sgoTask, typ *_type, p unsafe.Pointer, kinds *[7]*_type, found *[]*sgoHandle) {
 	if !typ.Pointers() {
 		return
 	}

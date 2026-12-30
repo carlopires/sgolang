@@ -1,0 +1,10 @@
+{
+ "kind": "run",
+ "clauses": [
+  "SGO-STD-014",
+  "SGO-STD-045",
+  "SGO-STD-046"
+ ],
+ "exit": 0,
+ "stdout": "varint_ok=true crc32_ok=true fnv_ok=true\n"
+}

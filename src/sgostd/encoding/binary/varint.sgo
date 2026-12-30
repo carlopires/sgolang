@@ -1,0 +1,84 @@
+// Copyright 2026 The S-Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package binary
+
+// MaxVarintLen64 is the maximum length in bytes of a LEB128 varint-encoded 64-bit integer.
+const MaxVarintLen64 = 10
+
+// AppendUvarint appends the LEB128 varint encoding of x to buf and returns the extended slice.
+func AppendUvarint(buf []byte, x uint64) []byte {
+	for x >= 0x80 {
+		buf = append(buf, byte(x&0x7f)|0x80)
+		x >>= 7
+	}
+	return append(buf, byte(x&0x7f))
+}
+
+// PutUvarint encodes x into buf and returns the number of bytes written.
+func PutUvarint(buf []byte, x uint64) int {
+	i := 0
+	for x >= 0x80 {
+		buf[i] = byte(x&0x7f) | 0x80
+		x >>= 7
+		i++
+	}
+	buf[i] = byte(x & 0x7f)
+	return i + 1
+}
+
+// Uvarint decodes an unsigned 64-bit LEB128 varint from buf, returning the value and bytes read
+// (> 0). On failure it returns (0, 0) if buf is too small or (0, -n) if the value overflows 64 bits
+// after reading n bytes.
+func Uvarint(buf []byte) (uint64, int) {
+	var x uint64 = 0
+	s := 0
+	for i := 0; i < len(buf); i++ {
+		b := buf[i]
+		if i == MaxVarintLen64 {
+			return 0, -(i + 1)
+		}
+		if b < 0x80 {
+			if i == MaxVarintLen64-1 && b > 1 {
+				return 0, -(i + 1)
+			}
+			return x | (uint64(b) << s), i + 1
+		}
+		if i < MaxVarintLen64-1 {
+			x |= uint64(b&0x7f) << s
+			s += 7
+		}
+	}
+	return 0, 0
+}
+
+func zigzagEncode(x int) uint64 {
+	if x >= 0 {
+		return uint64(x) << 1
+	}
+	return (uint64(-(x + 1)) << 1) | 1
+}
+
+// AppendVarint appends the ZigZag LEB128 varint encoding of signed 64-bit x to buf.
+func AppendVarint(buf []byte, x int) []byte {
+	return AppendUvarint(buf, zigzagEncode(x))
+}
+
+// PutVarint encodes signed 64-bit x into buf using ZigZag LEB128 and returns bytes written.
+func PutVarint(buf []byte, x int) int {
+	return PutUvarint(buf, zigzagEncode(x))
+}
+
+// Varint decodes a signed 64-bit ZigZag LEB128 varint from buf, returning the value and bytes
+// read (> 0), or (0, 0) if buf is too small, or (0, -n) on 64-bit overflow.
+func Varint(buf []byte) (int, int) {
+	ux, n := Uvarint(buf)
+	if n <= 0 {
+		return 0, n
+	}
+	if ux&1 == 0 {
+		return int(ux >> 1), n
+	}
+	return -int(ux>>1) - 1, n
+}

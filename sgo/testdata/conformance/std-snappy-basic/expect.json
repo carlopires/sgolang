@@ -1,0 +1,8 @@
+{
+ "kind": "run",
+ "clauses": [
+  "SGO-STD-047"
+ ],
+ "exit": 0,
+ "stdout": "roundtrip_ok=true compress_ok=true err_ok=true\n"
+}

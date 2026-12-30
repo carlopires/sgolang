@@ -1,0 +1,83 @@
+// Copyright 2026 The S-Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package snappy
+
+import (
+	"sgo"
+	"std/bytes"
+	"std/strings"
+)
+
+func TestRoundTripAndRLE(t *sgo.T) error {
+	inputs := [][]byte{
+		{},
+		[]byte("a"),
+		[]byte("hello world"),
+		[]byte(strings.Repeat("a", 1000)),
+		[]byte(strings.Repeat("abcd1234", 500)),
+		[]byte(strings.Repeat("The quick brown fox jumps over the lazy dog. ", 2500)),
+	}
+	for i := 0; i < len(inputs); i++ {
+		in := inputs[i]
+		enc := Encode(nil, in)
+		if len(enc) > MaxEncodedLen(len(in)) {
+			return sgo.NewError("encoded exceeded MaxEncodedLen")
+		}
+		dl := check DecodedLen(enc)
+		if dl != len(in) {
+			return sgo.NewError("DecodedLen mismatch")
+		}
+		dec := check Decode(nil, enc)
+		if !bytes.Equal(dec, in) {
+			return sgo.NewError("roundtrip mismatch")
+		}
+	}
+	// Verify strong compression on repetitive data (overlapping RLE copies).
+	rep := []byte(strings.Repeat("A", 16384))
+	encRep := Encode(nil, rep)
+	if len(encRep) > 1024 {
+		return sgo.NewError("repetitive input did not compress")
+	}
+	decRep := check Decode(make([]byte, 0, len(rep)), encRep)
+	if !bytes.Equal(decRep, rep) {
+		return sgo.NewError("repetitive decode mismatch")
+	}
+	// Hand-crafted Snappy block exercising copy1, copy2, copy4, and RLE overlap:
+	// length=12, literal "ab" (tag 0x04), copy1 len=4 off=2 -> "ababab", copy4 len=6 off=6 -> "abababababab".
+	wire := []byte{
+		12,
+		0x04, 'a', 'b',
+		0x01, 2,
+		(5 << 2) | 0x03, 6, 0, 0, 0,
+	}
+	got := check Decode(nil, wire)
+	if string(got) != "abababababab" {
+		return sgo.NewError("manual wire decode mismatch: " + string(got))
+	}
+	return nil
+}
+
+func TestCorruptInputs(t *sgo.T) error {
+	bad := [][]byte{
+		{},                             // empty
+		{0x80},                         // truncated varint
+		{5, 0x00, 'a'},                 // decoded too short
+		{2, 0x08, 'a', 'b', 'c'},       // literal overflows declared length
+		{4, 0x01, 1},                   // copy before any literal (offset > d)
+		{4, 0x00, 'a', 0x01, 0},        // copy with offset 0
+		{4, 0x00, 'a', 0x02, 1},        // truncated copy2 offset
+		{4, 0x00, 'a', 0x03, 1, 0},     // truncated copy4 offset
+		{0xff, 0xff, 0xff, 0xff, 0x0f}, // decoded length > maxDecodedLen
+	}
+	for i := 0; i < len(bad); i++ {
+		if _, err := Decode(nil, bad[i]); err == nil {
+			return sgo.NewError("corrupt input was accepted")
+		}
+	}
+	if MaxEncodedLen(-1) != -1 {
+		return sgo.NewError("MaxEncodedLen(-1) must be -1")
+	}
+	return nil
+}

@@ -226,24 +226,40 @@ func sgoDirSync(g int, path string) *sgoIOErr {
 }
 
 // sgoDirOpenGrant opens path in grant g as a file handle of the calling task.
-func sgoDirOpenGrant(g int, path string, write bool) (*sgoHandle, *sgoIOErr) {
+func sgoDirOpenGrant(g int, path string, mode int) (*sgoHandle, *sgoIOErr) {
 	if sgoLab != nil {
-		return sgoFakeOpen(g, path, write)
+		return sgoFakeOpen(g, path, mode)
 	}
 	root, e := sgoDirBegin(g)
 	if e != nil {
 		return nil, e
 	}
-	if write && sgoDirGrants[g].ro {
+	if mode != sgoOpenRead && sgoDirGrants[g].ro {
 		return nil, &sgoIOErr{kind: "ReadOnly"}
 	}
 	d := &sgoHandle{kind: sgoHDir, fd: root, body: sgoCurrent(), readOnly: sgoDirGrants[g].ro} // a transient handle, in no list
-	return sgoDirOpenFile(d, path, write)
+	return sgoDirOpenFile(d, path, mode)
+}
+
+// sgoDirLock acquires a non-blocking exclusive advisory file lock on path in grant g (D227).
+func sgoDirLock(g int, path string) (*sgoHandle, *sgoIOErr) {
+	if sgoLab != nil {
+		return sgoFakeLock(g, path)
+	}
+	root, e := sgoDirBegin(g)
+	if e != nil {
+		return nil, e
+	}
+	if sgoDirGrants[g].ro {
+		return nil, &sgoIOErr{kind: "ReadOnly"}
+	}
+	d := &sgoHandle{kind: sgoHDir, fd: root, body: sgoCurrent(), readOnly: sgoDirGrants[g].ro}
+	return sgoDirLockFile(d, path)
 }
 
 // sgoDirReadFile reads the whole file path of grant g (at most 16 MiB: TooLarge).
 func sgoDirReadFile(g int, path string) (string, *sgoIOErr) {
-	f, e := sgoDirOpenGrant(g, path, false)
+	f, e := sgoDirOpenGrant(g, path, sgoOpenRead)
 	if e != nil {
 		return "", e
 	}
@@ -273,7 +289,7 @@ func sgoDirReadFile(g int, path string) (string, *sgoIOErr) {
 
 // sgoDirWriteFile creates or truncates path in grant g and writes data.
 func sgoDirWriteFile(g int, path, data string) *sgoIOErr {
-	f, e := sgoDirOpenGrant(g, path, true)
+	f, e := sgoDirOpenGrant(g, path, sgoOpenCreate)
 	if e != nil {
 		return e
 	}

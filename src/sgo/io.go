@@ -16,7 +16,8 @@ func runtime_dirMkdir(g int, path string) error
 func runtime_dirRemove(g int, path string) error
 func runtime_dirRename(g int, oldpath, newpath string) error
 func runtime_dirSync(g int, path string) error
-func runtime_dirOpen(task, nurs unsafe.Pointer, g int, path string, write bool) (unsafe.Pointer, error)
+func runtime_dirOpen(task, nurs unsafe.Pointer, g int, path string, mode int) (unsafe.Pointer, error)
+func runtime_dirLock(task, nurs unsafe.Pointer, g int, path string) (unsafe.Pointer, error)
 func runtime_dirReadFile(g int, path string) (string, error)
 func runtime_dirList(g int, path string) ([]string, error)
 func runtime_dirWriteFile(g int, path, data string) error
@@ -24,6 +25,9 @@ func runtime_read(h unsafe.Pointer, max int) (string, error)
 func runtime_ioWrite(h unsafe.Pointer, s string) (int, error)
 func runtime_fileSize(h unsafe.Pointer) (int, error)
 func runtime_fileSync(h unsafe.Pointer) error
+func runtime_fileReadAt(h unsafe.Pointer, off, limit int) (string, error)
+func runtime_fileWriteAt(h unsafe.Pointer, off int, s string) (int, error)
+func runtime_fileTruncate(h unsafe.Pointer, size int) error
 func runtime_close(h unsafe.Pointer, op string) error
 func runtime_resMove(h, task, nurs unsafe.Pointer) error
 func runtime_resOwn(task, nurs, key unsafe.Pointer, release func(bool) error)
@@ -49,6 +53,7 @@ func runtime_udpPeerAddr(h unsafe.Pointer) (string, error)
 func runtime_readLine(h unsafe.Pointer, max int) (string, error)
 func runtime_readAll(h unsafe.Pointer, max int) (string, error)
 func runtime_isTooLong(err error) bool
+func runtime_isLocked(err error) bool
 
 // Progress returns the bytes an I/O operation transferred before err (0 for other errors).
 func Progress(err error) int {
@@ -66,6 +71,10 @@ func NoEffect(err error) bool {
 // IsTooLong reports whether err is a ReadLine or ReadAll that met more than its max bytes; it
 // consumed nothing (D173).
 func IsTooLong(err error) bool { return runtime_isTooLong(err) }
+
+// IsLocked reports whether err is a Dir.Lock refusal because another handle holds the exclusive
+// lock (D227).
+func IsLocked(err error) bool { return runtime_isLocked(err) }
 
 // IsEOF reports whether err is the end of a file or connection.
 func IsEOF(err error) bool {
@@ -150,7 +159,7 @@ func (d *Dir) path(op, p string) string {
 // Open opens path for reading, as a resource of scope s (SGO-RES-001).
 func (d *Dir) Open(s Scope, path string) (*File, error) {
 	task, nurs := s.sgoScope()
-	h, err := runtime_dirOpen(task, nurs, d.g, d.path("Dir.Open", path), false)
+	h, err := runtime_dirOpen(task, nurs, d.g, d.path("Dir.Open", path), 0)
 	if err != nil {
 		return nil, err
 	}
@@ -165,11 +174,42 @@ func (d *Dir) Create(s Scope, path string) (*File, error) {
 		runtime_fail("MissingCapability", "Dir.Create on a read-only handle")
 	}
 	task, nurs := s.sgoScope()
-	h, err := runtime_dirOpen(task, nurs, d.g, p, true)
+	h, err := runtime_dirOpen(task, nurs, d.g, p, 1)
 	if err != nil {
 		return nil, err
 	}
 	return &File{h}, nil
+}
+
+// OpenRW opens path for reading and writing without truncating (creating it if absent), as a
+// resource of scope s (D227); a read-only handle does not permit it.
+func (d *Dir) OpenRW(s Scope, path string) (*File, error) {
+	p := d.path("Dir.OpenRW", path)
+	if d.readOnly {
+		runtime_fail("MissingCapability", "Dir.OpenRW on a read-only handle")
+	}
+	task, nurs := s.sgoScope()
+	h, err := runtime_dirOpen(task, nurs, d.g, p, 2)
+	if err != nil {
+		return nil, err
+	}
+	return &File{h}, nil
+}
+
+// Lock acquires a non-blocking exclusive advisory lock on path (creating it if absent), as a
+// resource of scope s (D227); returns an IsLocked error if another handle already holds the lock.
+// A read-only handle does not permit it.
+func (d *Dir) Lock(s Scope, path string) (*FileLock, error) {
+	p := d.path("Dir.Lock", path)
+	if d.readOnly {
+		runtime_fail("MissingCapability", "Dir.Lock on a read-only handle")
+	}
+	task, nurs := s.sgoScope()
+	h, err := runtime_dirLock(task, nurs, d.g, p)
+	if err != nil {
+		return nil, err
+	}
+	return &FileLock{h}, nil
 }
 
 // ReadFile returns the contents of path (at most 16 MiB).
@@ -286,11 +326,35 @@ func (f *File) Size() (int, error) { return runtime_fileSize(f.h) }
 // Sync flushes the file to storage (D205).
 func (f *File) Sync() error { return runtime_fileSync(f.h) }
 
+// ReadAt reads up to limit bytes starting at byte offset without moving the sequential offset
+// (D227). Returns EOF only when offset is at or beyond end of file (with limit > 0).
+func (f *File) ReadAt(offset, limit int) (string, error) {
+	return runtime_fileReadAt(f.h, offset, limit)
+}
+
+// WriteAt writes all of data starting at byte offset without moving the sequential offset (D227).
+func (f *File) WriteAt(offset int, data string) (int, error) {
+	return runtime_fileWriteAt(f.h, offset, data)
+}
+
+// Truncate sets the file size to size bytes (D227).
+func (f *File) Truncate(size int) error { return runtime_fileTruncate(f.h, size) }
+
 // Close releases the file early (SGO-RES-002).
 func (f *File) Close() error { return runtime_close(f.h, "File.Close") }
 
 // MoveTo makes f a resource of s, a scope enclosing f's scope (SGO-RES-003).
 func (f *File) MoveTo(s Scope) error { return moveTo(f.h, s) }
+
+// FileLock is an exclusive advisory lock on a confined file, a resource of the scope its Dir.Lock
+// named (SGO-RES-001, D227). Closing it or exiting its scope releases the lock.
+type FileLock struct{ h unsafe.Pointer }
+
+// Close releases the file lock early (SGO-RES-002).
+func (l *FileLock) Close() error { return runtime_close(l.h, "FileLock.Close") }
+
+// MoveTo makes l a resource of s, a scope enclosing l's scope (SGO-RES-003).
+func (l *FileLock) MoveTo(s Scope) error { return moveTo(l.h, s) }
 
 // Conn is a connection, a resource of the scope its Dial or Accept named (SGO-RES-001).
 type Conn struct{ h unsafe.Pointer }

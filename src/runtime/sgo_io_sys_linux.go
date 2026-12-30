@@ -18,12 +18,16 @@ import (
 const (
 	sgoO_RDONLY   = 0x0
 	sgoO_WRONLY   = 0x1
+	sgoO_RDWR     = 0x2
 	sgoO_CREAT    = 0x40
 	sgoO_EXCL     = 0x80
 	sgoO_TRUNC    = 0x200
 	sgoO_CLOEXEC  = 0x80000
 	sgoO_NONBLOCK = 0x800
 	sgoO_PATH     = 0x200000
+
+	sgoLOCK_EX = 0x2
+	sgoLOCK_NB = 0x4
 
 	sgoF_GETFL = 3
 	sgoF_SETFL = 4
@@ -186,8 +190,26 @@ func sgoOpenBeneath(dirfd int32, path *byte, flags, mode int32) (fd int32, ok bo
 	return r, true
 }
 
-// sgoFtruncate truncates fd to zero length.
-func sgoFtruncate(fd int32) int32 { return sgoSys(sgoSYS_ftruncate, uintptr(fd), 0, 0, 0) }
+// sgoFtruncate truncates fd to size bytes.
+func sgoFtruncate(fd int32, size int64) int32 {
+	return sgoSys(sgoSYS_ftruncate, uintptr(fd), uintptr(size), 0, 0)
+}
+
+func sgoPread(fd int32, p unsafe.Pointer, n int32, off int64) int32 {
+	r := sgoSys(sgoSYS_pread64, uintptr(fd), uintptr(p), uintptr(n), uintptr(off))
+	KeepAlive(p)
+	return r
+}
+
+func sgoPwrite(fd int32, p unsafe.Pointer, n int32, off int64) int32 {
+	r := sgoSys(sgoSYS_pwrite64, uintptr(fd), uintptr(p), uintptr(n), uintptr(off))
+	KeepAlive(p)
+	return r
+}
+
+func sgoFlock(fd int32, op int32) int32 {
+	return sgoSys(sgoSYS_flock, uintptr(fd), uintptr(op), 0, 0)
+}
 
 // sgoClearNonblock clears O_NONBLOCK on fd.
 func sgoClearNonblock(fd int32) {

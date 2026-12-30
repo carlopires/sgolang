@@ -1743,3 +1743,32 @@ Context: Because S-Go intentionally omits reflection (`SGO-REFL-001`), every JSO
 Context: `uint64` was admitted in spec 0.21.0 (`SGO-TYPE-009`), yet `std/strconv` lacked `FormatUint` and `ParseUint` (forcing `std/log/slog` to hand-roll `appendUint64`), and `std/strings` lacked `IndexAny`/`LastIndexAny` (forcing multi-pass `IndexByte` loops).
 
 **Decision.** Amend `SGO-STD-004` (v3) to add `FormatUint(u uint64, base int) string` and `ParseUint(s string, base int) (uint64, error)` (matching Go's 64-bit `strconv` semantics without `bitSize`, reusing `parseMagnitude`) and amend `SGO-STD-002` (v2) to add UTF-8 rune-aware `IndexAny(s, chars string) int` and `LastIndexAny(s, chars string) int`. Both are differentially tested against Go in `test-std-diff.py`, and `std/log/slog` is simplified to use them directly.
+
+## D227 — Positional random-access file I/O and scoped `*sgo.FileLock` · APPROVED 2026-12-30 (user)
+
+Context: Pure-S-Go embedded databases (BuntDB-style AOF stores, BadgerDB-style LSM + value logs, BoltDB/`zcdb`-style B+tree paged stores, and clean-room SQL engines) need random-access page/slab I/O without truncating existing files, WAL/AOF truncation on recovery, and single-writer directory locking to prevent multi-process database corruption. Previously `sgo.Dir` offered only `Open` (read-only) and `Create` (write-only truncating), `*sgo.File` had only sequential `Read`/`Write`, and no file-locking primitive existed.
+
+**Decision.** Amend `SGO-FILE-002` (v7), `SGO-FILE-003` (v5), `SGO-FILE-004` (v2), `SGO-RES-001` (v6), and `SGO-RES-002` (v7):
+- **`Dir.OpenRW(s sgo.Scope, path string) (*sgo.File, error)`:** Opens or creates (`O_RDWR | O_CREAT`, mode `0600`) a confined regular file beneath the grant without truncating existing contents; requires a writable `Dir` handle (`MissingCapability` on `ro`).
+- **`File.ReadAt(offset, limit int) (string, error)` and `File.WriteAt(offset int, data string) (int, error)`:** Positional `pread`/`pwrite` in bounded 1 MiB chunks without modifying the sequential file offset or read buffer. Negative arguments return `InvalidArgument`; wrong handle mode returns `WriteOnly` or `ReadOnly`; `ReadAt` at/past EOF with `limit > 0` returns `("", EOF)` and returns available tail bytes cleanly; `WriteAt` past EOF zero-extends sparsely.
+- **`File.Truncate(size int) error`:** Resizes a writable file to `size` bytes (`ftruncate`), returning `InvalidArgument` for `size < 0` and `ReadOnly` on read-only handles.
+- **`Dir.Lock(s sgo.Scope, path string) (*sgo.FileLock, error)` + `*sgo.FileLock` + `sgo.IsLocked(err error) bool`:** Opens or creates a confined regular lock file on a writable `Dir` and acquires a non-blocking exclusive advisory lock (`flock(LOCK_EX | LOCK_NB)`), failing immediately with `Locked` (`sgo.IsLocked(err)`, `sgo.NoEffect(err)`) when already held. `*sgo.FileLock` is a built-in scoped resource (`Close`, `MoveTo`, `sgo.Go` promotion, static escape checking) automatically released on scope exit.
+- **Lab support:** All four file operations and per-node exclusive lock state run deterministically in `sgo lab` over `sgoFakeNode`.
+
+## D228 — `std/encoding/binary` unsigned and signed varints · APPROVED 2026-12-30 (user)
+
+Context: Embedded databases (LSM SSTable index/delta blocks, WAL framing, SQL record headers, Snappy length prefixes) rely on compact base-128 LEB128 unsigned varints and ZigZag signed varints.
+
+**Decision.** Amend `SGO-STD-014` (v2) to add `MaxVarintLen64`, `AppendUvarint`, `PutUvarint`, `Uvarint`, `AppendVarint`, `PutVarint`, and `Varint` to `std/encoding/binary` in pure S-Go, handling full 64-bit `int` (including `minInt`) without checked-integer overflow and matching Go's `encoding/binary` on edge cases and seeded differential inputs (`test-std-diff.py`).
+
+## D229 — `std/hash/crc32` and `std/hash/fnv` · APPROVED 2026-12-30 (user)
+
+Context: WAL records, SSTable blocks, and B+tree pages require CRC32 checksums (IEEE and Castagnoli/CRC32C), and Bloom filters and in-memory indexes require fast non-cryptographic FNV-1 / FNV-1a hashes.
+
+**Decision.** Add `SGO-STD-045` (`std/hash/crc32`: `Size`, `IEEE`, `Castagnoli`, `Koopman`, `Table`, frozen precomputed tables via `sgo.Freeze`, `IEEETable`, `CastagnoliTable`, `MakeTable`, `Update`, `Checksum`, `ChecksumIEEE`, `ChecksumCastagnoli`, `New`, `NewIEEE`, `NewCastagnoli`) and `SGO-STD-046` (`std/hash/fnv`: `Sum32`, `Sum32a`, `Sum64`, `Sum64a`, `New32`, `New32a`, `New64`, `New64a` via `bits.Mul32`/`bits.Mul64`) in pure S-Go, differentially tested against Go in `test-std-diff.py`.
+
+## D230 — `std/compress/snappy`: pure-S-Go Snappy block compression · APPROVED 2026-12-30 (user)
+
+Context: LSM-tree engines (such as BadgerDB/LevelDB/Pebble) compress SSTable blocks and value-log entries with Snappy block compression for low-latency reads and writes.
+
+**Decision.** Add `SGO-STD-047` (`std/compress/snappy`: `MaxEncodedLen`, `Encode`, `DecodedLen`, `Decode`) in pure S-Go using `std/encoding/binary` varints and `std/bits` wrapping hashes, supporting multi-64 KiB blocks, LZ77 hash-table matching, copy-1/copy-2/copy-4 decoding with overlapping run-length copies, and strict corruption and bounds rejection.

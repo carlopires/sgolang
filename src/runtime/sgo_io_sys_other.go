@@ -12,7 +12,8 @@ package runtime
 import "unsafe"
 
 const (
-	sgoO_RDONLY, sgoO_WRONLY, sgoO_CREAT, sgoO_EXCL, sgoO_TRUNC, sgoO_CLOEXEC     = 0, 1, 0, 0, 0, 0
+	sgoO_RDONLY, sgoO_WRONLY, sgoO_RDWR, sgoO_CREAT, sgoO_EXCL, sgoO_TRUNC, sgoO_CLOEXEC = 0, 1, 2, 0, 0, 0, 0
+	sgoLOCK_EX, sgoLOCK_NB                                                               = 2, 4
 	sgoO_NOFOLLOW, sgoO_DIRECTORY                                                 = 0, 0
 	sgoAT_SYMLINK_NOFOLLOW, sgoAT_REMOVEDIR                                       = 0, 0
 	sgoENOENT, sgoEINTR, sgoEEXIST, sgoENOTDIR, sgoEISDIR, sgoELOOP, sgoENOTEMPTY = 2, 4, 17, 20, 21, 40, 39
@@ -30,7 +31,12 @@ func sgoFstat(fd int32, st *sgoStatBuf) int32                                 { 
 func sgoMkdirat(dirfd int32, path *byte, mode int32) int32                    { return -sgoENOSYS }
 func sgoUnlinkat(dirfd int32, path *byte, flags int32) int32                  { return -sgoENOSYS }
 func sgoCloseFD(fd int32) int32                                               { return 0 }
-func sgoFtruncate(fd int32) int32                                             { return -sgoENOSYS }
+func sgoFtruncate(fd int32, size int64) int32                          { return -sgoENOSYS }
+func sgoPread(fd int32, p unsafe.Pointer, n int32, off int64) int32    { return -sgoENOSYS }
+func sgoPwrite(fd int32, p unsafe.Pointer, n int32, off int64) int32   { return -sgoENOSYS }
+func sgoFlock(fd int32, op int32) int32                                { return -sgoENOSYS }
+func sgoRenameat(oldfd int32, oldpath *byte, newfd int32, newpath *byte) int32 { return -sgoENOSYS }
+func sgoFsync(fd int32) int32                                                  { return -sgoENOSYS }
 func sgoOpenBeneath(dirfd int32, path *byte, flags, mode int32) (int32, bool) { return 0, false }
 
 const sgoEAGAIN_RESOLVE, sgoEXDEV = -1, 18

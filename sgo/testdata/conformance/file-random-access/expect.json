@@ -1,0 +1,12 @@
+{
+ "kind": "run",
+ "clauses": [
+  "SGO-FILE-002",
+  "SGO-FILE-003",
+  "SGO-RES-001",
+  "SGO-RES-002"
+ ],
+ "exit": 0,
+ "stdout": "rw_ok=true trunc_ok=true sparse_ok=true reopen_ok=true lock_ok=true err_ok=true\n",
+ "note": "D227: Dir.OpenRW, File.ReadAt/WriteAt/Truncate, and scoped Dir.Lock with IsLocked contention and automatic release on nursery exit."
+}

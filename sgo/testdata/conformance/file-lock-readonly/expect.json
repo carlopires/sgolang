@@ -1,0 +1,11 @@
+{
+ "kind": "run",
+ "clauses": [
+  "SGO-FILE-002"
+ ],
+ "exit": 2,
+ "stdout": "",
+ "stderr_kind": "MissingCapability",
+ "stderr_message": "Dir.Lock on a read-only handle",
+ "note": "D227: Dir.Lock on a read-only directory handle fails with MissingCapability."
+}

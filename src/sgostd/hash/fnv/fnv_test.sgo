@@ -1,0 +1,44 @@
+// Copyright 2026 The S-Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package fnv
+
+import (
+	"sgo"
+	"std/encoding/binary"
+)
+
+func TestFNVVectorsAndStreaming(t *sgo.T) error {
+	// Standard FNV test vectors for "foobar".
+	in := []byte("foobar")
+	if Sum32(in) != 0x31f0b262 {
+		return sgo.NewError("Sum32 mismatch")
+	}
+	if Sum32a(in) != 0xbf9cf968 {
+		return sgo.NewError("Sum32a mismatch")
+	}
+	if Sum64(in) != 0x340d8765a4dda9c2 {
+		return sgo.NewError("Sum64 mismatch")
+	}
+	if Sum64a(in) != 0x85944171f73967e8 {
+		return sgo.NewError("Sum64a mismatch")
+	}
+	h32 := New32a()
+	_ = check h32.Write(in[:3])
+	_ = check h32.Write(in[3:])
+	if binary.BigEndian.Uint32(h32.Sum(nil)) != 0xbf9cf968 {
+		return sgo.NewError("New32a streaming mismatch")
+	}
+	h64 := New64a()
+	_ = check h64.Write(in[:2])
+	_ = check h64.Write(in[2:])
+	if binary.BigEndian.Uint64(h64.Sum(nil)) != 0x85944171f73967e8 {
+		return sgo.NewError("New64a streaming mismatch")
+	}
+	h64.Reset()
+	if binary.BigEndian.Uint64(h64.Sum(nil)) != offset64 {
+		return sgo.NewError("New64a reset mismatch")
+	}
+	return nil
+}

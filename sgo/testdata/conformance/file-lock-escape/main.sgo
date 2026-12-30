@@ -1,0 +1,18 @@
+package main
+
+import "sgo"
+
+type holder struct {
+	lk *sgo.FileLock
+}
+
+func main(root *sgo.Context) error {
+	d := root.Dir("w")
+	outer := holder{}
+	nursery (n) {
+		lk := check d.Lock(n, "db.lock")
+		outer.lk = lk
+	}
+	_ = outer
+	return nil
+}

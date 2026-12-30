@@ -45,15 +45,17 @@ This program is the conformance case
 
 ## Status
 
-Spec **0.34.0** (the current version is in [`sgo/spec/VERSION`](sgo/spec/VERSION)). The toolchain
+Spec **0.35.0** (the current version is in [`sgo/spec/VERSION`](sgo/spec/VERSION)). The toolchain
 (`sgo build`, `run`, `check`, `test`, `fmt`, `mod`, `lab`, `version`) works on darwin/arm64,
-linux/amd64, and linux/arm64. Work packages W00–W40 are complete (W11, fixed stacks, was
-investigated and not adopted); W26–W40 added checked `uint32`/`uint64`, pure-S-Go cryptography
+linux/amd64, and linux/arm64. Work packages W00–W41 are complete (W11, fixed stacks, was
+investigated and not adopted); W26–W41 added checked `uint32`/`uint64`, pure-S-Go cryptography
 (including constant-time RFC 6979 ECDSA signing and ASN.1 DER building), X.509 parsing, chain
 verification, key/CSR/certificate creation, a TLS 1.3 client, server, and QUIC-TLS handshake engine
 (with pinned Mozilla roots, dynamic SNI, ALPN, and HelloRetryRequest), seeded lab entropy,
 `std/bufio`, `std/net/http` (buffered, streaming SSE/chunked, and `101` hijack), crash-safe
-confined file rename/sync (`Dir.Rename`, `Dir.Sync`, `File.Sync`),
+confined file rename/sync (`Dir.Rename`, `Dir.Sync`, `File.Sync`), positional random-access file I/O
+and scoped exclusive file locks (`Dir.OpenRW`, `File.ReadAt`, `File.WriteAt`, `File.Truncate`,
+`Dir.Lock`, `*sgo.FileLock`),
 `Conn.PeerAddr`/`Conn.LocalAddr`/`Listener.Addr`, bounded network grant patterns (CIDR, port `*`,
 wildcard hosts, directory-confined Unix wildcards `unix:DIR/*` and `unix:@runtime/*`), scoped UDP
 `*sgo.PacketConn` (production + deterministic lab fabric), pure-S-Go QUIC v1 (`std/net/quic` with
@@ -62,7 +64,8 @@ WebTransport (`std/net/http3` with QPACK, streaming, trailers, Extended CONNECT,
 bidi/uni/datagram WebTransport sessions), `std/net/netip`, `std/time` UTC/RFC 3339, `std/net/url`,
 reflection-free `std/encoding/json` (with typed field accessors), `std/crypto/sha1`, RFC 6455
 `std/net/websocket`, structured JSON/logfmt logging (`std/log/slog`), RFC 9562 UUIDs (`std/uuid`),
-and value-based CLIs (`std/cli`). The language is still evolving: each spec version
+value-based CLIs (`std/cli`), `std/encoding/binary` varints, `std/hash/crc32`, `std/hash/fnv`, and
+pure-S-Go `std/compress/snappy`. The language is still evolving: each spec version
 is frozen, and changes are recorded in [`sgo/spec/CHANGELOG.md`](sgo/spec/CHANGELOG.md).
 
 ## Getting started

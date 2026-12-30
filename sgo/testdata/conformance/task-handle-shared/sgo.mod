@@ -1,3 +1,3 @@
 module example.com/task-handle-shared
 
-sgo 0.34.0
+sgo 0.35.0

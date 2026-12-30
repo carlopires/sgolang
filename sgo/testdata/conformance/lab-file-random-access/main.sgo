@@ -1,0 +1,58 @@
+// Deterministic lab fixture for D227: verifies OpenRW, concurrent ReadAt on a shared File,
+// WriteAt, Truncate, and Dir.Lock contention/release across seeds.
+package main
+
+import (
+	"sgo"
+	"std/errors"
+)
+
+func main(root *sgo.Context) error {
+	d := root.Dir("data")
+
+	nursery (n) {
+		f := check d.OpenRW(n, "pages.db")
+		_ = check f.WriteAt(0, "PAGE0000")
+		_ = check f.WriteAt(16, "PAGE0002")
+		_ = check f.WriteAt(8, "PAGE0001")
+		check f.Sync()
+
+		// Two concurrent tasks share f inside nursery n using positional ReadAt.
+		res := make(chan string, 2)
+		nursery (readers) {
+			readers.Spawn(func(t *sgo.Context) error {
+				p0 := check f.ReadAt(0, 8)
+				res <- p0
+				return nil
+			})
+			readers.Spawn(func(t *sgo.Context) error {
+				p2 := check f.ReadAt(16, 8)
+				res <- p2
+				return nil
+			})
+		}
+		a := <-res
+		b := <-res
+		if !((a == "PAGE0000" && b == "PAGE0002") || (a == "PAGE0002" && b == "PAGE0000")) {
+			return errors.New("concurrent ReadAt mismatch")
+		}
+		check f.Truncate(16)
+		if _, err := f.ReadAt(16, 4); !sgo.IsEOF(err) {
+			return errors.New("expected EOF after Truncate")
+		}
+	}
+
+	// Lock contention + automatic release on scope exit.
+	nursery (nl) {
+		_ = check d.Lock(nl, "LOCK")
+		if _, err := d.Lock(nl, "LOCK"); !sgo.IsLocked(err) {
+			return errors.New("expected IsLocked")
+		}
+	}
+	nursery (nl2) {
+		lk := check d.Lock(nl2, "LOCK")
+		check lk.Close()
+	}
+
+	return root.Stdout().WriteString("pages_ok=true lock_ok=true trunc_ok=true\n")
+}

@@ -1,3 +1,3 @@
 module example.com/lab-pair-def-unwind-cancels-children
 
-sgo 0.34.0
+sgo 0.35.0

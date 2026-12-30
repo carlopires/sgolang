@@ -17,6 +17,7 @@ import (
 const (
 	sgoO_RDONLY    = 0x0
 	sgoO_WRONLY    = 0x1
+	sgoO_RDWR      = 0x2
 	sgoO_CREAT     = 0x200
 	sgoO_TRUNC     = 0x400
 	sgoO_EXCL      = 0x800
@@ -24,6 +25,9 @@ const (
 	sgoO_DIRECTORY = 0x100000
 	sgoO_CLOEXEC   = 0x1000000
 	sgoO_NONBLOCK  = 0x4
+
+	sgoLOCK_EX = 0x2
+	sgoLOCK_NB = 0x4
 
 	sgoF_GETFL = 3
 	sgoF_SETFL = 4
@@ -141,17 +145,49 @@ func sgoFsync(fd int32) int32 {
 }
 func sgo_fsync_trampoline()
 
-// sgoFtruncate truncates fd to zero length.
+// sgoFtruncate truncates fd to size bytes.
 //
 //go:nosplit
 //go:cgo_unsafe_args
-func sgoFtruncate(fd int32) int32 {
+func sgoFtruncate(fd int32, size int64) int32 {
 	entersyscall()
 	ret := libcCall(unsafe.Pointer(abi.FuncPCABI0(sgo_ftruncate_trampoline)), unsafe.Pointer(&fd))
 	exitsyscall()
 	return ret
 }
 func sgo_ftruncate_trampoline()
+
+//go:nosplit
+//go:cgo_unsafe_args
+func sgoPread(fd int32, p unsafe.Pointer, n int32, off int64) int32 {
+	entersyscall()
+	ret := libcCall(unsafe.Pointer(abi.FuncPCABI0(sgo_pread_trampoline)), unsafe.Pointer(&fd))
+	exitsyscall()
+	KeepAlive(p)
+	return ret
+}
+func sgo_pread_trampoline()
+
+//go:nosplit
+//go:cgo_unsafe_args
+func sgoPwrite(fd int32, p unsafe.Pointer, n int32, off int64) int32 {
+	entersyscall()
+	ret := libcCall(unsafe.Pointer(abi.FuncPCABI0(sgo_pwrite_trampoline)), unsafe.Pointer(&fd))
+	exitsyscall()
+	KeepAlive(p)
+	return ret
+}
+func sgo_pwrite_trampoline()
+
+//go:nosplit
+//go:cgo_unsafe_args
+func sgoFlock(fd int32, op int32) int32 {
+	entersyscall()
+	ret := libcCall(unsafe.Pointer(abi.FuncPCABI0(sgo_flock_trampoline)), unsafe.Pointer(&fd))
+	exitsyscall()
+	return ret
+}
+func sgo_flock_trampoline()
 
 // sgoClearNonblock clears O_NONBLOCK on fd.
 func sgoClearNonblock(fd int32) {
@@ -177,6 +213,9 @@ func sgoCloseFD(fd int32) int32 {
 //go:cgo_import_dynamic libc_renameat renameat "/usr/lib/libSystem.B.dylib"
 //go:cgo_import_dynamic libc_fsync fsync "/usr/lib/libSystem.B.dylib"
 //go:cgo_import_dynamic libc_ftruncate ftruncate "/usr/lib/libSystem.B.dylib"
+//go:cgo_import_dynamic libc_pread pread "/usr/lib/libSystem.B.dylib"
+//go:cgo_import_dynamic libc_pwrite pwrite "/usr/lib/libSystem.B.dylib"
+//go:cgo_import_dynamic libc_flock flock "/usr/lib/libSystem.B.dylib"
 
 // sgoStatSize is st_size (int64 at 96: after the four timespecs).
 func sgoStatSize(b *sgoStatBuf) int64 { return *(*int64)(unsafe.Pointer(&b[96])) }

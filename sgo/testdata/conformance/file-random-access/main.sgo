@@ -1,0 +1,95 @@
+// Conformance fixture for D227: Dir.OpenRW, File.ReadAt, File.WriteAt, File.Truncate, and
+// scoped exclusive Dir.Lock (*sgo.FileLock, sgo.IsLocked).
+package main
+
+import (
+	"sgo"
+	"std/errors"
+)
+
+func main(root *sgo.Context) error {
+	d := root.Dir("data")
+
+	// 1. OpenRW creates without truncating, ReadAt/WriteAt overwrite in place, Truncate & sparse write work.
+	nursery (n) {
+		f := check d.OpenRW(n, "store.db")
+		_ = check f.WriteAt(0, "hello world!")
+		_ = check f.WriteAt(6, "S-Go!")
+		got := check f.ReadAt(0, 12)
+		if got != "hello S-Go!!" {
+			return errors.New("ReadAt mismatch: " + got)
+		}
+		tail := check f.ReadAt(9, 64)
+		if tail != "o!!" {
+			return errors.New("ReadAt tail mismatch: " + tail)
+		}
+		check f.Truncate(10)
+		sz := check f.Size()
+		if sz != 10 {
+			return errors.New("Size after truncate mismatch")
+		}
+		_ = check f.WriteAt(12, "Z")
+		sp := check f.ReadAt(9, 4)
+		if sp != "o\x00\x00Z" {
+			return errors.New("sparse WriteAt mismatch")
+		}
+		check f.Sync()
+		check f.Close()
+	}
+
+	// 2. Reopening with OpenRW preserves existing contents; EOF and negative args fail cleanly.
+	errOK := true
+	nursery (n2) {
+		f2 := check d.OpenRW(n2, "store.db")
+		head := check f2.ReadAt(0, 10)
+		if head != "hello S-Go" {
+			return errors.New("reopen OpenRW lost data: " + head)
+		}
+		if _, err := f2.ReadAt(13, 4); !sgo.IsEOF(err) {
+			errOK = false
+		}
+		if _, err := f2.ReadAt(-1, 4); err == nil || !sgo.NoEffect(err) {
+			errOK = false
+		}
+		if _, err := f2.WriteAt(-1, "x"); err == nil || !sgo.NoEffect(err) {
+			errOK = false
+		}
+		if err := f2.Truncate(-1); err == nil || !sgo.NoEffect(err) {
+			errOK = false
+		}
+	}
+
+	// 3. Read-only handle allows ReadAt but rejects WriteAt and Truncate.
+	nursery (n3) {
+		rf := check d.Open(n3, "store.db")
+		p := check rf.ReadAt(0, 5)
+		if p != "hello" {
+			errOK = false
+		}
+		if _, err := rf.WriteAt(0, "X"); err == nil || !sgo.NoEffect(err) {
+			errOK = false
+		}
+		if err := rf.Truncate(1); err == nil || !sgo.NoEffect(err) {
+			errOK = false
+		}
+	}
+
+	// 4. Scoped Dir.Lock contends with IsLocked while held, and unlocks automatically on nursery exit.
+	lockOK := true
+	nursery (nl) {
+		lk := check d.Lock(nl, "LOCK")
+		if _, err := d.Lock(nl, "LOCK"); !sgo.IsLocked(err) || !sgo.NoEffect(err) {
+			lockOK = false
+		}
+		_ = lk
+	}
+	nursery (nl2) {
+		lk2 := check d.Lock(nl2, "LOCK")
+		check lk2.Close()
+	}
+
+	if !lockOK || !errOK {
+		return errors.New("lock or error check failed")
+	}
+	return root.Stdout().WriteString("rw_ok=true trunc_ok=true sparse_ok=true reopen_ok=true lock_ok=true err_ok=true\n")
+}

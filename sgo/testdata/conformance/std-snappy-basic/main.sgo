@@ -1,0 +1,39 @@
+// Conformance fixture for SGO-STD-047 (std/compress/snappy): multi-block round-trip, RLE
+// compression ratio, DecodedLen, and corrupt-input rejection.
+package main
+
+import (
+	"sgo"
+	"std/bytes"
+	"std/compress/snappy"
+	"std/errors"
+	"std/strings"
+)
+
+func main(root *sgo.Context) error {
+	payload := []byte(strings.Repeat("key=value;page=4096;lsm=badger;", 3000))
+	enc := snappy.Encode(nil, payload)
+	if len(enc) >= len(payload)/10 {
+		return errors.New("snappy did not compress repetitive payload")
+	}
+	dl := check snappy.DecodedLen(enc)
+	if dl != len(payload) {
+		return errors.New("DecodedLen mismatch")
+	}
+	dec := check snappy.Decode(nil, enc)
+	if !bytes.Equal(dec, payload) {
+		return errors.New("Decode mismatch")
+	}
+
+	errOK := snappy.MaxEncodedLen(-1) == -1
+	if _, err := snappy.Decode(nil, []byte{10, 0x01, 1}); err == nil {
+		errOK = false
+	}
+	if _, err := snappy.Decode(nil, []byte{0x80}); err == nil {
+		errOK = false
+	}
+	if !errOK {
+		return errors.New("expected corrupt snappy input rejection")
+	}
+	return root.Stdout().WriteString("roundtrip_ok=true compress_ok=true err_ok=true\n")
+}

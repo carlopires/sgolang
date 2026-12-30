@@ -117,6 +117,13 @@ def snippets(rng, strs):
             T.append((f"v, err := strconv.ParseUint({a}, {base}, 64); ln(U(v) + E(err))",
                       f"v, err := strconv.ParseUint({a}, {base}); ln(U(v) + E(err))"))
         both(f"b := bytes.TrimSpace([]byte({a})); ln(B(b == nil) + Q(string(b)))")
+        both(f"ln(U(uint64(crc32.ChecksumIEEE([]byte({a})))) + U(uint64(crc32.Checksum([]byte({a}), crc32.MakeTable(crc32.Koopman)))))")
+        T.append((f"ln(U(uint64(crc32.Checksum([]byte({a}), crc32.MakeTable(crc32.Castagnoli)))))",
+                  f"ln(U(uint64(crc32.ChecksumCastagnoli([]byte({a})))))"))
+        T.append((f"h32 := fnv.New32(); h32.Write([]byte({a})); h32a := fnv.New32a(); h32a.Write([]byte({a})); h64 := fnv.New64(); h64.Write([]byte({a})); h64a := fnv.New64a(); h64a.Write([]byte({a})); ln(U(uint64(h32.Sum32())) + U(uint64(h32a.Sum32())) + U(h64.Sum64()) + U(h64a.Sum64()))",
+                  f"ln(U(uint64(fnv.Sum32([]byte({a})))) + U(uint64(fnv.Sum32a([]byte({a})))) + U(fnv.Sum64([]byte({a}))) + U(fnv.Sum64a([]byte({a}))))"))
+        T.append((f"uv, un := binary.Uvarint([]byte({a})); sv, sn := binary.Varint([]byte({a})); ln(U(uv) + I(un) + I(int(sv)) + I(sn))",
+                  f"uv, un := binary.Uvarint([]byte({a})); sv, sn := binary.Varint([]byte({a})); ln(U(uv) + I(un) + I(sv) + I(sn))"))
         both(f"ln(QBL(bytes.Split([]byte({a}), []byte(\",\"))) + QBL(bytes.Split([]byte({a}), []byte(\"\"))))")
     pairs = []
     for _ in range(len(strs) * 2):
@@ -150,10 +157,17 @@ def snippets(rng, strs):
         T.append((f"ln(strconv.FormatInt(int64({vl}), {base}) + strconv.Itoa({vl}))",
                   f"ln(strconv.FormatInt({vl}, {base}) + strconv.Itoa({vl}))"))
     for _ in range(200):
-        u = rng.choice([0, 1, 2**32 - 1, 2**32, 2**63 - 1, 2**63, 2**64 - 1, rng.randint(0, 2**64 - 1)])
+        u = rng.choice([0, 1, 127, 128, 2**32 - 1, 2**32, 2**63 - 1, 2**63, 2**64 - 1, rng.randint(0, 2**64 - 1)])
         base = rng.randint(2, 36)
         T.append((f"var u uint64 = {u}; ln(strconv.FormatUint(u, {base}))",
                   f"var u uint64 = {u}; ln(strconv.FormatUint(u, {base}))"))
+        T.append((f"var u uint64 = {u}; eb := binary.AppendUvarint(nil, u); gv, gn := binary.Uvarint(eb); ln(Q(string(eb)) + U(gv) + I(gn))",
+                  f"var u uint64 = {u}; eb := binary.AppendUvarint(nil, u); gv, gn := binary.Uvarint(eb); ln(Q(string(eb)) + U(gv) + I(gn))"))
+    for _ in range(200):
+        v = rng.choice([0, 1, -1, 63, -64, 64, -65, 2**63 - 1, -2**63, rng.randint(-2**63, 2**63 - 1)])
+        vl = "(-9223372036854775807 - 1)" if v == -2**63 else str(v)
+        T.append((f"eb := binary.AppendVarint(nil, int64({vl})); gv, gn := binary.Varint(eb); ln(Q(string(eb)) + I(int(gv)) + I(gn))",
+                  f"eb := binary.AppendVarint(nil, {vl}); gv, gn := binary.Varint(eb); ln(Q(string(eb)) + I(gv) + I(gn))"))
     for _ in range(60):
         n = rng.randint(0, 40)
         xs = [rng.randint(-5, 5) for _ in range(n)]
@@ -309,8 +323,11 @@ GO_PRELUDE = r'''package main
 
 import (
 	"bytes"
+	"encoding/binary"
 	"errors"
 	"fmt"
+	"hash/crc32"
+	"hash/fnv"
 	"math"
 	"os"
 	"sort"
@@ -399,7 +416,10 @@ SGO_PRELUDE = r'''package main
 import (
 	"sgo"
 	"std/bytes"
+	"std/encoding/binary"
 	"std/fmt"
+	"std/hash/crc32"
+	"std/hash/fnv"
 	"std/math"
 	"std/sort"
 	"std/strconv"

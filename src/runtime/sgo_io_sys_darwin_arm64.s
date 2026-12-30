@@ -148,11 +148,57 @@ TEXT runtime·sgo_closedir_trampoline(SB),NOSPLIT,$0-0
 TEXT runtime·sgo_getpeereid_trampoline(SB),NOSPLIT,$0-0
 	JMP	libc_getpeereid(SB)
 
-// ftruncate(fd int32 @0) to length 0. The scheduler is told by the Go caller (entersyscall).
+// ftruncate(fd int32 @0, size int64 @8). The scheduler is told by the Go caller (entersyscall).
 TEXT runtime·sgo_ftruncate_trampoline(SB),NOSPLIT,$0
-	MOVD	$0, R1
+	MOVD	8(R0), R1
 	MOVW	0(R0), R0
 	BL	libc_ftruncate(SB)
+	MOVD	$-1, R1
+	CMP	R0, R1
+	BNE	noerr
+	BL	libc_error(SB)
+	MOVW	(R0), R0
+	NEG	R0, R0
+noerr:
+	RET
+
+// pread(fd int32 @0, p @8, n int32 @16, off int64 @24)
+TEXT runtime·sgo_pread_trampoline(SB),NOSPLIT,$0
+	MOVD	24(R0), R3
+	MOVW	16(R0), R2
+	MOVD	8(R0), R1
+	MOVW	0(R0), R0
+	BL	libc_pread(SB)
+	MOVD	$-1, R1
+	CMP	R0, R1
+	BNE	noerr
+	BL	libc_error(SB)
+	MOVW	(R0), R0
+	NEG	R0, R0
+noerr:
+	RET
+
+// pwrite(fd int32 @0, p @8, n int32 @16, off int64 @24)
+TEXT runtime·sgo_pwrite_trampoline(SB),NOSPLIT,$0
+	MOVD	24(R0), R3
+	MOVW	16(R0), R2
+	MOVD	8(R0), R1
+	MOVW	0(R0), R0
+	BL	libc_pwrite(SB)
+	MOVD	$-1, R1
+	CMP	R0, R1
+	BNE	noerr
+	BL	libc_error(SB)
+	MOVW	(R0), R0
+	NEG	R0, R0
+noerr:
+	RET
+
+// flock(fd int32 @0, op int32 @4)
+TEXT runtime·sgo_flock_trampoline(SB),NOSPLIT,$0
+	MOVW	4(R0), R1
+	MOVW	0(R0), R0
+	BL	libc_flock(SB)
 	MOVD	$-1, R1
 	CMP	R0, R1
 	BNE	noerr

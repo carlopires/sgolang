@@ -45,8 +45,31 @@ func SGoDirOpen(dir string, ro bool) *SGoHandle {
 }
 
 func SGoDirFile(h *SGoHandle, path string, write bool) (*SGoHandle, string) {
-	f, e := sgoDirOpenFile(h, path, write)
+	mode := sgoOpenRead
+	if write {
+		mode = sgoOpenCreate
+	}
+	f, e := sgoDirOpenFile(h, path, mode)
 	return f, sgoIOErrKind(e)
+}
+func SGoDirOpenRW(h *SGoHandle, path string) (*SGoHandle, string) {
+	f, e := sgoDirOpenFile(h, path, sgoOpenRW)
+	return f, sgoIOErrKind(e)
+}
+func SGoDirLock(h *SGoHandle, path string) (*SGoHandle, string) {
+	l, e := sgoDirLockFile(h, path)
+	return l, sgoIOErrKind(e)
+}
+func SGoFileReadAt(h *SGoHandle, off, limit int) (string, string) {
+	s, e := sgoFileReadAt(h, off, limit)
+	return s, sgoIOErrKind(e)
+}
+func SGoFileWriteAt(h *SGoHandle, off int, s string) (int, string) {
+	n, e := sgoFileWriteAt(h, off, s)
+	return n, sgoIOErrKind(e)
+}
+func SGoFileTruncate(h *SGoHandle, size int) string {
+	return sgoIOErrKind(sgoFileTruncate(h, size))
 }
 func SGoFileRead(h *SGoHandle, max int) (string, string) {
 	s, e := sgoFileRead(h, max)
@@ -227,13 +250,13 @@ func SGoDirOp(dir, op, path string, hook func(site string)) (string, bool) {
 		e = sgoDirIsDir(0, path)
 	case "open":
 		var h *sgoHandle
-		h, e = sgoDirOpenGrant(0, path, false)
+		h, e = sgoDirOpenGrant(0, path, sgoOpenRead)
 		if e == nil {
 			sgoCloseFD(h.fd)
 		}
 	case "create":
 		var h *sgoHandle
-		h, e = sgoDirOpenGrant(0, path, true)
+		h, e = sgoDirOpenGrant(0, path, sgoOpenCreate)
 		if e == nil {
 			sgoCloseFD(h.fd)
 		}

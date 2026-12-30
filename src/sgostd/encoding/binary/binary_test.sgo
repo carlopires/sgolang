@@ -18,3 +18,54 @@ func TestOrders(t *sgo.T) error {
 	}
 	return nil
 }
+
+func TestVarints(t *sgo.T) error {
+	ucases := []uint64{0, 1, 127, 128, 255, 16383, 16384, 1<<32 - 1, 1 << 32, 1<<63 - 1, 1 << 63, 18446744073709551615}
+	for i := 0; i < len(ucases); i++ {
+		want := ucases[i]
+		enc := AppendUvarint([]byte{}, want)
+		buf := make([]byte, MaxVarintLen64)
+		pn := PutUvarint(buf, want)
+		if pn != len(enc) {
+			return sgo.NewError("PutUvarint length mismatch")
+		}
+		got, gn := Uvarint(buf[:pn])
+		if gn != pn || got != want {
+			return sgo.NewError("Uvarint roundtrip mismatch")
+		}
+	}
+	scases := []int{0, 1, -1, 2, -2, 63, -64, 64, -65, 1000000, -1000000, 9223372036854775807, -9223372036854775807 - 1}
+	for i := 0; i < len(scases); i++ {
+		want := scases[i]
+		enc := AppendVarint([]byte{}, want)
+		buf := make([]byte, MaxVarintLen64)
+		pn := PutVarint(buf, want)
+		if pn != len(enc) {
+			return sgo.NewError("PutVarint length mismatch")
+		}
+		got, gn := Varint(buf[:pn])
+		if gn != pn || got != want {
+			return sgo.NewError("Varint roundtrip mismatch")
+		}
+	}
+	// Truncated and overflowing varints.
+	if v, n := Uvarint([]byte{0x80}); v != 0 || n != 0 {
+		return sgo.NewError("truncated Uvarint")
+	}
+	over10 := []byte{0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x02}
+	if v, n := Uvarint(over10); v != 0 || n != -10 {
+		return sgo.NewError("10-byte overflow Uvarint")
+	}
+	over11 := []byte{0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x82, 0x01}
+	if v, n := Uvarint(over11); v != 0 || n != -11 {
+		return sgo.NewError("11-byte overflow Uvarint")
+	}
+	trunc10 := []byte{0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x82}
+	if v, n := Uvarint(trunc10); v != 0 || n != 0 {
+		return sgo.NewError("10-byte truncated Uvarint")
+	}
+	if v, n := Varint(over10); v != 0 || n != -10 {
+		return sgo.NewError("overflow Varint")
+	}
+	return nil
+}

@@ -1,0 +1,51 @@
+// Copyright 2026 The S-Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package crc32
+
+import (
+	"sgo"
+	"std/encoding/binary"
+)
+
+func TestVectorsAndStreaming(t *sgo.T) error {
+	// Standard "123456789" check values: IEEE = 0xcbf43926, Castagnoli = 0xe3069283.
+	in := []byte("123456789")
+	if ChecksumIEEE(in) != 0xcbf43926 {
+		return sgo.NewError("IEEE check value mismatch")
+	}
+	if ChecksumCastagnoli(in) != 0xe3069283 {
+		return sgo.NewError("Castagnoli check value mismatch")
+	}
+	if Checksum(in, MakeTable(IEEE)) != 0xcbf43926 {
+		return sgo.NewError("MakeTable(IEEE) mismatch")
+	}
+	if Checksum(in, MakeTable(Castagnoli)) != 0xe3069283 {
+		return sgo.NewError("MakeTable(Castagnoli) mismatch")
+	}
+	// Streaming hash.Hash + Reset.
+	h := NewCastagnoli()
+	if h.Size() != Size || h.BlockSize() != 1 {
+		return sgo.NewError("hash sizes mismatch")
+	}
+	_ = check h.Write(in[:4])
+	_ = check h.Write(in[4:])
+	sum := h.Sum(nil)
+	if len(sum) != 4 || binary.BigEndian.Uint32(sum) != 0xe3069283 {
+		return sgo.NewError("streaming Castagnoli mismatch")
+	}
+	h.Reset()
+	_ = check h.Write([]byte{})
+	if binary.BigEndian.Uint32(h.Sum(nil)) != 0 {
+		return sgo.NewError("reset mismatch")
+	}
+	// Koopman custom polynomial table.
+	kt := MakeTable(Koopman)
+	c1 := Checksum(in, kt)
+	c2 := Update(Checksum(in[:5], kt), kt, in[5:])
+	if c1 != c2 || c1 == 0 {
+		return sgo.NewError("Koopman incremental update mismatch")
+	}
+	return nil
+}

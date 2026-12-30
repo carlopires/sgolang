@@ -1,6 +1,6 @@
 module example.com/happyeyeballs
 
-sgo 0.34.0
+sgo 0.35.0
 
 grant connect localhost:47970
 grant connect example.test:443

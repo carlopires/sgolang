@@ -1,0 +1,156 @@
+// Copyright 2026 The S-Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+// Package fnv implements 32-bit and 64-bit FNV-1 and FNV-1a non-cryptographic hash functions
+// (SGO-STD-046, D229).
+package fnv
+
+import (
+	"std/bits"
+	"std/encoding/binary"
+	"std/hash"
+)
+
+const (
+	offset32 = 2166136261
+	offset64 = 14695981039346656037
+	prime32  = 16777619
+	prime64  = 1099511628211
+)
+
+// Sum32 returns the 32-bit FNV-1 hash of data.
+func Sum32(data []byte) uint32 {
+	var h uint32 = offset32
+	for i := 0; i < len(data); i++ {
+		_, h = bits.Mul32(h, prime32)
+		h ^= uint32(data[i])
+	}
+	return h
+}
+
+// Sum32a returns the 32-bit FNV-1a hash of data.
+func Sum32a(data []byte) uint32 {
+	var h uint32 = offset32
+	for i := 0; i < len(data); i++ {
+		h ^= uint32(data[i])
+		_, h = bits.Mul32(h, prime32)
+	}
+	return h
+}
+
+// Sum64 returns the 64-bit FNV-1 hash of data.
+func Sum64(data []byte) uint64 {
+	var h uint64 = offset64
+	for i := 0; i < len(data); i++ {
+		_, h = bits.Mul64(h, prime64)
+		h ^= uint64(data[i])
+	}
+	return h
+}
+
+// Sum64a returns the 64-bit FNV-1a hash of data.
+func Sum64a(data []byte) uint64 {
+	var h uint64 = offset64
+	for i := 0; i < len(data); i++ {
+		h ^= uint64(data[i])
+		_, h = bits.Mul64(h, prime64)
+	}
+	return h
+}
+
+type sum32 struct {
+	h   uint32
+	isA bool
+}
+
+type sum64 struct {
+	h   uint64
+	isA bool
+}
+
+// New32 returns a new 32-bit FNV-1 hash.Hash. Sum appends 4 big-endian bytes.
+func New32() hash.Hash {
+	return &sum32{h: offset32, isA: false}
+}
+
+// New32a returns a new 32-bit FNV-1a hash.Hash. Sum appends 4 big-endian bytes.
+func New32a() hash.Hash {
+	return &sum32{h: offset32, isA: true}
+}
+
+// New64 returns a new 64-bit FNV-1 hash.Hash. Sum appends 8 big-endian bytes.
+func New64() hash.Hash {
+	return &sum64{h: offset64, isA: false}
+}
+
+// New64a returns a new 64-bit FNV-1a hash.Hash. Sum appends 8 big-endian bytes.
+func New64a() hash.Hash {
+	return &sum64{h: offset64, isA: true}
+}
+
+func (s *sum32) Reset() {
+	s.h = offset32
+}
+
+func (s *sum32) Size() int {
+	return 4
+}
+
+func (s *sum32) BlockSize() int {
+	return 1
+}
+
+func (s *sum32) Write(p []byte) (int, error) {
+	h := s.h
+	if s.isA {
+		for i := 0; i < len(p); i++ {
+			h ^= uint32(p[i])
+			_, h = bits.Mul32(h, prime32)
+		}
+	} else {
+		for i := 0; i < len(p); i++ {
+			_, h = bits.Mul32(h, prime32)
+			h ^= uint32(p[i])
+		}
+	}
+	s.h = h
+	return len(p), nil
+}
+
+func (s *sum32) Sum(b []byte) []byte {
+	return binary.BigEndian.AppendUint32(b, s.h)
+}
+
+func (s *sum64) Reset() {
+	s.h = offset64
+}
+
+func (s *sum64) Size() int {
+	return 8
+}
+
+func (s *sum64) BlockSize() int {
+	return 1
+}
+
+func (s *sum64) Write(p []byte) (int, error) {
+	h := s.h
+	if s.isA {
+		for i := 0; i < len(p); i++ {
+			h ^= uint64(p[i])
+			_, h = bits.Mul64(h, prime64)
+		}
+	} else {
+		for i := 0; i < len(p); i++ {
+			_, h = bits.Mul64(h, prime64)
+			h ^= uint64(p[i])
+		}
+	}
+	s.h = h
+	return len(p), nil
+}
+
+func (s *sum64) Sum(b []byte) []byte {
+	return binary.BigEndian.AppendUint64(b, s.h)
+}

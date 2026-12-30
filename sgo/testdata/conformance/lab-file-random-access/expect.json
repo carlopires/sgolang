@@ -1,0 +1,17 @@
+{
+ "kind": "lab",
+ "clauses": [
+  "SGO-FILE-002",
+  "SGO-FILE-003",
+  "SGO-RES-001",
+  "SGO-RES-002"
+ ],
+ "exit": 0,
+ "sweep": {
+  "seeds": "0..7",
+  "outcomes": [
+   "pages_ok=true lock_ok=true trunc_ok=true\n"
+  ]
+ },
+ "note": "D227: deterministic 8-seed lab sweep of Dir.OpenRW, concurrent File.ReadAt readers, File.WriteAt, File.Truncate, and scoped Dir.Lock."
+}

@@ -1,0 +1,8 @@
+package main
+
+import "sgo"
+
+func main(root *sgo.Context) error {
+	_, err := root.Dir("data").Lock(root, "LOCK")
+	return err
+}

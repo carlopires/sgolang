@@ -1,3 +1,3 @@
 module example.com/type-uint-neg-denied
 
-sgo 0.34.0
+sgo 0.35.0

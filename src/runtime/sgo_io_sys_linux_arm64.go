@@ -27,6 +27,9 @@ const (
 	sgoSYS_renameat    = 38
 	sgoSYS_fsync       = 82
 	sgoSYS_ftruncate   = 46
+	sgoSYS_pread64     = 67
+	sgoSYS_pwrite64    = 68
+	sgoSYS_flock       = 32
 	sgoSYS_openat2     = 437
 
 	sgoO_NOFOLLOW  = 0x8000

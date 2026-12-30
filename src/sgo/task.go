@@ -11,7 +11,7 @@ import "unsafe"
 // Implemented in the runtime (sgo_taskres.go).
 func runtime_taskResNew(elem unsafe.Pointer) unsafe.Pointer
 func runtime_taskResSet(r, v unsafe.Pointer) bool
-func runtime_resPromote(v any, builtin *[6]any, nurs unsafe.Pointer) error
+func runtime_resPromote(v any, builtin *[7]any, nurs unsafe.Pointer) error
 func runtime_spawnResult(scope unsafe.Pointer, fn func(task unsafe.Pointer) error) (notAdmitted, err error)
 func runtime_taskResChan(r unsafe.Pointer) unsafe.Pointer
 func runtime_nativeRecv(c, dst unsafe.Pointer)
@@ -30,7 +30,7 @@ type Task[T any] struct{ r unsafe.Pointer }
 
 // builtinHandles are the built-in resource types, each a pointer to a struct whose first word is
 // its runtime handle: runtime_resPromote recognizes them by type (SGO17-02).
-var builtinHandles = [6]any{(*File)(nil), (*Conn)(nil), (*Dialer)(nil), (*Listener)(nil), (*Timer)(nil), (*PacketConn)(nil)}
+var builtinHandles = [7]any{(*File)(nil), (*Conn)(nil), (*Dialer)(nil), (*Listener)(nil), (*Timer)(nil), (*PacketConn)(nil), (*FileLock)(nil)}
 
 // Go starts f as a child of n, like n.Spawn, and returns a handle to its result (D161). If f
 // returns a resource with a nil error, the resource is moved into n (D158): it is released when n

@@ -1,0 +1,60 @@
+// Conformance fixture for SGO-STD-014 (v2 varints), SGO-STD-045 (std/hash/crc32), and
+// SGO-STD-046 (std/hash/fnv).
+package main
+
+import (
+	"sgo"
+	"std/encoding/binary"
+	"std/errors"
+	"std/hash/crc32"
+	"std/hash/fnv"
+)
+
+func main(root *sgo.Context) error {
+	// 1. binary varints (unsigned + signed + overflow).
+	var maxU uint64 = 18446744073709551615
+	eb := binary.AppendUvarint(nil, maxU)
+	gu, gun := binary.Uvarint(eb)
+	if gu != maxU || gun != 10 {
+		return errors.New("Uvarint max mismatch")
+	}
+	minI := -9223372036854775807 - 1
+	sb := binary.AppendVarint(nil, minI)
+	gs, gsn := binary.Varint(sb)
+	if gs != minI || gsn != 10 {
+		return errors.New("Varint minInt mismatch")
+	}
+	if ov, on := binary.Uvarint([]byte{0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x02}); ov != 0 || on != -10 {
+		return errors.New("Uvarint overflow mismatch")
+	}
+
+	// 2. crc32 IEEE, Castagnoli, Koopman, and streaming.
+	msg := []byte("123456789")
+	if crc32.ChecksumIEEE(msg) != 0xcbf43926 || crc32.ChecksumCastagnoli(msg) != 0xe3069283 {
+		return errors.New("crc32 check values mismatch")
+	}
+	ch := crc32.NewCastagnoli()
+	_, _ = ch.Write(msg[:3])
+	_, _ = ch.Write(msg[3:])
+	if binary.BigEndian.Uint32(ch.Sum(nil)) != 0xe3069283 {
+		return errors.New("crc32 streaming mismatch")
+	}
+	kt := crc32.MakeTable(crc32.Koopman)
+	if crc32.Checksum(msg, kt) != crc32.Update(crc32.Checksum(msg[:4], kt), kt, msg[4:]) {
+		return errors.New("crc32 Koopman update mismatch")
+	}
+
+	// 3. fnv 32/64 FNV-1 and FNV-1a + streaming.
+	fb := []byte("foobar")
+	if fnv.Sum32(fb) != 0x31f0b262 || fnv.Sum32a(fb) != 0xbf9cf968 || fnv.Sum64(fb) != 0x340d8765a4dda9c2 || fnv.Sum64a(fb) != 0x85944171f73967e8 {
+		return errors.New("fnv vectors mismatch")
+	}
+	fh := fnv.New64a()
+	_, _ = fh.Write(fb[:3])
+	_, _ = fh.Write(fb[3:])
+	if binary.BigEndian.Uint64(fh.Sum(nil)) != 0x85944171f73967e8 {
+		return errors.New("fnv streaming mismatch")
+	}
+
+	return root.Stdout().WriteString("varint_ok=true crc32_ok=true fnv_ok=true\n")
+}

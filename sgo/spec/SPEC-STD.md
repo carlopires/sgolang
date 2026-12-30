@@ -289,13 +289,13 @@ The packages of `std` (SGO-IMP-004): their exported API and behavior. Derived fr
 - **executed_evidence:** W26: conformance (darwin/arm64; Linux at the W26 merge), `src/sgostd` package tests, `sgo/scripts/test-std-crypto.py` seeds 1 and 2 (sgo/evidence/w26/README.md).
 - **supported_execution_configurations:** production, lab.
 
-### SGO-STD-014 — `std/encoding/binary`: Byte orders
-- **version:** 1
+### SGO-STD-014 — `std/encoding/binary`: Byte orders and varints
+- **version:** 2
 - **status:** frozen
-- **reference_closure:** SGO-IMP-004, SGO-STD-001, SGO-TYPE-007, SGO-TYPE-009; D136, D197.
-- **grammar_and_types:** The package `std/encoding/binary` exports exactly: `const BigEndian`; `const LittleEndian`; `func (bigEndian) AppendUint32(b []byte, v uint32) []byte`; `func (bigEndian) AppendUint64(b []byte, v uint64) []byte`; `func (bigEndian) PutUint32(b []byte, v uint32)`; `func (bigEndian) PutUint64(b []byte, v uint64)`; `func (bigEndian) Uint32(b []byte) uint32`; `func (bigEndian) Uint64(b []byte) uint64`; `func (littleEndian) AppendUint32(b []byte, v uint32) []byte`; `func (littleEndian) AppendUint64(b []byte, v uint64) []byte`; `func (littleEndian) PutUint32(b []byte, v uint32)`; `func (littleEndian) PutUint64(b []byte, v uint64)`; `func (littleEndian) Uint32(b []byte) uint32`; `func (littleEndian) Uint64(b []byte) uint64`. `BigEndian` and `LittleEndian` are constants of unexported types: a call is written `binary.BigEndian.Uint32(b)`. `Read`, `Write`, `Size`, and the varint functions are not provided.
-- **preconditions:** For `Uint32` and `PutUint32`: `len(b) >= 4`; for `Uint64` and `PutUint64`: `len(b) >= 8`.
-- **evaluation_and_value_semantics:** The value of 4 or 8 bytes in big- or little-endian order, and those bytes for a value, as Go's byte orders give them.
+- **reference_closure:** SGO-IMP-004, SGO-STD-001, SGO-TYPE-007, SGO-TYPE-009; D136, D197, D228.
+- **grammar_and_types:** The package `std/encoding/binary` exports exactly: `const BigEndian`; `const LittleEndian`; `const MaxVarintLen64`; `func (bigEndian) AppendUint32(b []byte, v uint32) []byte`; `func (bigEndian) AppendUint64(b []byte, v uint64) []byte`; `func (bigEndian) PutUint32(b []byte, v uint32)`; `func (bigEndian) PutUint64(b []byte, v uint64)`; `func (bigEndian) Uint32(b []byte) uint32`; `func (bigEndian) Uint64(b []byte) uint64`; `func (littleEndian) AppendUint32(b []byte, v uint32) []byte`; `func (littleEndian) AppendUint64(b []byte, v uint64) []byte`; `func (littleEndian) PutUint32(b []byte, v uint32)`; `func (littleEndian) PutUint64(b []byte, v uint64)`; `func (littleEndian) Uint32(b []byte) uint32`; `func (littleEndian) Uint64(b []byte) uint64`; `func AppendUvarint(buf []byte, x uint64) []byte`; `func AppendVarint(buf []byte, x int) []byte`; `func PutUvarint(buf []byte, x uint64) int`; `func PutVarint(buf []byte, x int) int`; `func Uvarint(buf []byte) (uint64, int)`; `func Varint(buf []byte) (int, int)`. `BigEndian` and `LittleEndian` are constants of unexported types: a call is written `binary.BigEndian.Uint32(b)`. `MaxVarintLen64` is `10`. Reflection-based `Read`, `Write`, and `Size` are not provided.
+- **preconditions:** For `Uint32` and `PutUint32`: `len(b) >= 4`; for `Uint64` and `PutUint64`: `len(b) >= 8`. For `PutUvarint` and `PutVarint`: `buf` must have room for the encoded bytes (at most `MaxVarintLen64`).
+- **evaluation_and_value_semantics:** The fixed-width methods read and write 4- or 8-byte unsigned integers in big- or little-endian order. `AppendUvarint`, `PutUvarint`, and `Uvarint` encode and decode unsigned 64-bit base-128 LEB128 varints (7 payload bits per byte, MSB continuation flag). `AppendVarint`, `PutVarint`, and `Varint` encode and decode signed 64-bit `int` values via ZigZag mapping (`0 -> 0`, `-1 -> 1`, `1 -> 2`, `-2 -> 3`, …, including `minInt = -1<<63`) without overflow. `Uvarint` and `Varint` return `(val, n)` with `n > 0` bytes consumed on success, `(0, 0)` when `buf` is too small, and `(0, -n)` when a 64-bit varint overflows (including a 10th byte `> 1` or more than `MaxVarintLen64` bytes).
 - **ownership_and_lifecycle:** None: values; the byte slices returned are new and owned by the calling task.
 - **effect_and_capability_requirements:** None.
 - **concurrency_and_memory_order:** n/a: the package has no state (D109).
@@ -305,8 +305,8 @@ The packages of `std` (SGO-IMP-004): their exported API and behavior. Derived fr
 - **compile_link_checks:** `SGO_E_UNDEFINED` for a name the package does not export.
 - **runtime_guards:** As SGO-ERR-003; a destination slice shorter than the result is a bounds failure (SGO-COMP-003).
 - **tcb_assumptions:** None beyond the compiler and runtime used by all S-Go code (SGO-IMP-004).
-- **positive_tests:** fixture:std-encoding-basic; `src/sgostd/encoding/binary` package tests; `sgo/scripts/test-std-crypto.py` (against Go's encoding/binary, seeds 1-3 identical).
-- **negative_tests:** fixture:std-encoding-basic (malformed input).
+- **positive_tests:** fixture:std-encoding-basic, fixture:std-hash-checksum; `src/sgostd/encoding/binary` package tests; `sgo/scripts/test-std-crypto.py` and `sgo/scripts/test-std-diff.py` (against Go's encoding/binary, including unsigned/signed varints).
+- **negative_tests:** fixture:std-encoding-basic, fixture:std-hash-checksum (truncated and overflowing varints).
 - **implementation_coverage:** `src/sgostd/encoding/binary/`.
 - **executed_evidence:** W26: conformance (darwin/arm64; Linux at the W26 merge), `src/sgostd` package tests, `sgo/scripts/test-std-crypto.py` seeds 1 and 2 (sgo/evidence/w26/README.md).
 - **supported_execution_configurations:** production, lab.
@@ -969,4 +969,70 @@ The packages of `std` (SGO-IMP-004): their exported API and behavior. Derived fr
 - **negative_tests:** fixture:std-cli-basic; `src/sgostd/cli` package tests (`TestErrors`, `TestFloat` rejecting unknown flags, unknown subcommands, missing required arguments/flags, bad integers, NaN/Inf floats, invalid durations, and unexpected extra arguments).
 - **implementation_coverage:** `src/sgostd/cli/`.
 - **executed_evidence:** W40: conformance `std-cli-basic`, `src/sgostd/cli` package tests, `sgo/examples/cli` tests + 64-seed lab sweep, and full EC2 spot gate (`sgo/evidence/w40/README.md`).
+- **supported_execution_configurations:** production, lab.
+
+### SGO-STD-045 — `std/hash/crc32`: 32-bit cyclic redundancy check
+- **version:** 1
+- **status:** frozen
+- **reference_closure:** SGO-IMP-004, SGO-STD-015, SGO-BIND-003, SGO-TYPE-009; D109, D136, D229.
+- **grammar_and_types:** The package `std/hash/crc32` exports exactly: `const Castagnoli`; `const IEEE`; `const Koopman`; `const Size`; `func (*digest) BlockSize() int`; `func (*digest) Reset()`; `func (*digest) Size() int`; `func (*digest) Sum(b []byte) []byte`; `func (*digest) Write(p []byte) (int, error)`; `func CastagnoliTable() Table`; `func Checksum(data []byte, tab Table) uint32`; `func ChecksumCastagnoli(data []byte) uint32`; `func ChecksumIEEE(data []byte) uint32`; `func IEEETable() Table`; `func MakeTable(poly uint32) Table`; `func New(tab Table) hash.Hash`; `func NewCastagnoli() hash.Hash`; `func NewIEEE() hash.Hash`; `func Update(crc uint32, tab Table, p []byte) uint32`; `type Table`. `Size` is `4`; `IEEE` is `0xedb88320`, `Castagnoli` is `0x82f63b78`, and `Koopman` is `0xeb31d82e` (all reversed bit-order polynomials). `Table` is `[256]uint32` (a shareable value array).
+- **preconditions:** None.
+- **evaluation_and_value_semantics:** Computes the standard reflected 32-bit CRC (`Update`, `Checksum`, `ChecksumIEEE`, `ChecksumCastagnoli`) and streaming `hash.Hash` (`New`, `NewIEEE`, `NewCastagnoli`; `Size() == 4`, `BlockSize() == 1`, big-endian 4-byte `Sum`). `IEEETable()` and `CastagnoliTable()` return precomputed lookup tables from package-level `sgo.Freeze` constants; `MakeTable(poly)` returns the precomputed table for `IEEE` or `Castagnoli` and generates the 256-entry table for any other reversed polynomial (such as `Koopman`).
+- **ownership_and_lifecycle:** `Table` is a value array (`[256]uint32`); `hash.Hash` instances returned by `New*` are task-local (`SGO-COMP-004`). No package-level mutable state exists (D109, D136).
+- **effect_and_capability_requirements:** None.
+- **concurrency_and_memory_order:** n/a: package-level tables are frozen (`sgo.Freeze`); `hash.Hash` instances are task-local.
+- **allowed_nondeterminism:** None.
+- **failure_and_partial_progress:** `Write` never returns an error.
+- **cancellation_and_cleanup:** n/a: no waits.
+- **compile_link_checks:** `SGO_E_UNDEFINED` for a name the package does not export.
+- **runtime_guards:** As SGO-ERR-003.
+- **tcb_assumptions:** None beyond the compiler and runtime used by all S-Go code (SGO-IMP-004).
+- **positive_tests:** fixture:std-hash-checksum; `src/sgostd/hash/crc32` package tests (`TestVectorsAndStreaming`); `sgo/scripts/test-std-diff.py` (against Go's `hash/crc32` on IEEE, Castagnoli, and Koopman).
+- **negative_tests:** fixture:std-hash-checksum (table/polynomial mismatch produces distinct checksum).
+- **implementation_coverage:** `src/sgostd/hash/crc32/`.
+- **executed_evidence:** W41: conformance `std-hash-checksum`, `src/sgostd/hash/crc32` package tests, `test-std-diff.py`, and full EC2 spot gate (`sgo/evidence/w41/README.md`).
+- **supported_execution_configurations:** production, lab.
+
+### SGO-STD-046 — `std/hash/fnv`: FNV-1 and FNV-1a non-cryptographic hashes
+- **version:** 1
+- **status:** frozen
+- **reference_closure:** SGO-IMP-004, SGO-STD-011, SGO-STD-015, SGO-TYPE-009; D109, D229.
+- **grammar_and_types:** The package `std/hash/fnv` exports exactly: `func (*sum32) BlockSize() int`; `func (*sum32) Reset()`; `func (*sum32) Size() int`; `func (*sum32) Sum(b []byte) []byte`; `func (*sum32) Write(p []byte) (int, error)`; `func (*sum64) BlockSize() int`; `func (*sum64) Reset()`; `func (*sum64) Size() int`; `func (*sum64) Sum(b []byte) []byte`; `func (*sum64) Write(p []byte) (int, error)`; `func New32() hash.Hash`; `func New32a() hash.Hash`; `func New64() hash.Hash`; `func New64a() hash.Hash`; `func Sum32(data []byte) uint32`; `func Sum32a(data []byte) uint32`; `func Sum64(data []byte) uint64`; `func Sum64a(data []byte) uint64`.
+- **preconditions:** None.
+- **evaluation_and_value_semantics:** Implements 32-bit and 64-bit FNV-1 (`Sum32`, `Sum64`, `New32`, `New64`) and FNV-1a (`Sum32a`, `Sum64a`, `New32a`, `New64a`) with standard offset bases (`2166136261`, `14695981039346656037`) and primes (`16777619`, `1099511628211`) using wrapping multiplication via `std/bits` (`bits.Mul32`, `bits.Mul64`). Streaming `hash.Hash` instances return big-endian 4-byte (`New32`, `New32a`) or 8-byte (`New64`, `New64a`) digests from `Sum`, with `BlockSize() == 1`.
+- **ownership_and_lifecycle:** `hash.Hash` instances returned by `New*` are task-local (`SGO-COMP-004`). No package-level mutable state exists (D109).
+- **effect_and_capability_requirements:** None.
+- **concurrency_and_memory_order:** n/a: the package has no state (D109).
+- **allowed_nondeterminism:** None.
+- **failure_and_partial_progress:** `Write` never returns an error.
+- **cancellation_and_cleanup:** n/a: no waits.
+- **compile_link_checks:** `SGO_E_UNDEFINED` for a name the package does not export.
+- **runtime_guards:** As SGO-ERR-003.
+- **tcb_assumptions:** None beyond the compiler and runtime used by all S-Go code (SGO-IMP-004).
+- **positive_tests:** fixture:std-hash-checksum; `src/sgostd/hash/fnv` package tests (`TestFNVVectorsAndStreaming`); `sgo/scripts/test-std-diff.py` (against Go's `hash/fnv`).
+- **negative_tests:** fixture:std-hash-checksum (FNV-1 and FNV-1a diverge on non-empty input).
+- **implementation_coverage:** `src/sgostd/hash/fnv/`.
+- **executed_evidence:** W41: conformance `std-hash-checksum`, `src/sgostd/hash/fnv` package tests, `test-std-diff.py`, and full EC2 spot gate (`sgo/evidence/w41/README.md`).
+- **supported_execution_configurations:** production, lab.
+
+### SGO-STD-047 — `std/compress/snappy`: Snappy block compression
+- **version:** 1
+- **status:** frozen
+- **reference_closure:** SGO-IMP-004, SGO-STD-001, SGO-STD-011, SGO-STD-014, SGO-TYPE-009; D109, D230.
+- **grammar_and_types:** The package `std/compress/snappy` exports exactly: `func Decode(dst, src []byte) ([]byte, error)`; `func DecodedLen(src []byte) (int, error)`; `func Encode(dst, src []byte) []byte`; `func MaxEncodedLen(srcLen int) int`.
+- **preconditions:** `srcLen >= 0` for `MaxEncodedLen` (negative or oversized lengths exceeding `0xffffffff` return `-1`).
+- **evaluation_and_value_semantics:** Implements the Google Snappy block format in pure S-Go without reflection or unsafe memory access. `MaxEncodedLen(srcLen)` returns the worst-case encoded size (`32 + srcLen + srcLen/6`, or `-1` if `srcLen < 0` or `srcLen > 0xffffffff`). `Encode(dst, src)` writes the unsigned varint uncompressed length followed by Snappy literal and LZ77 copy-1/copy-2 tags across 64 KiB blocks (reusing `dst` when `cap(dst) >= MaxEncodedLen(len(src))`, or allocating a fresh slice otherwise) and returns the encoded slice. `DecodedLen(src)` parses the leading unsigned varint length (rejecting truncated varints and lengths exceeding 32-bit Snappy limits). `Decode(dst, src)` validates the header and decodes literals (tags `0x00`, inline and 1..4-byte length forms) and copy-1/copy-2/copy-4 back-references (tags `0x01`, `0x02`, `0x03`, including overlapping run-length copies where `offset < length`), reusing `dst` if `cap(dst) >= decodedLen` or allocating a fresh slice, and verifying that the decoded output length matches the declared header length exactly.
+- **ownership_and_lifecycle:** Returned byte slices are owned by the calling task (`SGO-COMP-004`). No package-level mutable state exists (D109).
+- **effect_and_capability_requirements:** None.
+- **concurrency_and_memory_order:** n/a: the package has no state (D109).
+- **allowed_nondeterminism:** None.
+- **failure_and_partial_progress:** `DecodedLen` and `Decode` return a non-nil error (`snappy: corrupt input` or `snappy: decoded block is too large`) with a nil slice on empty input, truncated varint, truncated literal or copy tag, zero or out-of-range back-reference offset, output overflow, or trailing unconsumed/short output.
+- **cancellation_and_cleanup:** n/a: no waits.
+- **compile_link_checks:** `SGO_E_UNDEFINED` for a name the package does not export.
+- **runtime_guards:** As SGO-ERR-003.
+- **tcb_assumptions:** None beyond the compiler and runtime used by all S-Go code (SGO-IMP-004).
+- **positive_tests:** fixture:std-snappy-basic; `src/sgostd/compress/snappy` package tests (`TestRoundTripAndRLE`, `TestCorruptInputs`).
+- **negative_tests:** fixture:std-snappy-basic; `src/sgostd/compress/snappy` `TestCorruptInputs` (corrupt header, zero offset, out-of-range offset, truncated literal, length mismatch).
+- **implementation_coverage:** `src/sgostd/compress/snappy/`.
+- **executed_evidence:** W41: conformance `std-snappy-basic`, `src/sgostd/compress/snappy` package tests, and full EC2 spot gate (`sgo/evidence/w41/README.md`).
 - **supported_execution_configurations:** production, lab.

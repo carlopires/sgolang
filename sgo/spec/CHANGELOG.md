@@ -2,6 +2,26 @@
 
 Amendments of frozen clauses and version changes of the specification (status rules in `README.md`). Each entry names the clauses whose version changed and why.
 
+## 0.35.0 — 2026-12-30
+
+Embedded-database storage primitives and stdlib building blocks (W41; D227–D230): positional random-access file I/O (`Dir.OpenRW`, `File.ReadAt`, `File.WriteAt`, `File.Truncate`), scoped non-blocking advisory file locks (`Dir.Lock`, `*sgo.FileLock`, `sgo.IsLocked`), `std/encoding/binary` unsigned/signed varints, `std/hash/crc32`, `std/hash/fnv`, and pure-S-Go `std/compress/snappy`. Every program valid under 0.34.0 keeps its meaning.
+
+New clauses:
+
+- SGO-STD-045 (v1) — `std/hash/crc32`: reflected 32-bit CRC (`IEEE`, `Castagnoli`, `Koopman`, frozen lookup tables via `sgo.Freeze`, `IEEETable`, `CastagnoliTable`, `MakeTable`, `Update`, `Checksum`, `ChecksumIEEE`, `ChecksumCastagnoli`, and streaming `hash.Hash` via `New`, `NewIEEE`, `NewCastagnoli`).
+- SGO-STD-046 (v1) — `std/hash/fnv`: 32-bit and 64-bit FNV-1 and FNV-1a (`Sum32`, `Sum32a`, `Sum64`, `Sum64a`, `New32`, `New32a`, `New64`, `New64a`) using wrapping `std/bits` multiplication.
+- SGO-STD-047 (v1) — `std/compress/snappy`: pure-S-Go Google Snappy block compression (`MaxEncodedLen`, `Encode`, `DecodedLen`, `Decode`) supporting multi-64 KiB blocks, LZ77 hash-table matching, copy-1/2/4 overlapping run-length decoding, and strict bounds/corruption checking.
+
+Amended clauses:
+
+- SGO-FILE-002 (v7) — Directory grants and confined paths: adds `Dir.OpenRW(s sgo.Scope, path string) (*sgo.File, error)` (open/create without truncating), `Dir.Lock(s sgo.Scope, path string) (*sgo.FileLock, error)` (`flock(LOCK_EX | LOCK_NB)` on confined regular file), `*sgo.FileLock` (`Close`, `MoveTo`), error kind `Locked`, and `sgo.IsLocked(err error) bool`, with deterministic lab support.
+- SGO-FILE-003 (v5) — I/O handles: adds `File.ReadAt(offset, limit int) (string, error)` (`pread`), `File.WriteAt(offset int, data string) (int, error)` (`pwrite`, sparse zero-extension), and `File.Truncate(size int) error` (`ftruncate`), with `WriteOnly`/`ReadOnly`/`InvalidArgument` guards and deterministic lab support.
+- SGO-FILE-004 (v2) — Whole-message reads: clarifies that positional `ReadAt`/`WriteAt` bypass the sequential read buffer and never modify the sequential file offset.
+- SGO-RES-001 (v6), SGO-RES-002 (v7) — Structured resources: adds `*sgo.FileLock` to built-in scoped resource types (`sgoResKind`, `builtinHandles`, `MoveTo`, `sgo.Go` promotion).
+- SGO-STD-014 (v2) — `std/encoding/binary`: adds `MaxVarintLen64`, `AppendUvarint`, `PutUvarint`, `Uvarint`, `AppendVarint`, `PutVarint`, and `Varint` (ZigZag overflow-safe across full 64-bit `int`).
+
+Checked via runtime unit tests (`TestSGoRandomAccessAndFileLock`), `src/sgostd` package tests (`encoding/binary`, `hash/crc32`, `hash/fnv`, `compress/snappy`), differential tests against Go (`test-std-diff.py`), 6 new conformance fixtures (`file-random-access`, `lab-file-random-access`, `file-lock-readonly`, `file-lock-escape`, `std-hash-checksum`, `std-snappy-basic`), and cross-target compilation (`darwin/arm64`, `linux/amd64`, `linux/arm64`).
+
 ## 0.34.0 — 2026-12-30
 
 Standard-library service ergonomics release (W40; D223–D226): RFC 9562 UUIDs (`std/uuid`), promoted value-based CLI framework (`std/cli` with `PersistentFlags` and `ArgIndex`), typed `std/encoding/json` object field accessors, unsigned 64-bit conversions in `std/strconv`, and character-set search in `std/strings`. Every program valid under 0.33.0 keeps its meaning.

@@ -10,9 +10,10 @@
 package runtime
 
 type sgoFakeNode struct {
-	dir  bool
-	data []byte
-	kids []sgoFakeEntry // directories: entries in creation order
+	dir    bool
+	locked bool
+	data   []byte
+	kids   []sgoFakeEntry // directories: entries in creation order
 }
 
 type sgoFakeEntry struct {
@@ -206,8 +207,8 @@ func sgoFakeList(g int, path string) ([]string, *sgoIOErr) {
 }
 
 // sgoFakeOpen opens path in grant g as a fake file handle of the calling task.
-func sgoFakeOpen(g int, path string, write bool) (*sgoHandle, *sgoIOErr) {
-	if write && sgoDirGrants[g].ro {
+func sgoFakeOpen(g int, path string, mode int) (*sgoHandle, *sgoIOErr) {
+	if mode != sgoOpenRead && sgoDirGrants[g].ro {
 		return nil, &sgoIOErr{kind: "ReadOnly"}
 	}
 	p, last, n, e := sgoFakeWalk(g, path)
@@ -218,16 +219,42 @@ func sgoFakeOpen(g int, path string, write bool) (*sgoHandle, *sgoIOErr) {
 		return nil, &sgoIOErr{kind: "PathRejected"}
 	case n != nil && n.dir:
 		return nil, &sgoIOErr{kind: "IsDirectory"}
-	case n == nil && !write:
+	case n == nil && mode == sgoOpenRead:
 		return nil, &sgoIOErr{kind: "NotFound"}
 	case n == nil:
 		n = &sgoFakeNode{}
 		p.kids = append(p.kids, sgoFakeEntry{last, n})
-	case write:
+	case mode == sgoOpenCreate:
 		n.data = nil // truncate
 	}
 	h := sgoHandleNew(sgoHFile, -1, path)
-	h.write = write
+	h.read = mode != sgoOpenCreate
+	h.write = mode != sgoOpenRead
+	h.fake = &sgoFakeFile{node: n}
+	return h, nil
+}
+
+func sgoFakeLock(g int, path string) (*sgoHandle, *sgoIOErr) {
+	if sgoDirGrants[g].ro {
+		return nil, &sgoIOErr{kind: "ReadOnly"}
+	}
+	p, last, n, e := sgoFakeWalk(g, path)
+	switch {
+	case e != nil:
+		return nil, e
+	case p == nil:
+		return nil, &sgoIOErr{kind: "PathRejected"}
+	case n != nil && n.dir:
+		return nil, &sgoIOErr{kind: "IsDirectory"}
+	case n == nil:
+		n = &sgoFakeNode{}
+		p.kids = append(p.kids, sgoFakeEntry{last, n})
+	}
+	if n.locked {
+		return nil, &sgoIOErr{kind: "Locked"}
+	}
+	n.locked = true
+	h := sgoHandleNew(sgoHFileLock, -1, path)
 	h.fake = &sgoFakeFile{node: n}
 	return h, nil
 }
@@ -242,6 +269,30 @@ func sgoFakeRead(h *sgoHandle, max int) (string, *sgoIOErr) {
 	s := string(f.node.data[f.off:end])
 	f.off = end
 	return s, nil
+}
+
+func sgoFakeReadAt(h *sgoHandle, off, limit int) (string, *sgoIOErr) {
+	f := h.fake
+	if off >= len(f.node.data) {
+		sgoLabPoint()
+		return "", &sgoIOErr{kind: "EOF"}
+	}
+	avail := min(limit, len(f.node.data)-off)
+	var out []byte
+	done := 0
+	for done < avail {
+		sgoLabPoint()
+		if done > 0 && sgoTaskCancellation(sgoCurrent()) != nil {
+			return string(out), &sgoIOErr{"Cancelled", done}
+		}
+		chunk := min(avail-done, sgoIOChunk)
+		if done == 0 && chunk == avail {
+			return string(f.node.data[off : off+chunk]), nil
+		}
+		out = append(out, f.node.data[off+done:off+done+chunk]...)
+		done += chunk
+	}
+	return string(out), nil
 }
 
 func sgoFakeWrite(h *sgoHandle, s string) (int, *sgoIOErr) {
@@ -262,4 +313,35 @@ func sgoFakeWrite(h *sgoHandle, s string) (int, *sgoIOErr) {
 		done += len(chunk)
 	}
 	return done, nil
+}
+
+func sgoFakeWriteAt(h *sgoHandle, off int, s string) (int, *sgoIOErr) {
+	f := h.fake
+	done := 0
+	for done < len(s) {
+		sgoLabPoint()
+		if done > 0 && sgoTaskCancellation(sgoCurrent()) != nil {
+			return done, &sgoIOErr{"Cancelled", done}
+		}
+		chunk := s[done : done+min(len(s)-done, sgoIOChunk)]
+		pos := off + done
+		if pos > len(f.node.data) {
+			f.node.data = append(f.node.data, make([]byte, pos-len(f.node.data))...)
+		}
+		n := copy(f.node.data[pos:], chunk)
+		f.node.data = append(f.node.data, chunk[n:]...)
+		done += len(chunk)
+	}
+	return done, nil
+}
+
+func sgoFakeTruncate(h *sgoHandle, size int) *sgoIOErr {
+	sgoLabPoint()
+	n := h.fake.node
+	if size < len(n.data) {
+		n.data = n.data[:size]
+	} else if size > len(n.data) {
+		n.data = append(n.data, make([]byte, size-len(n.data))...)
+	}
+	return nil
 }

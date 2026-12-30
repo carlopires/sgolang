@@ -438,3 +438,111 @@ func TestSGoDirRenameAndSync(t *testing.T) {
 		}
 	})
 }
+
+// TestSGoRandomAccessAndFileLock verifies Dir.OpenRW, File.ReadAt, File.WriteAt, File.Truncate,
+// and Dir.Lock (non-blocking exclusive flock + release on close/scope exit, D227).
+func TestSGoRandomAccessAndFileLock(t *testing.T) {
+	root(t, func() {
+		dir := t.TempDir()
+		d := runtime.SGoDirOpen(dir, false)
+		ro := runtime.SGoDirOpen(dir, true)
+		defer runtime.SGoHandleClose(d)
+		defer runtime.SGoHandleClose(ro)
+
+		// Read-only directory refuses OpenRW and Lock.
+		if _, k := runtime.SGoDirOpenRW(ro, "db"); k != "ReadOnly" {
+			t.Fatalf("OpenRW on ro: %q", k)
+		}
+		if _, k := runtime.SGoDirLock(ro, "LOCK"); k != "ReadOnly" {
+			t.Fatalf("Lock on ro: %q", k)
+		}
+
+		// OpenRW creates without truncating on reopen; WriteAt/ReadAt/Truncate work.
+		f, k := runtime.SGoDirOpenRW(d, "db")
+		if k != "" {
+			t.Fatalf("OpenRW create: %s", k)
+		}
+		if n, k := runtime.SGoFileWriteAt(f, 0, "hello world!"); n != 12 || k != "" {
+			t.Fatalf("WriteAt 0: %d %s", n, k)
+		}
+		if n, k := runtime.SGoFileWriteAt(f, 6, "S-Go!"); n != 5 || k != "" {
+			t.Fatalf("WriteAt 6: %d %s", n, k)
+		}
+		if s, k := runtime.SGoFileReadAt(f, 0, 12); s != "hello S-Go!!" || k != "" {
+			t.Fatalf("ReadAt 0..12: %q %s", s, k)
+		}
+		// Partial tail read succeeds; past-EOF returns EOF; negative args return InvalidArgument.
+		if s, k := runtime.SGoFileReadAt(f, 9, 100); s != "o!!" || k != "" {
+			t.Fatalf("ReadAt tail: %q %s", s, k)
+		}
+		if _, k := runtime.SGoFileReadAt(f, 12, 4); k != "EOF" {
+			t.Fatalf("ReadAt EOF: %q", k)
+		}
+		if _, k := runtime.SGoFileReadAt(f, -1, 4); k != "InvalidArgument" {
+			t.Fatalf("ReadAt neg off: %q", k)
+		}
+		if _, k := runtime.SGoFileWriteAt(f, -1, "x"); k != "InvalidArgument" {
+			t.Fatalf("WriteAt neg off: %q", k)
+		}
+		if k := runtime.SGoFileTruncate(f, -1); k != "InvalidArgument" {
+			t.Fatalf("Truncate neg: %q", k)
+		}
+		if k := runtime.SGoFileTruncate(f, 10); k != "" {
+			t.Fatalf("Truncate 10: %s", k)
+		}
+		if sz, k := runtime.SGoFileSize(f); sz != 10 || k != "" {
+			t.Fatalf("Size after truncate: %d %s", sz, k)
+		}
+		// Sparse WriteAt beyond EOF zero-fills gap.
+		if _, k := runtime.SGoFileWriteAt(f, 12, "Z"); k != "" {
+			t.Fatalf("WriteAt sparse: %s", k)
+		}
+		if s, k := runtime.SGoFileReadAt(f, 9, 4); s != "o\x00\x00Z" || k != "" {
+			t.Fatalf("ReadAt sparse: %q %s", s, k)
+		}
+		runtime.SGoHandleClose(f)
+
+		// Reopening with OpenRW preserves existing contents (does not truncate).
+		f2, k := runtime.SGoDirOpenRW(d, "db")
+		if k != "" {
+			t.Fatalf("OpenRW reopen: %s", k)
+		}
+		if s, k := runtime.SGoFileReadAt(f2, 0, 10); s != "hello S-Go" || k != "" {
+			t.Fatalf("OpenRW preserved: %q %s", s, k)
+		}
+		runtime.SGoHandleClose(f2)
+
+		// Read-only file handle allows ReadAt, refuses WriteAt and Truncate.
+		rf, k := runtime.SGoDirFile(ro, "db", false)
+		if k != "" {
+			t.Fatalf("open ro file: %s", k)
+		}
+		if s, k := runtime.SGoFileReadAt(rf, 0, 5); s != "hello" || k != "" {
+			t.Fatalf("ReadAt ro: %q %s", s, k)
+		}
+		if _, k := runtime.SGoFileWriteAt(rf, 0, "x"); k != "ReadOnly" {
+			t.Fatalf("WriteAt ro: %q", k)
+		}
+		if k := runtime.SGoFileTruncate(rf, 1); k != "ReadOnly" {
+			t.Fatalf("Truncate ro: %q", k)
+		}
+		runtime.SGoHandleClose(rf)
+
+		// Exclusive Dir.Lock: second Lock fails with Locked until first is closed.
+		lk1, k := runtime.SGoDirLock(d, "LOCK")
+		if k != "" {
+			t.Fatalf("Lock 1: %s", k)
+		}
+		if _, k := runtime.SGoDirLock(d, "LOCK"); k != "Locked" {
+			t.Fatalf("Lock 2 while held: %q, want Locked", k)
+		}
+		if k := runtime.SGoHandleClose(lk1); k != "" {
+			t.Fatalf("Lock 1 close: %s", k)
+		}
+		lk2, k := runtime.SGoDirLock(d, "LOCK")
+		if k != "" {
+			t.Fatalf("Lock 2 after release: %s", k)
+		}
+		runtime.SGoHandleClose(lk2)
+	})
+}

@@ -87,16 +87,31 @@ func sgo_dirSync(g int, path string) error {
 }
 
 //go:linkname sgo_dirOpen sgo.runtime_dirOpen
-func sgo_dirOpen(task, nurs unsafe.Pointer, g int, path string, write bool) (unsafe.Pointer, error) {
+func sgo_dirOpen(task, nurs unsafe.Pointer, g int, path string, mode int) (unsafe.Pointer, error) {
 	op := "Dir.Open"
-	if write {
+	switch mode {
+	case sgoOpenCreate:
 		op = "Dir.Create"
+	case sgoOpenRW:
+		op = "Dir.OpenRW"
 	}
 	n, b := sgoScopeOf(task, nurs)
 	l := sgoResTarget(n, b, op)
-	h, e := sgoDirOpenGrant(g, path, write)
+	h, e := sgoDirOpenGrant(g, path, mode)
 	if e != nil {
 		return nil, sgoIOResult(e, op)
+	}
+	sgoResPlace(h, l, n, b)
+	return unsafe.Pointer(h), nil
+}
+
+//go:linkname sgo_dirLock sgo.runtime_dirLock
+func sgo_dirLock(task, nurs unsafe.Pointer, g int, path string) (unsafe.Pointer, error) {
+	n, b := sgoScopeOf(task, nurs)
+	l := sgoResTarget(n, b, "Dir.Lock")
+	h, e := sgoDirLock(g, path)
+	if e != nil {
+		return nil, sgoIOResult(e, "Dir.Lock")
 	}
 	sgoResPlace(h, l, n, b)
 	return unsafe.Pointer(h), nil
@@ -154,6 +169,12 @@ func sgo_isTooLong(err error) bool {
 	return ok && e.kind == "TooLong"
 }
 
+//go:linkname sgo_isLocked sgo.runtime_isLocked
+func sgo_isLocked(err error) bool {
+	e, ok := any(err).(*sgoIOError)
+	return ok && e.kind == "Locked"
+}
+
 //go:linkname sgo_ioWrite sgo.runtime_ioWrite
 func sgo_ioWrite(h unsafe.Pointer, s string) (int, error) {
 	hh := (*sgoHandle)(h)
@@ -174,6 +195,23 @@ func sgo_fileSize(h unsafe.Pointer) (int, error) {
 //go:linkname sgo_fileSync sgo.runtime_fileSync
 func sgo_fileSync(h unsafe.Pointer) error {
 	return sgoIOResult(sgoFileSync((*sgoHandle)(h)), "File.Sync")
+}
+
+//go:linkname sgo_fileReadAt sgo.runtime_fileReadAt
+func sgo_fileReadAt(h unsafe.Pointer, off, limit int) (string, error) {
+	s, e := sgoFileReadAt((*sgoHandle)(h), off, limit)
+	return s, sgoIOResult(e, "File.ReadAt")
+}
+
+//go:linkname sgo_fileWriteAt sgo.runtime_fileWriteAt
+func sgo_fileWriteAt(h unsafe.Pointer, off int, s string) (int, error) {
+	n, e := sgoFileWriteAt((*sgoHandle)(h), off, s)
+	return n, sgoIOResult(e, "File.WriteAt")
+}
+
+//go:linkname sgo_fileTruncate sgo.runtime_fileTruncate
+func sgo_fileTruncate(h unsafe.Pointer, size int) error {
+	return sgoIOResult(sgoFileTruncate((*sgoHandle)(h), size), "File.Truncate")
 }
 
 //go:linkname sgo_close sgo.runtime_close
