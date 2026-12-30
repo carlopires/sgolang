@@ -119,9 +119,7 @@ func TestKeysCSRAndCertificateCreate(t *sgo.T) error {
 	pool.AddCert(caCert)
 	opts := VerifyOptions{DNSName: "api.example.test", Roots: pool, CurrentTime: now}
 	_ = check leafCert.Verify(opts)
-	if err := leafCert.VerifyHostname("127.0.0.1"); err != nil {
-		return errors.New("IP SAN verify failed: " + err.Error())
-	}
+	check leafCert.VerifyHostname("127.0.0.1")
 
 	// PKCS#10 CSR creation.
 	csrDER := check CreateCertificateRequest(&CertificateRequest{

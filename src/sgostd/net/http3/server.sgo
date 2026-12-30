@@ -283,6 +283,9 @@ func runPeerUniStreams(t *sgo.Context, conn quic.Conn, settingsCh chan Settings)
 					for {
 						ft, fl, ferr := readFrameHead(s)
 						if ferr != nil {
+							if io.IsEOF(ferr) {
+								_ = conn.Close(ErrClosedCriticalStream, "control stream closed")
+							}
 							return nil
 						}
 						if first {
@@ -331,6 +334,9 @@ func runPeerUniStreams(t *sgo.Context, conn quic.Conn, settingsCh chan Settings)
 					for {
 						chunk, rerr := s.Read(1024)
 						if rerr != nil {
+							if io.IsEOF(rerr) {
+								_ = conn.Close(ErrClosedCriticalStream, "QPACK encoder stream closed")
+							}
 							return nil
 						}
 						if len(chunk) > 0 {
@@ -350,6 +356,9 @@ func runPeerUniStreams(t *sgo.Context, conn quic.Conn, settingsCh chan Settings)
 					for {
 						_, rerr := s.Read(1024)
 						if rerr != nil {
+							if io.IsEOF(rerr) {
+								_ = conn.Close(ErrClosedCriticalStream, "QPACK decoder stream closed")
+							}
 							return nil
 						}
 					}

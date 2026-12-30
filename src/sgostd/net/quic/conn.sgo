@@ -459,10 +459,7 @@ func (e *connEngine) onDatagram(raw []byte, nowMs int, hsCh chan handshakeResult
 		if !e.isServer && pkt.pktType == pktInitial && len(pkt.scid) > 0 {
 			e.peerCID = append([]byte{}, pkt.scid...)
 		}
-		frames, ackEliciting, ferr := parseFrames(pkt.payload)
-		if ferr != nil {
-			return ferr
-		}
+		frames, ackEliciting := check parseFrames(pkt.payload)
 		isNew := e.spaces[lvl].recordRecv(pkt.pn, ackEliciting)
 		if !isNew {
 			continue
@@ -1215,6 +1212,8 @@ func (e *connEngine) runLoop(t *sgo.Context, pc *sgo.PacketConn, clk *sgo.Clock,
 				e.dgRecvWait = append(e.dgRecvWait, rep)
 			}
 		case req := <-e.ch.closeCh:
+			// Flush any already-queued stream data or FIN frames before sending CONNECTION_CLOSE.
+			_ = e.flushPackets(pc, clk.Since())
 			e.sendCloseFrame(pc, req.code, req.reason, true, clk.Since())
 			e.closeErr = errors.New("quic: connection closed")
 			e.closed = true

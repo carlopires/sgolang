@@ -503,9 +503,8 @@ func ServeStream(task *sgo.Context, l *sgo.Listener, h StreamHandler, lim Limits
 			handoff := make(chan StreamHandler, 1)
 			handoff <- sgo.Copy(h)
 			m.Spawn(func(w *sgo.Context) error {
-				serr := ServeConnStream(w, c, <-handoff, lim)
-				_ = c.Close()
-				return serr
+				defer func() { _ = c.Close() }()
+				return ServeConnStream(w, c, <-handoff, lim)
 			})
 		}
 	}

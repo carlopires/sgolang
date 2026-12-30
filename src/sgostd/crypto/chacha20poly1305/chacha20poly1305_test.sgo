@@ -35,10 +35,10 @@ func TestRFC8439(t *sgo.T) error {
 // Open inverts Seal, appends to dst, and refuses a modified tag or a short message.
 func TestOpen(t *sgo.T) error {
 	key, nonce, aad, pt := rfcInputs()
-	a, _ := New(key)
+	a := check New(key)
 	ct := a.Seal([]byte{}, nonce, pt, aad)
-	got, err := a.Open([]byte("x"), nonce, ct, aad)
-	if err != nil || string(got) != "x"+string(pt) {
+	got := check a.Open([]byte("x"), nonce, ct, aad)
+	if string(got) != "x"+string(pt) {
 		return sgo.NewError("open round trip")
 	}
 	ct[len(ct)-1] = ct[len(ct)-1] ^ 1

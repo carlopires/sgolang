@@ -44,20 +44,18 @@ func small(header, body int) Limits {
 
 func TestHeaderLimit(t *sgo.T) error {
 	msg := "GET / HTTP/1.1\r\nHost: example.com\r\n\r\n"
-	if _, err := readReq(t, msg, small(len(msg), 0)); err != nil {
-		return errors.New("a head of exactly HeaderBytes was refused: " + err.Error())
-	}
+	_ = check readReq(t, msg, small(len(msg), 0))
 	_, err := readReq(t, msg, small(len(msg)-1, 0))
 	return wantStatus(err, StatusRequestHeaderFieldsTooLarge, "http: request too large")
 }
 
 func TestBodyLimit(t *sgo.T) error {
 	head := "POST / HTTP/1.1\r\nHost: a\r\n"
-	req, err := readReq(t, head+"Content-Length: 3\r\n\r\nabc", small(1000, 3))
-	if err != nil || req.Body != "abc" {
+	req := check readReq(t, head+"Content-Length: 3\r\n\r\nabc", small(1000, 3))
+	if req.Body != "abc" {
 		return errors.New("a body of exactly BodyBytes was refused")
 	}
-	_, err = readReq(t, head+"Content-Length: 4\r\n\r\nabcd", small(1000, 3))
+	_, err := readReq(t, head+"Content-Length: 4\r\n\r\nabcd", small(1000, 3))
 	check wantStatus(err, StatusRequestEntityTooLarge, "http: request body too large")
 	_, err = readReq(t, head+"Transfer-Encoding: chunked\r\n\r\n2\r\nab\r\n2\r\ncd\r\n0\r\n\r\n", small(1000, 3))
 	return wantStatus(err, StatusRequestEntityTooLarge, "http: request body too large")

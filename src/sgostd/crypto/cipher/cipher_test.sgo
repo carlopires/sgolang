@@ -29,8 +29,8 @@ func (a *nullAEAD) Open(dst, nonce, ciphertext, additionalData []byte) ([]byte, 
 // A user type with the four methods is an AEAD.
 func TestImplement(t *sgo.T) error {
 	var a AEAD = &nullAEAD{n: 12}
-	out, err := a.Open([]byte{}, []byte{}, a.Seal([]byte{}, []byte{}, []byte("m"), []byte{}), []byte{})
-	if err != nil || string(out) != "m" || a.NonceSize() != 12 {
+	out := check a.Open([]byte{}, []byte{}, a.Seal([]byte{}, []byte{}, []byte("m"), []byte{}), []byte{})
+	if string(out) != "m" || a.NonceSize() != 12 {
 		return sgo.NewError("aead")
 	}
 	return nil

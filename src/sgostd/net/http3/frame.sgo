@@ -228,10 +228,7 @@ func readVarintFrom(r io.Reader) (int, error) {
 }
 
 func readFrameHead(r io.Reader) (int, int, error) {
-	ft, err := readVarintFrom(r)
-	if err != nil {
-		return 0, 0, err
-	}
+	ft := check readVarintFrom(r)
 	fl, lerr := readVarintFrom(r)
 	if lerr != nil {
 		return 0, 0, errors.New("http3: truncated frame length")

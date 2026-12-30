@@ -10,8 +10,8 @@ func TestRoundTrip(t *sgo.T) error {
 	if EncodeToString([]byte("hi!")) != "686921" {
 		return sgo.NewError("encode")
 	}
-	b, err := DecodeString("DEADbeef")
-	if err != nil || len(b) != 4 || b[0] != 0xde || b[3] != 0xef {
+	b := check DecodeString("DEADbeef")
+	if len(b) != 4 || b[0] != 0xde || b[3] != 0xef {
 		return sgo.NewError("decode")
 	}
 	return nil

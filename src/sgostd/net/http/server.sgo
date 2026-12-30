@@ -36,9 +36,8 @@ func Serve(task *sgo.Context, l *sgo.Listener, h Handler, lim Limits) error {
 			handoff := make(chan Handler, 1)
 			handoff <- sgo.Copy(h)
 			m.Spawn(func(w *sgo.Context) error {
-				serr := ServeConn(w, c, <-handoff, lim)
-				_ = c.Close()
-				return serr
+				defer func() { _ = c.Close() }()
+				return ServeConn(w, c, <-handoff, lim)
 			})
 		}
 	}

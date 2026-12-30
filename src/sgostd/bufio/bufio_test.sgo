@@ -52,8 +52,8 @@ func TestReadLineLimit(t *sgo.T) error {
 	if _, rerr := r.ReadLine(5); rerr == nil || rerr.Error() != "bufio: line too long" {
 		return errors.New("a 10-byte line passed a limit of 5")
 	}
-	line, rerr := r.ReadLine(20)
-	if rerr != nil || line != "0123456789" {
+	line := check r.ReadLine(20)
+	if line != "0123456789" {
 		return errors.New("the long line did not stay buffered")
 	}
 	return nil
@@ -61,22 +61,22 @@ func TestReadLineLimit(t *sgo.T) error {
 
 func TestReadNAndRead(t *sgo.T) error {
 	r := NewReader(&pieces{data: "abcdefghij", step: 3})
-	s, rerr := r.ReadN(5)
-	if rerr != nil || s != "abcde" {
+	s := check r.ReadN(5)
+	if s != "abcde" {
 		return errors.New("ReadN(5): " + s)
 	}
 	if r.Buffered() != 1 {
 		return errors.New("one byte of the second read should stay buffered")
 	}
-	s, rerr = r.Read(10)
-	if rerr != nil || s != "f" {
+	s = check r.Read(10)
+	if s != "f" {
 		return errors.New("Read returns the buffered byte first: " + s)
 	}
-	s, rerr = r.Read(2)
-	if rerr != nil || s != "gh" {
+	s = check r.Read(2)
+	if s != "gh" {
 		return errors.New("Read then reads the stream: " + s)
 	}
-	if _, rerr = r.ReadN(5); rerr == nil {
+	if _, rerr := r.ReadN(5); rerr == nil {
 		return errors.New("ReadN past the end succeeded")
 	}
 	if r.Buffered() != 2 {
@@ -87,20 +87,20 @@ func TestReadNAndRead(t *sgo.T) error {
 
 func TestPeek(t *sgo.T) error {
 	b := NewReader(&pieces{data: "ab\ncd", step: 1})
-	p, perr := b.Peek(3)
-	if perr != nil || p != "ab\n" {
+	p := check b.Peek(3)
+	if p != "ab\n" {
 		return errors.New("peek: " + p)
 	}
-	l, lerr := b.ReadLine(10)
-	if lerr != nil || l != "ab" {
+	l := check b.ReadLine(10)
+	if l != "ab" {
 		return errors.New("line after peek: " + l)
 	}
 	q, qerr := b.Peek(5)
 	if qerr == nil || q != "cd" {
 		return errors.New("short peek: " + q)
 	}
-	r, rerr := b.ReadN(2)
-	if rerr != nil || r != "cd" {
+	r := check b.ReadN(2)
+	if r != "cd" {
 		return errors.New("readn after short peek: " + r)
 	}
 	return nil

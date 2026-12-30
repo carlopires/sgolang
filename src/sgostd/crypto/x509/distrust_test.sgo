@@ -45,9 +45,7 @@ func TestAppendCertsFromPEM(t *sgo.T) error {
 	if !roots.AppendCertsFromPEM([]byte("junk\n"+distrustRootPEM+distrustRootKey+distrustRootPEM)) || len(roots.certs) != 1 {
 		return errors.New("did not append the root once")
 	}
-	if err := distrustVerify(roots); err != nil {
-		return errors.New("chain does not verify: " + err.Error())
-	}
+	check distrustVerify(roots)
 	return nil
 }
 
@@ -57,8 +55,8 @@ func TestDistrustedKeys(t *sgo.T) error {
 	if err := roots.AddDistrustedKey([]byte{1, 2, 3}); err == nil {
 		return errors.New("accepted a short hash")
 	}
-	n, err := roots.AppendDistrustedKeysFromPEM([]byte(distrustRootKey))
-	if err != nil || n != 1 {
+	n := check roots.AppendDistrustedKeysFromPEM([]byte(distrustRootKey))
+	if n != 1 {
 		return errors.New("PUBLIC KEY block not added")
 	}
 	if distrustVerify(roots) == nil {
@@ -67,8 +65,8 @@ func TestDistrustedKeys(t *sgo.T) error {
 
 	byCert := NewCertPool()
 	_ = byCert.AppendCertsFromPEM([]byte(distrustRootPEM))
-	n2, err2 := byCert.AppendDistrustedKeysFromPEM([]byte(distrustInterPEM + "-----BEGIN OTHER-----\nAA==\n-----END OTHER-----\n"))
-	if err2 != nil || n2 != 1 {
+	n2 := check byCert.AppendDistrustedKeysFromPEM([]byte(distrustInterPEM + "-----BEGIN OTHER-----\nAA==\n-----END OTHER-----\n"))
+	if n2 != 1 {
 		return errors.New("CERTIFICATE block not added")
 	}
 	if distrustVerify(byCert) == nil {

@@ -72,6 +72,32 @@ func buildTransportParams(idleMs, bidi, uni, streamWin, connWin, dgramSize int, 
 	return tp
 }
 
+func initClientEngine(
+	peer string,
+	localCID string,
+	origCID string,
+	ent *sgo.Entropy,
+	clk *sgo.Clock,
+	myCfg ClientConfig,
+	ch connChans,
+	hsCh chan handshakeResult,
+) (*connEngine, error) {
+	lcid := []byte(localCID)
+	ocid := []byte(origCID)
+	tp := buildTransportParams(
+		myCfg.MaxIdleTimeoutMs, myCfg.MaxBidiStreams, myCfg.MaxUniStreams,
+		myCfg.InitialStreamWindow, myCfg.InitialConnWindow, myCfg.MaxDatagramSize,
+		lcid, nil, false,
+	)
+	tpBytes := check marshalTransportParams(tp)
+	qc := check tls.QUICClient(ent, myCfg.TLS, tpBytes)
+	eng := newConnEngine(false, peer, lcid, ocid, ocid, tp, ch, clk.Since())
+	eng.tlsConn = qc
+	check eng.initInitialKeys()
+	check eng.drainTLSEvents(hsCh)
+	return eng, nil
+}
+
 // Connect establishes a QUIC v1 client connection over pc to peer (canonical IP:PORT). The UDP
 // reader and connection actor live strictly inside the caller's nursery n and exit cleanly when
 // Conn.Close is called or n is cancelled.
@@ -86,38 +112,13 @@ func Connect(n *sgo.Nursery, c *sgo.Context, pc *sgo.PacketConn, peer string, en
 
 	n.Spawn(func(ct *sgo.Context) error {
 		myCfg := <-cfgCh
+		eng, ierr := initClientEngine(peer, localCID, origCID, ent, clk, myCfg, ch, hsCh)
+		if ierr != nil {
+			hsCh <- handshakeResult{err: ierr}
+			close(ch.doneCh)
+			return nil
+		}
 		inCh := make(chan udpPacket, 128)
-		lcid := []byte(localCID)
-		ocid := []byte(origCID)
-		tp := buildTransportParams(
-			myCfg.MaxIdleTimeoutMs, myCfg.MaxBidiStreams, myCfg.MaxUniStreams,
-			myCfg.InitialStreamWindow, myCfg.InitialConnWindow, myCfg.MaxDatagramSize,
-			lcid, nil, false,
-		)
-		tpBytes, tperr := marshalTransportParams(tp)
-		if tperr != nil {
-			hsCh <- handshakeResult{err: tperr}
-			close(ch.doneCh)
-			return nil
-		}
-		qc, qerr := tls.QUICClient(ent, myCfg.TLS, tpBytes)
-		if qerr != nil {
-			hsCh <- handshakeResult{err: qerr}
-			close(ch.doneCh)
-			return nil
-		}
-		eng := newConnEngine(false, peer, lcid, ocid, ocid, tp, ch, clk.Since())
-		eng.tlsConn = qc
-		if err := eng.initInitialKeys(); err != nil {
-			hsCh <- handshakeResult{err: err}
-			close(ch.doneCh)
-			return nil
-		}
-		if err := eng.drainTLSEvents(hsCh); err != nil {
-			hsCh <- handshakeResult{err: err}
-			close(ch.doneCh)
-			return nil
-		}
 
 		nursery (cn) {
 			cn.Spawn(func(rt *sgo.Context) error {
@@ -249,6 +250,32 @@ func Serve(c *sgo.Context, pc *sgo.PacketConn, ent *sgo.Entropy, clk *sgo.Clock,
 	return nil
 }
 
+func initServerEngine(
+	ent *sgo.Entropy,
+	clk *sgo.Clock,
+	cfg ServerConfig,
+	srvCID string,
+	origCID string,
+	peerSCID string,
+	peerAddr string,
+	ch connChans,
+) (*connEngine, error) {
+	lcid := []byte(srvCID)
+	ocid := []byte(origCID)
+	pcid := []byte(peerSCID)
+	tp := buildTransportParams(
+		cfg.MaxIdleTimeoutMs, cfg.MaxBidiStreams, cfg.MaxUniStreams,
+		cfg.InitialStreamWindow, cfg.InitialConnWindow, cfg.MaxDatagramSize,
+		lcid, ocid, true,
+	)
+	tpBytes := check marshalTransportParams(tp)
+	qc := check tls.QUICServer(ent, cfg.TLS, tpBytes)
+	eng := newConnEngine(true, peerAddr, lcid, pcid, ocid, tp, ch, clk.Since())
+	eng.tlsConn = qc
+	check eng.initInitialKeys()
+	return eng, nil
+}
+
 func runServerConn(
 	t *sgo.Context,
 	pc *sgo.PacketConn,
@@ -269,27 +296,10 @@ func runServerConn(
 		default:
 		}
 	}()
-	lcid := []byte(srvCID)
-	ocid := []byte(origCID)
-	pcid := []byte(peerSCID)
-	tp := buildTransportParams(
-		cfg.MaxIdleTimeoutMs, cfg.MaxBidiStreams, cfg.MaxUniStreams,
-		cfg.InitialStreamWindow, cfg.InitialConnWindow, cfg.MaxDatagramSize,
-		lcid, ocid, true,
-	)
-	tpBytes, tperr := marshalTransportParams(tp)
-	if tperr != nil {
-		return
-	}
-	qc, qerr := tls.QUICServer(ent, cfg.TLS, tpBytes)
-	if qerr != nil {
-		return
-	}
 	ch := newConnChans()
 	hsCh := make(chan handshakeResult, 1)
-	eng := newConnEngine(true, peerAddr, lcid, pcid, ocid, tp, ch, clk.Since())
-	eng.tlsConn = qc
-	if err := eng.initInitialKeys(); err != nil {
+	eng, ierr := initServerEngine(ent, clk, cfg, srvCID, origCID, peerSCID, peerAddr, ch)
+	if ierr != nil {
 		close(ch.doneCh)
 		return
 	}
