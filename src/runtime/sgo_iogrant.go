@@ -75,7 +75,7 @@ func sgoIOGrantsInit() {
 		case len(f) == 4 && f[0] == "dir" && (f[2] == "ro" || f[2] == "rw"):
 			g := sgoDirGrant{name: f[1], ro: f[2] == "ro", path: f[3], fd: -1}
 			if sgoLab != nil {
-				g.fake = &sgoFakeNode{dir: true}
+				g.fake = &sgoFakeNode{dir: true, modTimeNs: sgoLabNowNs()}
 			} else if p, ok := sgoAppPath(g.path); !ok {
 				g.err = "NotFound" // an application directory with no HOME or runtime directory (D182)
 			} else {

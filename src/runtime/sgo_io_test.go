@@ -546,3 +546,67 @@ func TestSGoRandomAccessAndFileLock(t *testing.T) {
 		runtime.SGoHandleClose(lk2)
 	})
 }
+
+// TestSGoStat verifies Dir.Stat and File.Stat size, IsDir, exact ModTimeNs agreement with
+// os.Stat, symlink rejection (PathRejected), and missing-file NotFound (D231).
+func TestSGoStat(t *testing.T) {
+	root(t, func() {
+		dir := t.TempDir()
+		sub := filepath.Join(dir, "sub")
+		if err := os.Mkdir(sub, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		filePath := filepath.Join(sub, "blob.bin")
+		if err := os.WriteFile(filePath, []byte("hello blake3!"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(filePath, filepath.Join(dir, "link")); err != nil {
+			t.Fatal(err)
+		}
+		wantInfo, err := os.Stat(filePath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantDirInfo, err := os.Stat(sub)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		// Dir.Stat on regular file matches os.Stat size and exact nanosecond mtime.
+		sz, mt, isDir, k := runtime.SGoDirStat(dir, "sub/blob.bin")
+		if k != "" || isDir || sz != 13 || int64(mt) != wantInfo.ModTime().UnixNano() {
+			t.Fatalf("Dir.Stat file: sz=%d mt=%d isDir=%v k=%q (want sz=13 mt=%d)", sz, mt, isDir, k, wantInfo.ModTime().UnixNano())
+		}
+
+		// Dir.Stat on subdirectory and "" (self).
+		sz, mt, isDir, k = runtime.SGoDirStat(dir, "sub")
+		if k != "" || !isDir || sz != 0 || int64(mt) != wantDirInfo.ModTime().UnixNano() {
+			t.Fatalf("Dir.Stat sub: sz=%d mt=%d isDir=%v k=%q (want mt=%d)", sz, mt, isDir, k, wantDirInfo.ModTime().UnixNano())
+		}
+		sz, mt, isDir, k = runtime.SGoDirStat(dir, "")
+		if k != "" || !isDir || sz != 0 || mt <= 0 {
+			t.Fatalf("Dir.Stat self: sz=%d mt=%d isDir=%v k=%q", sz, mt, isDir, k)
+		}
+
+		// Symlink -> PathRejected; missing -> NotFound.
+		if _, _, _, k = runtime.SGoDirStat(dir, "link"); k != "PathRejected" {
+			t.Fatalf("Dir.Stat symlink: %q, want PathRejected", k)
+		}
+		if _, _, _, k = runtime.SGoDirStat(dir, "missing"); k != "NotFound" {
+			t.Fatalf("Dir.Stat missing: %q, want NotFound", k)
+		}
+
+		// File.Stat matches Dir.Stat on open handle.
+		d := runtime.SGoDirOpen(dir, true)
+		defer runtime.SGoHandleClose(d)
+		f, k := runtime.SGoDirFile(d, "sub/blob.bin", false)
+		if k != "" {
+			t.Fatalf("open file: %s", k)
+		}
+		sz, mt, isDir, k = runtime.SGoFileStat(f)
+		if k != "" || isDir || sz != 13 || int64(mt) != wantInfo.ModTime().UnixNano() {
+			t.Fatalf("File.Stat: sz=%d mt=%d isDir=%v k=%q", sz, mt, isDir, k)
+		}
+		runtime.SGoHandleClose(f)
+	})
+}

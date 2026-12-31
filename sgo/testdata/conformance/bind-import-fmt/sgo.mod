@@ -1,3 +1,3 @@
 module example.com/bind-import-fmt
 
-sgo 0.35.0
+sgo 0.36.0

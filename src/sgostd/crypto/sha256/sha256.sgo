@@ -9,7 +9,6 @@ package sha256
 
 import (
 	"sgo"
-	"std/bits"
 	"std/encoding/binary"
 	"std/hash"
 )
@@ -93,26 +92,21 @@ func (d *digest) BlockSize() int {
 func (d *digest) Write(p []byte) (int, error) {
 	n := len(p)
 	d.len = d.len + n
-	i := 0
 	if d.nx > 0 {
-		for i < n && d.nx < BlockSize {
-			d.x[d.nx] = p[i]
-			d.nx++
-			i++
-		}
+		copied := copy(d.x[d.nx:], p)
+		d.nx += copied
+		p = p[copied:]
 		if d.nx == BlockSize {
 			block(&d.h, d.x[:])
 			d.nx = 0
 		}
 	}
-	for n-i >= BlockSize {
-		block(&d.h, p[i:i+BlockSize])
-		i = i + BlockSize
+	for len(p) >= BlockSize {
+		block(&d.h, p[:BlockSize])
+		p = p[BlockSize:]
 	}
-	for i < n {
-		d.x[d.nx] = p[i]
-		d.nx++
-		i++
+	if len(p) > 0 {
+		d.nx = copy(d.x[:], p)
 	}
 	return n, nil
 }
@@ -162,28 +156,30 @@ func Sum224(data []byte) [Size224]byte {
 	return out
 }
 
-// block processes one 64-byte block p into the state h. Sums of up to five 32-bit words are
-// computed on uint64 values, which cannot overflow, and reduced modulo 2^32 once.
+// block processes one 64-byte block p into the state h. Constant-shift rotations on uint64
+// avoid variable-shift overhead and per-call checks while staying strictly overflow-safe.
 func block(h *[8]uint32, p []byte) {
 	w := [64]uint32{}
 	for i := 0; i < 16; i++ {
 		w[i] = binary.BigEndian.Uint32(p[4*i : 4*i+4])
 	}
 	for i := 16; i < 64; i++ {
-		v1 := w[i-2]
-		t1 := bits.RotateLeft32(v1, -17) ^ bits.RotateLeft32(v1, -19) ^ (v1 >> 10)
-		v2 := w[i-15]
-		t2 := bits.RotateLeft32(v2, -7) ^ bits.RotateLeft32(v2, -18) ^ (v2 >> 3)
-		w[i] = uint32((uint64(t1) + uint64(w[i-7]) + uint64(t2) + uint64(w[i-16])) & m32)
+		v1 := uint64(w[i-2])
+		t1 := (v1>>17 | (v1<<15)&m32) ^ (v1>>19 | (v1<<13)&m32) ^ (v1 >> 10)
+		v2 := uint64(w[i-15])
+		t2 := (v2>>7 | (v2<<25)&m32) ^ (v2>>18 | (v2<<14)&m32) ^ (v2 >> 3)
+		w[i] = uint32((t1 + uint64(w[i-7]) + t2 + uint64(w[i-16])) & m32)
 	}
 	a, b, c, dd, e, f, g, hh := h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7]
 	for i := 0; i < 64; i++ {
-		s1 := bits.RotateLeft32(e, -6) ^ bits.RotateLeft32(e, -11) ^ bits.RotateLeft32(e, -25)
+		eu := uint64(e)
+		s1 := (eu>>6 | (eu<<26)&m32) ^ (eu>>11 | (eu<<21)&m32) ^ (eu>>25 | (eu<<7)&m32)
 		ch := (e & f) ^ (^e & g)
-		t1 := uint64(hh) + uint64(s1) + uint64(ch) + uint64(roundK.Get()[i]) + uint64(w[i])
-		s0 := bits.RotateLeft32(a, -2) ^ bits.RotateLeft32(a, -13) ^ bits.RotateLeft32(a, -22)
+		t1 := uint64(hh) + s1 + uint64(ch) + uint64(roundK.Get()[i]) + uint64(w[i])
+		au := uint64(a)
+		s0 := (au>>2 | (au<<30)&m32) ^ (au>>13 | (au<<19)&m32) ^ (au>>22 | (au<<10)&m32)
 		maj := (a & b) ^ (a & c) ^ (b & c)
-		t2 := uint64(s0) + uint64(maj)
+		t2 := s0 + uint64(maj)
 		hh = g
 		g = f
 		f = e

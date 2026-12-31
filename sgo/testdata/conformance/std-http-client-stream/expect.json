@@ -1,0 +1,11 @@
+{
+ "kind": "run",
+ "clauses": [
+  "SGO-STD-008",
+  "SGO-STD-034",
+  "SGO-STD-048"
+ ],
+ "exit": 0,
+ "stdout": "fixed_ok=true chunked_ok=true\n",
+ "note": "D233: ClientConn.DoStreamRequest streaming *sgo.File uploads (fixed Content-Length and chunked) against live ServeStream with BLAKE3 digest verification."
+}

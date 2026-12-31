@@ -1,0 +1,9 @@
+{
+ "kind": "run",
+ "clauses": [
+  "SGO-STD-048"
+ ],
+ "exit": 0,
+ "stdout": "sum_ok=true stream_ok=true xof_ok=true kdf_ok=true\n",
+ "note": "D232: std/crypto/blake3 one-shot, multi-chunk streaming, XOF Seek/Read, keyed MAC, and DeriveKey."
+}

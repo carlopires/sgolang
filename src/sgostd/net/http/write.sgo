@@ -2,7 +2,7 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 // Ported from Go's net/http (src/net/http/request.go), with parts of its response.go,
-// transfer.go and header.go, for S-Go (SGO-STD-034, D203).
+// transfer.go and header.go, for S-Go (SGO-STD-034, D203, D233).
 
 package http
 
@@ -13,6 +13,8 @@ import (
 	"std/strings"
 )
 
+const streamUploadChunk = 64 * 1024
+
 // Write writes req as Go's client does: the request line, Host, User-Agent (unless set),
 // Connection: close if Close, Content-Length when the body is not empty or the method sends one,
 // then the other header fields in sorted order, and the body.
@@ -21,6 +23,16 @@ func (req *Request) Write(w io.Writer) error {
 	if method == "" {
 		method = "GET"
 	}
+	contentLength := len(req.Body)
+	sendCL := contentLength > 0 || method == "POST" || method == "PUT" || method == "PATCH"
+	check writeRequestHead(w, req, method, contentLength, sendCL, false)
+	if len(req.Body) > 0 {
+		check io.WriteString(w, req.Body)
+	}
+	return nil
+}
+
+func writeRequestHead(w io.Writer, req *Request, method string, contentLength int, sendCL, chunked bool) error {
 	if !isToken(method) {
 		return sgo.NewError("net/http: invalid method " + quote(method))
 	}
@@ -34,8 +46,7 @@ func (req *Request) Write(w io.Writer) error {
 	if proto == "" {
 		proto = "HTTP/1.1"
 	}
-	b := ""
-	b = b + method + " " + req.Target + " " + proto + "\r\n"
+	b := method + " " + req.Target + " " + proto + "\r\n"
 	b = b + "Host: " + req.Host + "\r\n"
 	if _, ok := req.Header["User-Agent"]; !ok {
 		b = b + "User-Agent: S-Go-http-client/1.1\r\n"
@@ -43,14 +54,71 @@ func (req *Request) Write(w io.Writer) error {
 	if req.Close {
 		b = b + "Connection: close\r\n"
 	}
-	if len(req.Body) > 0 || method == "POST" || method == "PUT" || method == "PATCH" {
-		b = b + "Content-Length: " + strconv.Itoa(len(req.Body)) + "\r\n"
+	if chunked {
+		b = b + "Transfer-Encoding: chunked\r\n"
+	} else if sendCL {
+		b = b + "Content-Length: " + strconv.Itoa(contentLength) + "\r\n"
 	}
 	fields := check writeFields(req.Header, true, req.Close)
-	b = b + fields
-	b = b + "\r\n"
-	b = b + req.Body
+	b = b + fields + "\r\n"
 	return io.WriteString(w, b)
+}
+
+func writeStreamRequest(w io.Writer, req *Request, body io.Reader, contentLength int) error {
+	method := req.Method
+	if method == "" {
+		method = "GET"
+	}
+	if body == nil {
+		if contentLength > 0 {
+			return sgo.NewError("http: nil request body with positive content length")
+		}
+		sendCL := contentLength == 0 && (method == "POST" || method == "PUT" || method == "PATCH")
+		return writeRequestHead(w, req, method, 0, sendCL, false)
+	}
+	if contentLength < 0 {
+		check writeRequestHead(w, req, method, 0, false, true)
+		cw := NewChunkedWriter(w)
+		for {
+			chunk, rerr := body.Read(streamUploadChunk)
+			if len(chunk) > 0 {
+				_ = check cw.Write(chunk)
+			}
+			if rerr != nil {
+				if io.IsEOF(rerr) {
+					return cw.Close()
+				}
+				return rerr
+			}
+		}
+	}
+	sendCL := contentLength > 0 || method == "POST" || method == "PUT" || method == "PATCH"
+	check writeRequestHead(w, req, method, contentLength, sendCL, false)
+	rem := contentLength
+	for rem > 0 {
+		want := streamUploadChunk
+		if want > rem {
+			want = rem
+		}
+		chunk, rerr := body.Read(want)
+		if len(chunk) > 0 {
+			if len(chunk) > rem {
+				return sgo.NewError("http: request body exceeded Content-Length")
+			}
+			check io.WriteString(w, chunk)
+			rem -= len(chunk)
+		}
+		if rerr != nil {
+			if io.IsEOF(rerr) {
+				if rem > 0 {
+					return sgo.NewError("http: request body shorter than Content-Length")
+				}
+				return nil
+			}
+			return rerr
+		}
+	}
+	return nil
 }
 
 // Write writes resp as Go's Response.Write does for a body of known length: the status line,
@@ -84,8 +152,7 @@ func (resp *Response) write(w io.Writer, omitBody bool) error {
 	if !allowed && resp.Body != "" {
 		return sgo.NewError("http: status " + strconv.Itoa(code) + " does not allow a body")
 	}
-	b := ""
-	b = b + proto + " " + strconv.Itoa(code) + " " + text + "\r\n"
+	b := proto + " " + strconv.Itoa(code) + " " + text + "\r\n"
 	if resp.Close {
 		b = b + "Connection: close\r\n"
 	}
@@ -93,12 +160,12 @@ func (resp *Response) write(w io.Writer, omitBody bool) error {
 		b = b + "Content-Length: " + strconv.Itoa(len(resp.Body)) + "\r\n"
 	}
 	fields := check writeFields(resp.Header, false, resp.Close)
-	b = b + fields
-	b = b + "\r\n"
-	if !omitBody {
-		b = b + resp.Body
+	b = b + fields + "\r\n"
+	check io.WriteString(w, b)
+	if !omitBody && len(resp.Body) > 0 {
+		check io.WriteString(w, resp.Body)
 	}
-	return io.WriteString(w, b)
+	return nil
 }
 
 // writeFields writes h in sorted key order as Go's Header.WriteSubset: the framing fields the

@@ -262,6 +262,23 @@ func sgoFileSize(h *sgoHandle) (int, *sgoIOErr) {
 	return int(sgoStatSize(&st)), nil
 }
 
+// sgoFileStat returns the size and modification time (Unix nanoseconds) of open file h (D231).
+func sgoFileStat(h *sgoHandle) (int, int, bool, *sgoIOErr) {
+	if e := sgoHandleBegin(h, "File.Stat"); e != nil {
+		return 0, 0, false, e
+	}
+	defer sgoHandleEnd(h)
+	if h.fake != nil {
+		sgoLabPoint()
+		return len(h.fake.node.data), int(h.fake.node.modTimeNs), false, nil
+	}
+	var st sgoStatBuf
+	if sgoFstat(h.fd, &st) < 0 {
+		return 0, 0, false, &sgoIOErr{"IOError", 0}
+	}
+	return int(sgoStatSize(&st)), int(sgoStatMtimeNs(&st)), false, nil
+}
+
 // sgoFileSync flushes file h to storage (D205).
 func sgoFileSync(h *sgoHandle) *sgoIOErr {
 	if e := sgoHandleBegin(h, "File.Sync"); e != nil {

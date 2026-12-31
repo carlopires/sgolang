@@ -1,0 +1,31 @@
+package main
+
+import (
+	"sgo"
+	"std/fmt"
+)
+
+func main(root *sgo.Context) error {
+	d := root.Dir("data")
+	check d.Mkdir("objects")
+	di := check d.Stat("objects")
+
+	t0 := 0
+	t1 := 0
+	statOK := false
+	nursery (n) {
+		f := check d.OpenRW(n, "objects/k1")
+		_ = check f.Write("abc")
+		st0 := check f.Stat()
+		t0 = st0.ModTimeNs
+		check root.Sleep(250)
+		_ = check f.WriteAt(3, "defg")
+		st1 := check f.Stat()
+		t1 = st1.ModTimeNs
+		ds := check d.Stat("objects/k1")
+		statOK = di.IsDir && di.Size == 0 && !st0.IsDir && st0.Size == 3 && st1.Size == 7 && ds.Size == 7 && ds.ModTimeNs == t1
+		check f.Close()
+	}
+	mtimeDeltaOK := t1-t0 == 250000000
+	return fmt.Fprintf(root.Stdout(), "stat_ok=%t mtime_delta_ok=%t\n", []any{statOK, mtimeDeltaOK})
+}

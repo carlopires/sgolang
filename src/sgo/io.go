@@ -12,6 +12,7 @@ func runtime_ioInfo(err error) (progress int, noEffect, eof bool)
 func runtime_dirGrant(name string) (g int, ro, ok bool)
 func runtime_argPath(i int, file bool, op string) (g int, name string, ro bool, err error, granted bool) // sgo_argpath.go
 func runtime_dirIsDir(g int, path string) error
+func runtime_dirStat(g int, path string) (int, int, bool, error)
 func runtime_dirMkdir(g int, path string) error
 func runtime_dirRemove(g int, path string) error
 func runtime_dirRename(g int, oldpath, newpath string) error
@@ -24,6 +25,7 @@ func runtime_dirWriteFile(g int, path, data string) error
 func runtime_read(h unsafe.Pointer, max int) (string, error)
 func runtime_ioWrite(h unsafe.Pointer, s string) (int, error)
 func runtime_fileSize(h unsafe.Pointer) (int, error)
+func runtime_fileStat(h unsafe.Pointer) (int, int, bool, error)
 func runtime_fileSync(h unsafe.Pointer) error
 func runtime_fileReadAt(h unsafe.Pointer, off, limit int) (string, error)
 func runtime_fileWriteAt(h unsafe.Pointer, off int, s string) (int, error)
@@ -272,6 +274,28 @@ func (d *Dir) Sub(path string) (*Dir, error) {
 	return &Dir{g: d.g, sub: p + "/", readOnly: d.readOnly}, nil
 }
 
+// FileInfo describes a regular file or directory returned by Dir.Stat or File.Stat (D231).
+// Size is the byte length for regular files (0 for directories). ModTimeNs is the last
+// modification time in Unix nanoseconds (deterministic virtual wall-clock time in sgo lab).
+type FileInfo struct {
+	Size      int
+	ModTimeNs int
+	IsDir     bool
+}
+
+// Stat returns metadata for path beneath d ("" names d itself) without following symlinks (D231).
+func (d *Dir) Stat(path string) (FileInfo, error) {
+	p := d.path("Dir.Stat", path)
+	if path == "" && d.sub != "" {
+		p = d.sub[:len(d.sub)-1]
+	}
+	sz, mt, isDir, err := runtime_dirStat(d.g, p)
+	if err != nil {
+		return FileInfo{}, err
+	}
+	return FileInfo{Size: sz, ModTimeNs: mt, IsDir: isDir}, nil
+}
+
 // List returns the names in directory path ("" is d itself), sorted by byte order.
 func (d *Dir) List(path string) (*Listing, error) {
 	p := d.path("Dir.List", path)
@@ -322,6 +346,15 @@ func (f *File) Write(s string) (int, error) { return runtime_ioWrite(f.h, s) }
 
 // Size returns the size of the file in bytes.
 func (f *File) Size() (int, error) { return runtime_fileSize(f.h) }
+
+// Stat returns metadata (size and modification time in Unix nanoseconds) for f (D231).
+func (f *File) Stat() (FileInfo, error) {
+	sz, mt, isDir, err := runtime_fileStat(f.h)
+	if err != nil {
+		return FileInfo{}, err
+	}
+	return FileInfo{Size: sz, ModTimeNs: mt, IsDir: isDir}, nil
+}
 
 // Sync flushes the file to storage (D205).
 func (f *File) Sync() error { return runtime_fileSync(f.h) }

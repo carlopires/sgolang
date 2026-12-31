@@ -1,0 +1,144 @@
+// Copyright 2026 The S-Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package blake3
+
+import (
+	"sgo"
+	"std/bytes"
+	"std/encoding/hex"
+)
+
+func seqInput(n int) []byte {
+	b := make([]byte, n)
+	for i := 0; i < n; i++ {
+		b[i] = byte(i % 251)
+	}
+	return b
+}
+
+type blake3Vec struct {
+	n    int
+	want string
+}
+
+func TestOfficialVectors(t *sgo.T) error {
+	// Official BLAKE3 test vectors (test_vectors/test_vectors.json, first 32 bytes of XOF).
+	cases := []blake3Vec{
+		{0, "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262"},
+		{1, "2d3adedff11b61f14c886e35afa036736dcd87a74d27b5c1510225d0f592e213"},
+		{2, "7b7015bb92cf0b318037702a6cdd81dee41224f734684c2c122cd6359cb1ee63"},
+		{3, "e1be4d7a8ab5560aa4199eea339849ba8e293d55ca0a81006726d184519e647f"},
+		{63, "e9bc37a594daad83be9470df7f7b3798297c3d834ce80ba85d6e207627b7db7b"},
+		{64, "4eed7141ea4a5cd4b788606bd23f46e212af9cacebacdc7d1f4c6dc7f2511b98"},
+		{65, "de1e5fa0be70df6d2be8fffd0e99ceaa8eb6e8c93a63f2d8d1c30ecb6b263dee"},
+		{1023, "10108970eeda3eb932baac1428c7a2163b0e924c9a9e25b35bba72b28f70bd11"},
+		{1024, "42214739f095a406f3fc83deb889744ac00df831c10daa55189b5d121c855af7"},
+		{1025, "d00278ae47eb27b34faecf67b4fe263f82d5412916c1ffd97c8cb7fb814b8444"},
+		{2048, "e776b6028c7cd22a4d0ba182a8bf62205d2ef576467e838ed6f2529b85fba24a"},
+		{2049, "5f4d72f40d7a5f82b15ca2b2e44b1de3c2ef86c426c95c1af0b6879522563030"},
+		{3072, "b98cb0ff3623be03326b373de6b9095218513e64f1ee2edd2525c7ad1e5cffd2"},
+		{102400, "bc3e3d41a1146b069abffad3c0d44860cf664390afce4d9661f7902e7943e085"},
+	}
+
+	for i := 0; i < len(cases); i++ {
+		c := cases[i]
+		in := seqInput(c.n)
+		got := Sum256(in)
+		gotHex := hex.EncodeToString(got[:])
+		if gotHex != c.want {
+			return sgo.NewError("Sum256 mismatch for len: got " + gotHex + ", want " + c.want)
+		}
+
+		// Verify streaming with awkward chunk sizes (7 bytes, then 131 bytes) matches one-shot.
+		h := New()
+		for off := 0; off < len(in); {
+			step := 7
+			if (off/7)%2 == 1 {
+				step = 131
+			}
+			if off+step > len(in) {
+				step = len(in) - off
+			}
+			_, _ = h.Write(in[off : off+step])
+			off += step
+		}
+		streamHex := hex.EncodeToString(h.Sum(nil))
+		if streamHex != c.want {
+			return sgo.NewError("streaming mismatch: got " + streamHex + ", want " + c.want)
+		}
+	}
+
+	// Verify Sum512, XOF Seek/Read, Reset, and non-destructive Sum.
+	h := NewHasher()
+	_, _ = h.Write([]byte("abc"))
+	d1 := h.Sum256()
+	d2 := h.Sum256()
+	if !bytes.Equal(d1[:], d2[:]) {
+		return sgo.NewError("Sum256 mutated Hasher state")
+	}
+	if hex.EncodeToString(d1[:]) != "6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85" {
+		return sgo.NewError("BLAKE3(\"abc\") mismatch: " + hex.EncodeToString(d1[:]))
+	}
+
+	s512 := Sum512([]byte("abc"))
+	xof := h.XOF()
+	buf := make([]byte, 130)
+	n := check xof.Read(buf[:37])
+	if n != 37 {
+		return sgo.NewError("short XOF read 1")
+	}
+	n2 := check xof.Read(buf[37:])
+	if n2 != 93 {
+		return sgo.NewError("short XOF read 2")
+	}
+	if !bytes.Equal(buf[:64], s512[:]) {
+		return sgo.NewError("XOF prefix != Sum512")
+	}
+	xof.Seek(70)
+	tail := make([]byte, 60)
+	_ = check xof.Read(tail)
+	if !bytes.Equal(tail, buf[70:130]) {
+		return sgo.NewError("XOF Seek mismatch")
+	}
+
+	h.Reset()
+	empty := h.Sum256()
+	if hex.EncodeToString(empty[:]) != "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262" {
+		return sgo.NewError("Reset failed")
+	}
+	return nil
+}
+
+func TestKeyedAndDeriveKey(t *sgo.T) error {
+	// Official BLAKE3 test_vectors key and derive_key context.
+	key := []byte("whats the Elvish word for friend")
+	ctxStr := "BLAKE3 2019-12-27 16:29:52 test vectors context"
+
+	if _, err := NewKeyed([]byte("short")); err == nil {
+		return sgo.NewError("NewKeyed accepted short key")
+	}
+
+	kh := check NewKeyed(key)
+	_, _ = kh.Write(seqInput(1025))
+	gotKeyed := kh.Sum256()
+	// Official vector for input_len=1025 keyed_hash and derive_key first 32 bytes:
+	wantKeyed := "357dc55de0c7e382c900fd6e320acc04146be01db6a8ce7210b7189bd664ea69"
+	if hex.EncodeToString(gotKeyed[:]) != wantKeyed {
+		return sgo.NewError("Keyed mismatch: got " + hex.EncodeToString(gotKeyed[:]))
+	}
+
+	dk := DeriveKey(ctxStr, seqInput(1025))
+	wantDerive := "effaa245f065fbf82ac186839a249707c3bddf6d3fdda22d1b95a3c970379bcb"
+	if hex.EncodeToString(dk[:]) != wantDerive {
+		return sgo.NewError("DeriveKey mismatch: got " + hex.EncodeToString(dk[:]))
+	}
+	dh := NewDeriveKey(ctxStr)
+	_, _ = dh.Write(seqInput(1025))
+	dk2 := dh.Sum256()
+	if !bytes.Equal(dk[:], dk2[:]) {
+		return sgo.NewError("DeriveKey != NewDeriveKey")
+	}
+	return nil
+}

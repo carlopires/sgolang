@@ -2,9 +2,10 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-// The client, in the S-Go shape (D203, D209): one exchange at a time on a stream the program
-// dialed (plain or through tls.Client), each in a deadline scope. Supports buffered exchanges
-// (Do), incremental streaming response bodies (DoStream), and 101 Switching Protocols upgrade
+// The client, in the S-Go shape (D203, D209, D233): one exchange at a time on a stream the
+// program dialed (plain or through tls.Client), each in a deadline scope. Supports buffered
+// exchanges (Do), incremental streaming response bodies (DoStream), incremental streaming
+// request uploads + streaming responses (DoStreamRequest), and 101 Switching Protocols upgrade
 // takeover (Hijack). Several requests at once are several connections in the program's own
 // nursery.
 
@@ -72,9 +73,55 @@ func (cc *ClientConn) DoStream(task *sgo.Context, req *Request) (*StreamResponse
 	return resp, nil
 }
 
-// Hijack takes over the buffered stream after a 101 Switching Protocols response from Do or
-// DoStream, preserving any bytes already buffered by the HTTP reader. It may be called at most
-// once; the caller still owns the underlying connection and closes it.
+// DoStreamRequest streams the request body incrementally from body (ignoring req.Body) and
+// returns a StreamResponse whose Body reads the response incrementally (D233).
+// When contentLength >= 0, a fixed Content-Length header is sent and exactly contentLength bytes
+// are streamed from body. When contentLength < 0 and body != nil, Transfer-Encoding: chunked is
+// used until io.IsEOF(err). Passing body == nil with contentLength <= 0 sends an empty body.
+// If Limits.TimeoutMs > 0, writing the request and reading the response head share that deadline.
+func (cc *ClientConn) DoStreamRequest(task *sgo.Context, req *Request, body io.Reader, contentLength int) (*StreamResponse, error) {
+	if cc.closed || cc.upgraded || (cc.active != nil && !cc.active.done) {
+		return nil, sgo.NewError("http: connection closed")
+	}
+	if body == nil && contentLength > 0 {
+		return nil, sgo.NewError("http: nil request body with positive content length")
+	}
+	method := req.Method
+	if method == "" {
+		method = "GET"
+	}
+	cc.closed = true // until the response head is read
+	if cc.lim.TimeoutMs <= 0 {
+		check writeStreamRequest(cc.rw, req, body, contentLength)
+		return cc.readStreamResp(req, method)
+	}
+	nursery (s) {
+		s.CancelAfter(cc.lim.TimeoutMs)
+		check writeStreamRequest(cc.rw, req, body, contentLength)
+		return cc.readStreamResp(req, method)
+	}
+}
+
+func (cc *ClientConn) readStreamResp(req *Request, method string) (*StreamResponse, error) {
+	for i := 0; i < 5; i++ {
+		resp := check ReadResponseHead(cc.r, method, cc.lim)
+		if resp.StatusCode < 100 || resp.StatusCode > 199 || resp.StatusCode == StatusSwitchingProtocols {
+			if resp.StatusCode == StatusSwitchingProtocols {
+				cc.upgraded = true
+				cc.closed = true
+				return resp, nil
+			}
+			cc.active = resp.Body
+			cc.closed = req.Close || resp.Close
+			return resp, nil
+		}
+	}
+	return nil, sgo.NewError("net/http: too many 1xx informational responses")
+}
+
+// Hijack takes over the buffered stream after a 101 Switching Protocols response from Do,
+// DoStream, or DoStreamRequest, preserving any bytes already buffered by the HTTP reader. It may
+// be called at most once; the caller still owns the underlying connection and closes it.
 func (cc *ClientConn) Hijack() (io.ReadWriter, error) {
 	if !cc.upgraded {
 		return nil, sgo.NewError("http: connection not upgraded")

@@ -1,5 +1,5 @@
 module example.com/net-shared-listener-accept
 
-sgo 0.35.0
+sgo 0.36.0
 grant listen unix:shared.sock
 grant connect unix:shared.sock

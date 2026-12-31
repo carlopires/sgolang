@@ -1772,3 +1772,27 @@ Context: WAL records, SSTable blocks, and B+tree pages require CRC32 checksums (
 Context: LSM-tree engines (such as BadgerDB/LevelDB/Pebble) compress SSTable blocks and value-log entries with Snappy block compression for low-latency reads and writes.
 
 **Decision.** Add `SGO-STD-047` (`std/compress/snappy`: `MaxEncodedLen`, `Encode`, `DecodedLen`, `Decode`) in pure S-Go using `std/encoding/binary` varints and `std/bits` wrapping hashes, supporting multi-64 KiB blocks, LZ77 hash-table matching, copy-1/copy-2/copy-4 decoding with overlapping run-length copies, and strict corruption and bounds rejection.
+
+## D231 — Confined file metadata (`Dir.Stat`, `File.Stat`, `sgo.FileInfo`) · APPROVED 2026-12-31 (user)
+
+Context: Storage gateways, backup tools, and cache managers need file size, directory classification, and modification timestamps (`mtime_ns`) without opening every file or resorting to unportable extended attributes (`xattrs`, which remain intentionally excluded from S-Go). The runtime already performs `fstatat`/`fstat` into `sgoStatBuf` on all three target platforms.
+
+**Decision.** Amend `SGO-FILE-002` (v8) and `SGO-FILE-003` (v6) to add plain shareable value struct `sgo.FileInfo{Size int, ModTimeNs int, IsDir bool}`, `(*sgo.Dir).Stat(path string) (sgo.FileInfo, error)` (`""` names the directory itself; symlinks fail `PathRejected`; FIFOs/sockets/devices fail `NotRegularFile`; permitted on read-only handles), and `(*sgo.File).Stat() (sgo.FileInfo, error)`. `Size` is the byte length for regular files and `0` for directories for portability across filesystems and `sgo lab`. In `sgo lab`, fake nodes track deterministic `ModTimeNs = (sgoLab.epoch + sgoLab.now) * 1_000_000` updated on creation, write, write-at, and truncate.
+
+## D232 — `std/crypto/blake3`: BLAKE3 hash, keyed MAC, KDF, and XOF · APPROVED 2026-12-31 (user)
+
+Context: Content-addressed object stores and storage gateways (such as `ustore-cstore`) use BLAKE3 commitments as object keys and verify every streamed PUT against BLAKE3.
+
+**Decision.** Add `SGO-STD-048` (`std/crypto/blake3`) in pure S-Go with zero TCB expansion: `Size` (32), `BlockSize` (64), `KeySize` (32), `Sum256`, `Sum512`, `DeriveKey`, `New() hash.Hash`, `NewHasher() *Hasher`, `NewKeyed(key) (*Hasher, error)`, `NewDeriveKey(context) *Hasher`, `Hasher` (`Write`, `Sum`, `Sum256`, `Reset`, `Size`, `BlockSize`, `XOF`), and seekable `XOF` (`Read`, `Seek`). Verified against the official BLAKE3 test vectors and independent reference implementation.
+
+## D233 — `std/net/http`: streaming client request uploads (`DoStreamRequest`) and zero-copy body writes · APPROVED 2026-12-31 (user)
+
+Context: Previously `std/net/http` supported streaming server request/response bodies and streaming client response bodies (`ClientConn.DoStream`), but client request bodies were buffered whole as a `string` and concatenated with headers in `Request.Write`, preventing constant-memory multi-megabyte HTTP uploads to cloud storage gateways (Google Drive, Azure Blob, etc.).
+
+**Decision.** Amend `SGO-STD-034` (v3) to add `(*ClientConn).DoStreamRequest(task *sgo.Context, req *Request, body io.Reader, contentLength int) (*StreamResponse, error)` supporting both fixed `Content-Length` streaming (`contentLength >= 0`, rejecting premature EOF or overflow) and `Transfer-Encoding: chunked` streaming (`contentLength < 0`) in 64 KiB chunks from any `io.Reader` (including `*sgo.File`, `*http.BodyReader`, or hashing tee readers), and update `Request.Write` and `Response.Write` to write headers and body in separate `io.WriteString` calls without concatenating the full body string.
+
+## D234 — Pure-S-Go crypto hot-path optimization (zero per-block heap allocations) · APPROVED 2026-12-31 (user)
+
+Context: Profiling `std/crypto/aes`, `std/crypto/cipher` (GCM), `std/crypto/sha256`, and `std/crypto/chacha20poly1305` revealed per-16-byte-block heap allocations (`make([]uint64, 8)`, `make([]byte, 16)`) in AES and GCM and variable-shift `bits.RotateLeft32` call overhead in SHA-256 and ChaCha20 hot loops.
+
+**Decision.** Rewrite AES and GCM block operations to use stack-allocated `[8]uint64` / `[16]byte` arrays and direct slice indexing for full blocks, inline constant-shift overflow-safe `uint64` rotations in SHA-256 and ChaCha20, use 64-bit word XOR in GCM CTR and ChaCha20, and eliminate full-block scratch copies in Poly1305, preserving constant-time behavior, bit-exact results, and zero TCB changes.

@@ -1,0 +1,51 @@
+package main
+
+import (
+	"sgo"
+	"std/bytes"
+	"std/crypto/blake3"
+	"std/encoding/hex"
+	"std/fmt"
+)
+
+func main(root *sgo.Context) error {
+	empty := blake3.Sum256(nil)
+	abc := blake3.Sum256([]byte("abc"))
+	sumOK := hex.EncodeToString(empty[:]) == "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262" &&
+		hex.EncodeToString(abc[:]) == "6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85"
+
+	in := make([]byte, 2049)
+	for i := 0; i < len(in); i++ {
+		in[i] = byte(i % 251)
+	}
+	want2049 := "5f4d72f40d7a5f82b15ca2b2e44b1de3c2ef86c426c95c1af0b6879522563030"
+	h := blake3.New()
+	_, _ = h.Write(in[:100])
+	_, _ = h.Write(in[100:1500])
+	_, _ = h.Write(in[1500:])
+	streamOK := hex.EncodeToString(h.Sum(nil)) == want2049
+
+	hh := blake3.NewHasher()
+	_, _ = hh.Write([]byte("abc"))
+	s512 := blake3.Sum512([]byte("abc"))
+	xof := hh.XOF()
+	buf := make([]byte, 96)
+	_ = check xof.Read(buf)
+	xof.Seek(32)
+	second := make([]byte, 32)
+	_ = check xof.Read(second)
+	xofOK := bytes.Equal(buf[:64], s512[:]) && bytes.Equal(second, buf[32:64])
+
+	key := []byte("whats the Elvish word for friend")
+	kh := check blake3.NewKeyed(key)
+	_, _ = kh.Write(in[:1025])
+	ks := kh.Sum256()
+	_, badKeyErr := blake3.NewKeyed([]byte("too-short"))
+	dk1 := blake3.DeriveKey("sgo-test-context", in[:100])
+	dh := blake3.NewDeriveKey("sgo-test-context")
+	_, _ = dh.Write(in[:100])
+	dk2 := dh.Sum256()
+	kdfOK := badKeyErr != nil && !bytes.Equal(ks[:], empty[:]) && bytes.Equal(dk1[:], dk2[:])
+
+	return fmt.Fprintf(root.Stdout(), "sum_ok=%t stream_ok=%t xof_ok=%t kdf_ok=%t\n", []any{sumOK, streamOK, xofOK, kdfOK})
+}

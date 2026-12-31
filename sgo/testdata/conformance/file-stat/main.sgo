@@ -1,0 +1,50 @@
+package main
+
+import (
+	"sgo"
+	"std/fmt"
+)
+
+func main(root *sgo.Context) error {
+	d := root.Dir("data")
+	_ = d.Remove("sub/obj.bin")
+	_ = d.Remove("sub")
+	check d.Mkdir("sub")
+	check d.WriteFile("sub/obj.bin", "hello-stat!")
+
+	fi := check d.Stat("sub/obj.bin")
+	fileOK := !fi.IsDir && fi.Size == 11 && fi.ModTimeNs > 0
+
+	di := check d.Stat("sub")
+	dirOK := di.IsDir && di.Size == 0 && di.ModTimeNs > 0
+
+	si := check d.Stat("")
+	selfOK := si.IsDir && si.Size == 0 && si.ModTimeNs > 0
+
+	sub := check d.Sub("sub")
+	subSelf := check sub.Stat("")
+	subFile := check sub.Stat("obj.bin")
+	subOK := subSelf.IsDir && subSelf.Size == 0 && !subFile.IsDir && subFile.Size == 11 && subFile.ModTimeNs == fi.ModTimeNs
+
+	fstatOK := false
+	nursery (n) {
+		f := check d.OpenRW(n, "sub/obj.bin")
+		fst := check f.Stat()
+		check f.Truncate(5)
+		fst2 := check f.Stat()
+		fstatOK = !fst.IsDir && fst.Size == 11 && fst.ModTimeNs == fi.ModTimeNs && fst2.Size == 5 && fst2.ModTimeNs >= fst.ModTimeNs
+		check f.Close()
+	}
+
+	ro := d.ReadOnly()
+	rfi := check ro.Stat("sub/obj.bin")
+	roOK := !rfi.IsDir && rfi.Size == 5 && rfi.ModTimeNs > 0
+
+	_, missErr := d.Stat("sub/does-not-exist")
+	missingOK := missErr != nil && sgo.NoEffect(missErr)
+
+	check d.Remove("sub/obj.bin")
+	check d.Remove("sub")
+	return fmt.Fprintf(root.Stdout(), "file_ok=%t dir_ok=%t self_ok=%t sub_ok=%t fstat_ok=%t ro_ok=%t missing_ok=%t\n",
+		[]any{fileOK, dirOK, selfOK, subOK, fstatOK, roOK, missingOK})
+}

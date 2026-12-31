@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "plan_version": "2.0",
-  "spec_version": "0.35.0",
+  "spec_version": "0.36.0",
   "status": "admitted_0.7.0",
   "warning": "Spec 0.7.0 admits every row marked 'admitted': its clauses are frozen, the toolchain implements and enforces them, and its acceptance cases have executed evidence (constitution §6, D83). Rows marked 'denied' stay rejected. Admission does not widen any row beyond its clauses; everything the clauses do not name is rejected.",
   "default_decision": "reject",
@@ -1043,7 +1043,7 @@
         "SGO-FILE-003",
         "SGO-FILE-004"
       ],
-      "normative_text_digest": "efb2c975b9791da817bf66dab6da89d1a3bf5cd2c878e38c93f1bb0584cee232",
+      "normative_text_digest": "f9afc146af1e8f49a374df2d9194940a3ab025e1ec185e5d2bf0d69eee03aa34",
       "admitted_in": [
         "0.7.0"
       ],
@@ -1059,8 +1059,8 @@
       "subset0": "denied",
       "clause_digests": {
         "SGO-FILE-001": "4c63d65dec0bd4ad5b94562d4f439c038b9bfe7121376cde4f703d2254fe3b0b",
-        "SGO-FILE-002": "33fa9127241728c7adaac6c71630c7784f655107c11823860f51fd7513576efb",
-        "SGO-FILE-003": "444e30c76ff5728623d4c1441880a155519bf1ba5e0a5d3304d7e28122e9393e",
+        "SGO-FILE-002": "adf8e54f04bd6ba614a3e2c76b2814edc1eb3dbc5ab4d3b782353b77b0ff9758",
+        "SGO-FILE-003": "3e8f0a400f8df1f0945b506463661ba2e286514dc53477d6570c17107dad4508",
         "SGO-FILE-004": "70776d402720f4e6e2c7ea3f27b6acc068980221674c26fe270f01d60be2792d"
       },
       "clause_status": {
@@ -1071,8 +1071,8 @@
       },
       "clause_versions": {
         "SGO-FILE-001": 2,
-        "SGO-FILE-002": 7,
-        "SGO-FILE-003": 5,
+        "SGO-FILE-002": 8,
+        "SGO-FILE-003": 6,
         "SGO-FILE-004": 2
       }
     },
@@ -1850,9 +1850,10 @@
         "SGO-STD-044",
         "SGO-STD-045",
         "SGO-STD-046",
-        "SGO-STD-047"
+        "SGO-STD-047",
+        "SGO-STD-048"
       ],
-      "normative_text_digest": "5189b40d2995c2e7cd385516aa1bb25ad17deb38b05fdd1b2683ed33cedfb036",
+      "normative_text_digest": "b50866253d67fc94fdb55ee563e4051479e5ae2e8eb7bcc5c759efcf1f1e4f00",
       "admitted_in": [
         "0.13.0"
       ],
@@ -1895,7 +1896,7 @@
         "SGO-STD-031": "ebcdffaee80800f7de1e48e277dddb1084fb143edbec3b95fead7a406cd142f3",
         "SGO-STD-032": "dba28b68e6078dbd77bb4f83a849e34dfac48b7fefad9e6a5913f90a229ff8a0",
         "SGO-STD-033": "eba048af690d0703a19e4fbcf262c52fc41f950c9d32c389e77d73d1916984d3",
-        "SGO-STD-034": "df00c890b96e7f68867a66acf001d8dc39405c5da851e8c379acd17b125af4f4",
+        "SGO-STD-034": "50b343a90797dd93ce5878fdae73f3bec227e0f17e477319c7341eb20ff924ca",
         "SGO-STD-035": "1d03659a30628a83656ae22389ac095a8ef132ac76085fd625913c17902295ca",
         "SGO-STD-036": "a5a80b867aaf0904aaa4c3f4e8b5f1d38dc86292bc5f30744a05cb8f5ab36e52",
         "SGO-STD-037": "f603609d53245f52e8c732a0fe647c8d3742d55dd4d306c15b2fdf8e37f7ee72",
@@ -1908,7 +1909,8 @@
         "SGO-STD-044": "f91da07df4dd874b502be7b57ec7690702efc87e378758d13385e2decea5c1da",
         "SGO-STD-045": "35e0ffadbf651918e07a5def083a3a0dd02d9149639ef02b5fd1206b1f68b3d1",
         "SGO-STD-046": "490359388e4f24323efb74f030a7a2e77074d941d612140537736a308d3cbb15",
-        "SGO-STD-047": "9d82a7e1a846b4af1bc1636bb7ad54abc212674d053248f5d106366142f27540"
+        "SGO-STD-047": "9d82a7e1a846b4af1bc1636bb7ad54abc212674d053248f5d106366142f27540",
+        "SGO-STD-048": "62dead91373a5b6c8452a743739111555014511d3370a81eaba395e4a2a7258a"
       },
       "clause_status": {
         "SGO-STD-001": "frozen",
@@ -1957,7 +1959,8 @@
         "SGO-STD-044": "frozen",
         "SGO-STD-045": "frozen",
         "SGO-STD-046": "frozen",
-        "SGO-STD-047": "frozen"
+        "SGO-STD-047": "frozen",
+        "SGO-STD-048": "frozen"
       },
       "clause_versions": {
         "SGO-STD-001": 2,
@@ -1993,7 +1996,7 @@
         "SGO-STD-031": 4,
         "SGO-STD-032": 1,
         "SGO-STD-033": 1,
-        "SGO-STD-034": 2,
+        "SGO-STD-034": 3,
         "SGO-STD-035": 1,
         "SGO-STD-036": 1,
         "SGO-STD-037": 2,
@@ -2006,10 +2009,11 @@
         "SGO-STD-044": 1,
         "SGO-STD-045": 1,
         "SGO-STD-046": 1,
-        "SGO-STD-047": 1
+        "SGO-STD-047": 1,
+        "SGO-STD-048": 1
       }
     }
   ],
   "subset0_definition": "SGO_DECISIONS.md (D01-D21 approved 2026-10-30) and SGO_SPEC_SUBSET0.md. 'partial' means only the constructs listed in SGO_SPEC_SUBSET0.md are candidates for admission; everything else in the family is denied. The subset0 field records the 0.1.0 scope; admission is the row status (0.7.0).",
-  "rows_digest": "94da9e957d2f22724857c71db1d44c1e5cc2f889697b5f78b9a95be063772e32"
+  "rows_digest": "32926e48e858440b30a648085f0ca2ab90fd9b374c2b3b177de49e2a883772da"
 }

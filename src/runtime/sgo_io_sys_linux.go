@@ -230,6 +230,13 @@ func sgoCloseFD(fd int32) int32 {
 // sgoStatSize is st_size (int64 at 48 on linux/amd64 and linux/arm64).
 func sgoStatSize(b *sgoStatBuf) int64 { return *(*int64)(unsafe.Pointer(&b[48])) }
 
+// sgoStatMtimeNs is st_mtim (Timespec{Sec, Nsec} at 88..103 on linux/amd64 and linux/arm64).
+func sgoStatMtimeNs(b *sgoStatBuf) int64 {
+	sec := *(*int64)(unsafe.Pointer(&b[88]))
+	nsec := *(*int64)(unsafe.Pointer(&b[96]))
+	return sec*1_000_000_000 + nsec
+}
+
 // Terminal ioctls (D178): TCGETS reads the termios, TIOCGWINSZ the window size.
 const (
 	sgoTIOCGETA   = 0x5401

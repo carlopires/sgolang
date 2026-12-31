@@ -1438,6 +1438,30 @@
       "blockers": [],
       "commit": "w41",
       "completion_note": "Frozen spec 0.35.0 (D227-D230): added Dir.OpenRW, File.ReadAt, File.WriteAt, File.Truncate, Dir.Lock, scoped *sgo.FileLock, and sgo.IsLocked (production + lab); added unsigned/signed varints to std/encoding/binary (SGO-STD-014 v2), std/hash/crc32 (SGO-STD-045), std/hash/fnv (SGO-STD-046), and pure-S-Go std/compress/snappy (SGO-STD-047). Verified via full 47-step EC2 linux/amd64 spot gate."
+    },
+    {
+      "id": "W42",
+      "title": "Storage gateway & crypto throughput foundations: Dir.Stat/File.Stat, std/crypto/blake3, http.ClientConn.DoStreamRequest, and pure-S-Go crypto speedups",
+      "depends_on": [
+        "W41"
+      ],
+      "risk": "medium",
+      "status": "passed",
+      "plan_section": "sgo/docs/w42-plan.md (D231-D234)",
+      "deliverables": [
+        "Confined file metadata (SGO-FILE-002 v8, SGO-FILE-003 v6, D231): sgo.FileInfo{Size, ModTimeNs, IsDir}, Dir.Stat, and File.Stat in production and sgo lab",
+        "std/crypto/blake3 (SGO-STD-048, D232): pure-S-Go BLAKE3 hash, keyed MAC, KDF, and seekable XOF",
+        "std/net/http streaming client uploads (SGO-STD-034 v3, D233): ClientConn.DoStreamRequest (fixed Content-Length and chunked) and zero-copy Request/Response body writes",
+        "Pure-S-Go crypto hot-path optimization (D234): zero per-block heap allocations in aes/gcm and fast constant-shift loops in sha256/chacha20poly1305, plus EC2 throughput benchmark",
+        "Runtime tests, stdlib package tests, 4 new conformance fixtures, spec 0.36.0 freeze, and full EC2 linux/amd64 spot gate"
+      ],
+      "acceptance_case_ids": [],
+      "evidence": [
+        "sgo/evidence/w42/README.md"
+      ],
+      "blockers": [],
+      "commit": "w42",
+      "completion_note": "Frozen spec 0.36.0 (D231-D234): added Dir.Stat, File.Stat, and sgo.FileInfo (production + lab); added pure-S-Go std/crypto/blake3 (SGO-STD-048); added ClientConn.DoStreamRequest and zero-copy body writes to std/net/http (SGO-STD-034 v3); optimized aes, gcm, sha256, and chacha20poly1305 hot paths with EC2 throughput benchmarks. Verified via full EC2 linux/amd64 spot gate."
     }
   ],
   "language_policy": "One specification-defined S-Go language; no Go compatibility path. Bare go rejected; explicit nursery capabilities; missing contracts rejected transitively. Host/reference tools are external build dependencies.",

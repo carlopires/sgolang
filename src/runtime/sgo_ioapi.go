@@ -68,6 +68,12 @@ func sgo_dirGrant(name string) (g int, ro, ok bool) {
 //go:linkname sgo_dirIsDir sgo.runtime_dirIsDir
 func sgo_dirIsDir(g int, path string) error { return sgoIOResult(sgoDirIsDir(g, path), "Dir.Sub") }
 
+//go:linkname sgo_dirStat sgo.runtime_dirStat
+func sgo_dirStat(g int, path string) (int, int, bool, error) {
+	sz, mt, isDir, e := sgoDirStat(g, path)
+	return sz, mt, isDir, sgoIOResult(e, "Dir.Stat")
+}
+
 //go:linkname sgo_dirMkdir sgo.runtime_dirMkdir
 func sgo_dirMkdir(g int, path string) error { return sgoIOResult(sgoDirMkdir(g, path), "Dir.Mkdir") }
 
@@ -190,6 +196,12 @@ func sgo_ioWrite(h unsafe.Pointer, s string) (int, error) {
 func sgo_fileSize(h unsafe.Pointer) (int, error) {
 	n, e := sgoFileSize((*sgoHandle)(h))
 	return n, sgoIOResult(e, "File.Size")
+}
+
+//go:linkname sgo_fileStat sgo.runtime_fileStat
+func sgo_fileStat(h unsafe.Pointer) (int, int, bool, error) {
+	sz, mt, isDir, e := sgoFileStat((*sgoHandle)(h))
+	return sz, mt, isDir, sgoIOResult(e, "File.Stat")
 }
 
 //go:linkname sgo_fileSync sgo.runtime_fileSync

@@ -220,6 +220,16 @@ func sgoCloseFD(fd int32) int32 {
 // sgoStatSize is st_size (int64 at 96: after the four timespecs).
 func sgoStatSize(b *sgoStatBuf) int64 { return *(*int64)(unsafe.Pointer(&b[96])) }
 
+// sgoStatMode is st_mode (uint16 at 4 on darwin/arm64).
+func sgoStatMode(b *sgoStatBuf) uint32 { return uint32(*(*uint16)(unsafe.Pointer(&b[4]))) }
+
+// sgoStatMtimeNs is st_mtimespec (Timespec{Sec, Nsec} at 48..63 on darwin/arm64).
+func sgoStatMtimeNs(b *sgoStatBuf) int64 {
+	sec := *(*int64)(unsafe.Pointer(&b[48]))
+	nsec := *(*int64)(unsafe.Pointer(&b[56]))
+	return sec*1_000_000_000 + nsec
+}
+
 // Terminal ioctls (D178): TIOCGETA reads the termios, TIOCGWINSZ the window size.
 const (
 	sgoTIOCGETA   = 0x40487413

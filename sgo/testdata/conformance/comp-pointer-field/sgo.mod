@@ -1,3 +1,3 @@
 module example.com/comp-pointer-field
 
-sgo 0.35.0
+sgo 0.36.0

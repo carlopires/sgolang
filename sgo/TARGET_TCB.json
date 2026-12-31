@@ -1,8 +1,8 @@
 {
  "schema_version": 1,
  "clause": "SGO-TCB-002",
- "spec_version": "0.35.0",
- "allowlist_digest": "e9178d58dabc74e20b45a3c73ddc2d93d4519472dd019e6108e586695c977e64",
+ "spec_version": "0.36.0",
+ "allowlist_digest": "a88805961ba5d6387ffe9aeeb1214858cdbb849335d28af765f450f6129be45f",
  "approval": {
   "decision": "Runtime admitted as trusted target code by exact source identity",
   "approved_by": "user",
@@ -4547,12 +4547,12 @@
   },
   {
    "path": "src/runtime/sgo_io.go",
-   "sha256": "2c29bf2256a2de3d4ec9fe06101498f70b78ca45e3c0a56ab88db9755a913ef2",
+   "sha256": "57bc8cadecc42dcd6fca31fd7f296f8b2c6dfcc17543a3b2d62520a5327cb4df",
    "upstream_identical": false
   },
   {
    "path": "src/runtime/sgo_io_sys_darwin.go",
-   "sha256": "b73750a196a1ed0da9827ae1e719982749f08a26e56f898c090017487851381b",
+   "sha256": "9eea50526336e93b2768c397811adb6727e36125c1a5077406ecd302326f7097",
    "upstream_identical": false
   },
   {
@@ -4562,7 +4562,7 @@
   },
   {
    "path": "src/runtime/sgo_io_sys_linux.go",
-   "sha256": "02541b39e44bb7b13aec83da28274e27205eb2decc73d72dcb11b579efda2894",
+   "sha256": "2bea1d57785487383d6f3c60cfc84eaf79f8bbb341422d12aaf07626edbf2868",
    "upstream_identical": false
   },
   {
@@ -4577,27 +4577,27 @@
   },
   {
    "path": "src/runtime/sgo_io_sys_other.go",
-   "sha256": "08add8bb85c90c895bf5bb6766c667859a024965a41cca9954af34566db39790",
+   "sha256": "288929f1cb053f552c39f56b95db6a455a974ad1299f527069b5cb4aa005b7bc",
    "upstream_identical": false
   },
   {
    "path": "src/runtime/sgo_ioapi.go",
-   "sha256": "de05632fa6d89587fa51bf2ca91318f8440978dbdb7e1d349d3b07a3f7abe790",
+   "sha256": "866eea931bd2c6ea555a1422e3959b20021fecae5cf60cc6f881ea09cd6acf92",
    "upstream_identical": false
   },
   {
    "path": "src/runtime/sgo_iodir.go",
-   "sha256": "47f57adcd03c340e77a3edbc2cb0456c6c154b17fecea27adc492f73d63e5110",
+   "sha256": "c9d3f12ca7da957241d5538b1f838225fe41b36de57c8b3128db7979a764f6d8",
    "upstream_identical": false
   },
   {
    "path": "src/runtime/sgo_iofake.go",
-   "sha256": "883fe7a2b27b252a5301447961981e8cb9e8905217b7b7650166b320c46b0c95",
+   "sha256": "514a66f6829916ffbe8095754fa5d754ab6af1d45b4afd30c0a1c210cc0b381b",
    "upstream_identical": false
   },
   {
    "path": "src/runtime/sgo_iogrant.go",
-   "sha256": "bf1242f3207feb3678994f3333cebc43ee3c8399797f6ab7ce99f684a5dc2049",
+   "sha256": "ebf3a1db9cf58a97e4cc1b2536286b88661127a27f4908f162eea30c4222235d",
    "upstream_identical": false
   },
   {
@@ -5882,7 +5882,7 @@
   },
   {
    "path": "src/sgo/io.go",
-   "sha256": "8c2b8c24c41ea3a46dd499e928b2f302324b863b90f3c740f0e1516c7f3ae3d3",
+   "sha256": "e2b7c134132b581e9981ea5b3221a0894853ba5337a8efe270d5f68977e63295",
    "upstream_identical": false
   },
   {

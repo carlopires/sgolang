@@ -1,0 +1,74 @@
+package main
+
+import (
+	"sgo"
+	"std/crypto/blake3"
+	"std/encoding/hex"
+	"std/fmt"
+	"std/io"
+	"std/net/http"
+)
+
+type hashHandler struct{}
+
+func (hashHandler) ServeHTTPStream(task *sgo.Context, w *http.ResponseWriter, req *http.StreamRequest) error {
+	h := blake3.NewHasher()
+	for {
+		chunk, err := req.Body.Read(8192)
+		if len(chunk) > 0 {
+			_, _ = h.Write([]byte(chunk))
+		}
+		if err != nil {
+			if io.IsEOF(err) {
+				break
+			}
+			return err
+		}
+	}
+	sum := h.Sum256()
+	w.Header().Set("Content-Type", "text/plain")
+	check w.WriteHeader(http.StatusOK)
+	return io.WriteString(w, hex.EncodeToString(sum[:]))
+}
+
+func main(root *sgo.Context) error {
+	d := root.Dir("data")
+	payload := make([]byte, 150000)
+	for i := 0; i < len(payload); i++ {
+		payload[i] = byte((i * 31) % 251)
+	}
+	wantSum := blake3.Sum256(payload)
+	wantHex := hex.EncodeToString(wantSum[:])
+	check d.WriteFile("blob.bin", string(payload))
+
+	fixedOK := false
+	chunkedOK := false
+	nursery (n) {
+		ln := check n.Listen("127.0.0.1:0")
+		addr := check ln.Addr()
+		n.Spawn(func(t *sgo.Context) error {
+			_ = http.ServeStream(t, ln, hashHandler{}, http.DefaultLimits())
+			return nil
+		})
+
+		conn := check n.Dial(addr)
+		lim := http.DefaultLimits()
+		lim.BodyBytes = -1
+		cc := http.NewClientConn(conn, lim)
+
+		f1 := check d.Open(n, "blob.bin")
+		sr1 := check cc.DoStreamRequest(root, &http.Request{Method: "PUT", Target: "/fixed", Host: addr}, f1, len(payload))
+		b1 := check sr1.Body.ReadAll()
+		fixedOK = sr1.StatusCode == http.StatusOK && b1 == wantHex
+
+		f2 := check d.Open(n, "blob.bin")
+		sr2 := check cc.DoStreamRequest(root, &http.Request{Method: "PUT", Target: "/chunked", Host: addr}, f2, -1)
+		b2 := check sr2.Body.ReadAll()
+		chunkedOK = sr2.StatusCode == http.StatusOK && b2 == wantHex
+
+		n.Cancel()
+	}
+
+	_ = d.Remove("blob.bin")
+	return fmt.Fprintf(root.Stdout(), "fixed_ok=%t chunked_ok=%t\n", []any{fixedOK, chunkedOK})
+}

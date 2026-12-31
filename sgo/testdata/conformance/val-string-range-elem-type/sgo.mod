@@ -1,3 +1,3 @@
 module example.com/val-string-range-elem-type
 
-sgo 0.35.0
+sgo 0.36.0

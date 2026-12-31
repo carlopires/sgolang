@@ -1,0 +1,10 @@
+{
+ "kind": "run",
+ "clauses": [
+  "SGO-FILE-002",
+  "SGO-FILE-003"
+ ],
+ "exit": 0,
+ "stdout": "file_ok=true dir_ok=true self_ok=true sub_ok=true fstat_ok=true ro_ok=true missing_ok=true\n",
+ "note": "D231: Dir.Stat and File.Stat report Size, ModTimeNs, and IsDir on regular files, subdirectories, ReadOnly/Sub handles, and open File handles."
+}

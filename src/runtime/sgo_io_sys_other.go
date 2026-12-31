@@ -43,7 +43,8 @@ const sgoEAGAIN_RESOLVE, sgoEXDEV = -1, 18
 
 func sgoClearNonblock(fd int32) {}
 
-func sgoStatSize(b *sgoStatBuf) int64 { return 0 }
+func sgoStatSize(b *sgoStatBuf) int64    { return 0 }
+func sgoStatMtimeNs(b *sgoStatBuf) int64 { return 0 }
 
 const (
 	sgoAF_INET, sgoAF_INET6                                           = 2, 10

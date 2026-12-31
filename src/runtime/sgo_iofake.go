@@ -10,10 +10,18 @@
 package runtime
 
 type sgoFakeNode struct {
-	dir    bool
-	locked bool
-	data   []byte
-	kids   []sgoFakeEntry // directories: entries in creation order
+	dir       bool
+	locked    bool
+	modTimeNs int64
+	data      []byte
+	kids      []sgoFakeEntry // directories: entries in creation order
+}
+
+func sgoLabNowNs() int64 {
+	if sgoLab == nil {
+		return 0
+	}
+	return (sgoLab.epoch + sgoLab.now) * 1_000_000
 }
 
 type sgoFakeEntry struct {
@@ -79,6 +87,21 @@ func sgoFakeIsDir(g int, path string) *sgoIOErr {
 	return nil
 }
 
+func sgoFakeStat(g int, path string) (int, int, bool, *sgoIOErr) {
+	_, _, n, e := sgoFakeWalk(g, path)
+	switch {
+	case e != nil:
+		return 0, 0, false, e
+	case n == nil:
+		return 0, 0, false, &sgoIOErr{kind: "NotFound"}
+	}
+	sz := 0
+	if !n.dir {
+		sz = len(n.data)
+	}
+	return sz, int(n.modTimeNs), n.dir, nil
+}
+
 func sgoFakeMkdir(g int, path string) *sgoIOErr {
 	p, last, n, e := sgoFakeWalk(g, path)
 	switch {
@@ -89,7 +112,9 @@ func sgoFakeMkdir(g int, path string) *sgoIOErr {
 	case n != nil:
 		return &sgoIOErr{kind: "Exists"}
 	}
-	p.kids = append(p.kids, sgoFakeEntry{last, &sgoFakeNode{dir: true}})
+	now := sgoLabNowNs()
+	p.modTimeNs = now
+	p.kids = append(p.kids, sgoFakeEntry{last, &sgoFakeNode{dir: true, modTimeNs: now}})
 	return nil
 }
 
@@ -222,10 +247,13 @@ func sgoFakeOpen(g int, path string, mode int) (*sgoHandle, *sgoIOErr) {
 	case n == nil && mode == sgoOpenRead:
 		return nil, &sgoIOErr{kind: "NotFound"}
 	case n == nil:
-		n = &sgoFakeNode{}
+		now := sgoLabNowNs()
+		n = &sgoFakeNode{modTimeNs: now}
+		p.modTimeNs = now
 		p.kids = append(p.kids, sgoFakeEntry{last, n})
 	case mode == sgoOpenCreate:
 		n.data = nil // truncate
+		n.modTimeNs = sgoLabNowNs()
 	}
 	h := sgoHandleNew(sgoHFile, -1, path)
 	h.read = mode != sgoOpenCreate
@@ -309,6 +337,7 @@ func sgoFakeWrite(h *sgoHandle, s string) (int, *sgoIOErr) {
 		}
 		n := copy(f.node.data[f.off:], chunk)
 		f.node.data = append(f.node.data, chunk[n:]...)
+		f.node.modTimeNs = sgoLabNowNs()
 		f.off += len(chunk)
 		done += len(chunk)
 	}
@@ -330,6 +359,7 @@ func sgoFakeWriteAt(h *sgoHandle, off int, s string) (int, *sgoIOErr) {
 		}
 		n := copy(f.node.data[pos:], chunk)
 		f.node.data = append(f.node.data, chunk[n:]...)
+		f.node.modTimeNs = sgoLabNowNs()
 		done += len(chunk)
 	}
 	return done, nil
@@ -343,5 +373,6 @@ func sgoFakeTruncate(h *sgoHandle, size int) *sgoIOErr {
 	} else if size > len(n.data) {
 		n.data = append(n.data, make([]byte, size-len(n.data))...)
 	}
+	n.modTimeNs = sgoLabNowNs()
 	return nil
 }

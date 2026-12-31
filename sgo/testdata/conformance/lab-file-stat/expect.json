@@ -1,0 +1,15 @@
+{
+ "kind": "lab",
+ "clauses": [
+  "SGO-FILE-002",
+  "SGO-FILE-003"
+ ],
+ "exit": 0,
+ "sweep": {
+  "seeds": "0..7",
+  "outcomes": [
+   "stat_ok=true mtime_delta_ok=true\n"
+  ]
+ },
+ "note": "D231: deterministic 8-seed lab sweep verifying Dir.Stat and File.Stat Size, IsDir, and exact virtual ModTimeNs progression across Sleep."
+}

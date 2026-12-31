@@ -97,6 +97,45 @@ func sgoDirIsDir(g int, path string) *sgoIOErr {
 	return nil
 }
 
+// sgoDirStat returns the size, modification time (Unix nanoseconds), and directory flag for path
+// in grant g ("" names the grant directory itself) without following symlinks (D231).
+func sgoDirStat(g int, path string) (int, int, bool, *sgoIOErr) {
+	if sgoLab != nil {
+		return sgoFakeStat(g, path)
+	}
+	root, e := sgoDirBegin(g)
+	if e != nil {
+		return 0, 0, false, e
+	}
+	var st sgoStatBuf
+	if path == "" {
+		if r := sgoFstat(root, &st); r < 0 {
+			return 0, 0, false, &sgoIOErr{kind: sgoErrKind(r)}
+		}
+		return 0, int(sgoStatMtimeNs(&st)), true, nil
+	}
+	fd, name, e := sgoDirParent(root, path)
+	if e != nil {
+		return 0, 0, false, e
+	}
+	defer sgoDirParentDone(root, fd)
+	if r := sgoFstatat(fd, name, &st, sgoAT_SYMLINK_NOFOLLOW); r < 0 {
+		return 0, 0, false, &sgoIOErr{kind: sgoErrKind(r)}
+	}
+	_, _, isDir, isLink := sgoStatID(&st)
+	if isLink {
+		return 0, 0, false, &sgoIOErr{kind: "PathRejected"}
+	}
+	if !isDir && sgoStatMode(&st)&0xF000 != 0x8000 {
+		return 0, 0, false, &sgoIOErr{kind: "NotRegularFile"}
+	}
+	sz := 0
+	if !isDir {
+		sz = int(sgoStatSize(&st))
+	}
+	return sz, int(sgoStatMtimeNs(&st)), isDir, nil
+}
+
 // sgoDirMkdir creates directory path in grant g.
 func sgoDirMkdir(g int, path string) *sgoIOErr {
 	if sgoLab != nil {

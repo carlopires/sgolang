@@ -1,3 +1,3 @@
 module example.com/native-cancel-child-failure-primary
 
-sgo 0.35.0
+sgo 0.36.0

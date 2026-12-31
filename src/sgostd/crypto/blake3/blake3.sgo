@@ -1,0 +1,520 @@
+// Copyright 2026 The S-Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+// Package blake3 implements the BLAKE3 cryptographic hash function, keyed MAC,
+// key derivation function (KDF), and extendable-output function (XOF) of the
+// BLAKE3 specification (SGO-STD-048, D232). No branch or table index depends on
+// the secret key or hashed data.
+package blake3
+
+import (
+	"std/encoding/binary"
+	"std/errors"
+	"std/hash"
+)
+
+const (
+	// Size is the default BLAKE3 digest length in bytes (256 bits).
+	Size = 32
+	// BlockSize is the compression input block size in bytes.
+	BlockSize = 64
+	// KeySize is the required key length in bytes for NewKeyed.
+	KeySize = 32
+
+	chunkLen = 1024
+
+	flagChunkStart        uint32 = 1 << 0
+	flagChunkEnd          uint32 = 1 << 1
+	flagParent            uint32 = 1 << 2
+	flagRoot              uint32 = 1 << 3
+	flagKeyedHash         uint32 = 1 << 4
+	flagDeriveKeyContext  uint32 = 1 << 5
+	flagDeriveKeyMaterial uint32 = 1 << 6
+
+	iv0 uint32 = 0x6A09E667
+	iv1 uint32 = 0xBB67AE85
+	iv2 uint32 = 0x3C6EF372
+	iv3 uint32 = 0xA54FF53A
+	iv4 uint32 = 0x510E527F
+	iv5 uint32 = 0x9B05688C
+	iv6 uint32 = 0x1F83D9AB
+	iv7 uint32 = 0x5BE0CD19
+
+	m32 uint64 = 0xffffffff
+)
+
+func ivWords() [8]uint32 {
+	return [8]uint32{iv0, iv1, iv2, iv3, iv4, iv5, iv6, iv7}
+}
+
+func add32(a, b uint32) uint32 {
+	return uint32((uint64(a) + uint64(b)) & m32)
+}
+
+func add32x3(a, b, c uint32) uint32 {
+	return uint32((uint64(a) + uint64(b) + uint64(c)) & m32)
+}
+
+func rotr16(x uint32) uint32 {
+	return uint32((uint64(x)>>16 | uint64(x)<<16) & m32)
+}
+
+func rotr12(x uint32) uint32 {
+	return uint32((uint64(x)>>12 | uint64(x)<<20) & m32)
+}
+
+func rotr8(x uint32) uint32 {
+	return uint32((uint64(x)>>8 | uint64(x)<<24) & m32)
+}
+
+func rotr7(x uint32) uint32 {
+	return uint32((uint64(x)>>7 | uint64(x)<<25) & m32)
+}
+
+func g(v *[16]uint32, a, b, c, d int, mx, my uint32) {
+	va := add32x3(v[a], v[b], mx)
+	vd := rotr16(v[d] ^ va)
+	vc := add32(v[c], vd)
+	vb := rotr12(v[b] ^ vc)
+	va = add32x3(va, vb, my)
+	vd = rotr8(vd ^ va)
+	vc = add32(vc, vd)
+	vb = rotr7(vb ^ vc)
+	v[a] = va
+	v[b] = vb
+	v[c] = vc
+	v[d] = vd
+}
+
+func compress(cv *[8]uint32, m *[16]uint32, counter uint64, blockLen uint32, flags uint32) [16]uint32 {
+	v := [16]uint32{
+		cv[0], cv[1], cv[2], cv[3],
+		cv[4], cv[5], cv[6], cv[7],
+		iv0, iv1, iv2, iv3,
+		uint32(counter & m32), uint32(counter >> 32), blockLen, flags,
+	}
+
+	// Round 0: 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15
+	g(&v, 0, 4, 8, 12, m[0], m[1])
+	g(&v, 1, 5, 9, 13, m[2], m[3])
+	g(&v, 2, 6, 10, 14, m[4], m[5])
+	g(&v, 3, 7, 11, 15, m[6], m[7])
+	g(&v, 0, 5, 10, 15, m[8], m[9])
+	g(&v, 1, 6, 11, 12, m[10], m[11])
+	g(&v, 2, 7, 8, 13, m[12], m[13])
+	g(&v, 3, 4, 9, 14, m[14], m[15])
+
+	// Round 1: 2 6 3 10 7 0 4 13 1 11 12 5 9 14 15 8
+	g(&v, 0, 4, 8, 12, m[2], m[6])
+	g(&v, 1, 5, 9, 13, m[3], m[10])
+	g(&v, 2, 6, 10, 14, m[7], m[0])
+	g(&v, 3, 7, 11, 15, m[4], m[13])
+	g(&v, 0, 5, 10, 15, m[1], m[11])
+	g(&v, 1, 6, 11, 12, m[12], m[5])
+	g(&v, 2, 7, 8, 13, m[9], m[14])
+	g(&v, 3, 4, 9, 14, m[15], m[8])
+
+	// Round 2: 3 4 10 12 13 2 7 14 6 5 9 0 11 15 8 1
+	g(&v, 0, 4, 8, 12, m[3], m[4])
+	g(&v, 1, 5, 9, 13, m[10], m[12])
+	g(&v, 2, 6, 10, 14, m[13], m[2])
+	g(&v, 3, 7, 11, 15, m[7], m[14])
+	g(&v, 0, 5, 10, 15, m[6], m[5])
+	g(&v, 1, 6, 11, 12, m[9], m[0])
+	g(&v, 2, 7, 8, 13, m[11], m[15])
+	g(&v, 3, 4, 9, 14, m[8], m[1])
+
+	// Round 3: 10 7 12 9 14 3 13 15 4 0 11 2 5 8 1 6
+	g(&v, 0, 4, 8, 12, m[10], m[7])
+	g(&v, 1, 5, 9, 13, m[12], m[9])
+	g(&v, 2, 6, 10, 14, m[14], m[3])
+	g(&v, 3, 7, 11, 15, m[13], m[15])
+	g(&v, 0, 5, 10, 15, m[4], m[0])
+	g(&v, 1, 6, 11, 12, m[11], m[2])
+	g(&v, 2, 7, 8, 13, m[5], m[8])
+	g(&v, 3, 4, 9, 14, m[1], m[6])
+
+	// Round 4: 12 13 9 11 15 10 14 8 7 2 5 3 0 1 6 4
+	g(&v, 0, 4, 8, 12, m[12], m[13])
+	g(&v, 1, 5, 9, 13, m[9], m[11])
+	g(&v, 2, 6, 10, 14, m[15], m[10])
+	g(&v, 3, 7, 11, 15, m[14], m[8])
+	g(&v, 0, 5, 10, 15, m[7], m[2])
+	g(&v, 1, 6, 11, 12, m[5], m[3])
+	g(&v, 2, 7, 8, 13, m[0], m[1])
+	g(&v, 3, 4, 9, 14, m[6], m[4])
+
+	// Round 5: 9 14 11 5 8 12 15 1 13 3 0 10 2 6 4 7
+	g(&v, 0, 4, 8, 12, m[9], m[14])
+	g(&v, 1, 5, 9, 13, m[11], m[5])
+	g(&v, 2, 6, 10, 14, m[8], m[12])
+	g(&v, 3, 7, 11, 15, m[15], m[1])
+	g(&v, 0, 5, 10, 15, m[13], m[3])
+	g(&v, 1, 6, 11, 12, m[0], m[10])
+	g(&v, 2, 7, 8, 13, m[2], m[6])
+	g(&v, 3, 4, 9, 14, m[4], m[7])
+
+	// Round 6: 11 15 5 0 1 9 8 6 14 10 2 12 3 4 7 13
+	g(&v, 0, 4, 8, 12, m[11], m[15])
+	g(&v, 1, 5, 9, 13, m[5], m[0])
+	g(&v, 2, 6, 10, 14, m[1], m[9])
+	g(&v, 3, 7, 11, 15, m[8], m[6])
+	g(&v, 0, 5, 10, 15, m[14], m[10])
+	g(&v, 1, 6, 11, 12, m[2], m[12])
+	g(&v, 2, 7, 8, 13, m[3], m[4])
+	g(&v, 3, 4, 9, 14, m[7], m[13])
+
+	for i := 0; i < 8; i++ {
+		v[i] = v[i] ^ v[i+8]
+		v[i+8] = v[i+8] ^ cv[i]
+	}
+	return v
+}
+
+func first8(v [16]uint32) [8]uint32 {
+	return [8]uint32{v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7]}
+}
+
+func bytesToWords16(b []byte) [16]uint32 {
+	w := [16]uint32{}
+	for i := 0; i < 16; i++ {
+		w[i] = binary.LittleEndian.Uint32(b[4*i : 4*i+4])
+	}
+	return w
+}
+
+func bytesToWords8(b []byte) [8]uint32 {
+	w := [8]uint32{}
+	for i := 0; i < 8; i++ {
+		w[i] = binary.LittleEndian.Uint32(b[4*i : 4*i+4])
+	}
+	return w
+}
+
+type output struct {
+	inputCV  [8]uint32
+	block    [16]uint32
+	counter  uint64
+	blockLen uint32
+	flags    uint32
+}
+
+func (o output) chainingValue() [8]uint32 {
+	return first8(compress(&o.inputCV, &o.block, o.counter, o.blockLen, o.flags))
+}
+
+func (o output) rootBlock(blockCounter uint64) [BlockSize]byte {
+	words := compress(&o.inputCV, &o.block, blockCounter, o.blockLen, o.flags|flagRoot)
+	out := [BlockSize]byte{}
+	for i := 0; i < 16; i++ {
+		binary.LittleEndian.PutUint32(out[4*i:4*i+4], words[i])
+	}
+	return out
+}
+
+func parentOutput(leftCV, rightCV, keyWords [8]uint32, flags uint32) output {
+	block := [16]uint32{
+		leftCV[0], leftCV[1], leftCV[2], leftCV[3],
+		leftCV[4], leftCV[5], leftCV[6], leftCV[7],
+		rightCV[0], rightCV[1], rightCV[2], rightCV[3],
+		rightCV[4], rightCV[5], rightCV[6], rightCV[7],
+	}
+	return output{
+		inputCV:  keyWords,
+		block:    block,
+		counter:  0,
+		blockLen: BlockSize,
+		flags:    flagParent | flags,
+	}
+}
+
+func parentCV(leftCV, rightCV, keyWords [8]uint32, flags uint32) [8]uint32 {
+	return parentOutput(leftCV, rightCV, keyWords, flags).chainingValue()
+}
+
+type chunkState struct {
+	cv               [8]uint32
+	chunkCounter     uint64
+	buf              [BlockSize]byte
+	bufLen           int
+	blocksCompressed int
+	flags            uint32
+}
+
+func newChunkState(keyWords [8]uint32, chunkCounter uint64, flags uint32) chunkState {
+	return chunkState{
+		cv:           keyWords,
+		chunkCounter: chunkCounter,
+		flags:        flags,
+	}
+}
+
+func (cs *chunkState) len() int {
+	return BlockSize*cs.blocksCompressed + cs.bufLen
+}
+
+func (cs *chunkState) startFlag() uint32 {
+	if cs.blocksCompressed == 0 {
+		return flagChunkStart
+	}
+	return 0
+}
+
+func (cs *chunkState) update(input []byte) {
+	for len(input) > 0 {
+		if cs.bufLen == BlockSize {
+			m := bytesToWords16(cs.buf[:])
+			cs.cv = first8(compress(&cs.cv, &m, cs.chunkCounter, BlockSize, cs.flags|cs.startFlag()))
+			cs.blocksCompressed++
+			cs.bufLen = 0
+		}
+		// Fast path: compress aligned full blocks directly without copying into buf
+		// while always leaving the final byte of the chunk buffered for chunkEnd.
+		if cs.bufLen == 0 {
+			for len(input) > BlockSize && cs.blocksCompressed < 15 {
+				m := bytesToWords16(input[:BlockSize])
+				cs.cv = first8(compress(&cs.cv, &m, cs.chunkCounter, BlockSize, cs.flags|cs.startFlag()))
+				cs.blocksCompressed++
+				input = input[BlockSize:]
+			}
+		}
+		want := BlockSize - cs.bufLen
+		if want > len(input) {
+			want = len(input)
+		}
+		copy(cs.buf[cs.bufLen:cs.bufLen+want], input[:want])
+		cs.bufLen += want
+		input = input[want:]
+	}
+}
+
+func (cs *chunkState) output() output {
+	padded := [BlockSize]byte{}
+	copy(padded[:], cs.buf[:cs.bufLen])
+	return output{
+		inputCV:  cs.cv,
+		block:    bytesToWords16(padded[:]),
+		counter:  cs.chunkCounter,
+		blockLen: uint32(cs.bufLen),
+		flags:    cs.flags | cs.startFlag() | flagChunkEnd,
+	}
+}
+
+// compressFullChunk hashes a complete 1024-byte chunk directly into its chaining value.
+func compressFullChunk(keyWords [8]uint32, chunkCounter uint64, flags uint32, chunk []byte) [8]uint32 {
+	cv := keyWords
+	for i := 0; i < 16; i++ {
+		m := bytesToWords16(chunk[i*BlockSize : (i+1)*BlockSize])
+		f := flags
+		if i == 0 {
+			f = f | flagChunkStart
+		} else if i == 15 {
+			f = f | flagChunkEnd
+		}
+		cv = first8(compress(&cv, &m, chunkCounter, BlockSize, f))
+	}
+	return cv
+}
+
+// Hasher computes streaming BLAKE3 hashes, keyed MACs, derived keys, and XOF
+// output. It implements std/hash.Hash (32-byte default output).
+type Hasher struct {
+	chunk      chunkState
+	keyWords   [8]uint32
+	cvStack    [54][8]uint32
+	cvStackLen int
+	flags      uint32
+}
+
+func newInternal(keyWords [8]uint32, flags uint32) *Hasher {
+	return &Hasher{
+		chunk:    newChunkState(keyWords, 0, flags),
+		keyWords: keyWords,
+		flags:    flags,
+	}
+}
+
+// New returns a new hash.Hash computing the 256-bit BLAKE3 checksum.
+func New() hash.Hash {
+	return newInternal(ivWords(), 0)
+}
+
+// NewHasher returns a new *Hasher computing BLAKE3 digests and XOF streams.
+func NewHasher() *Hasher {
+	return newInternal(ivWords(), 0)
+}
+
+// NewKeyed returns a new *Hasher computing a keyed BLAKE3 MAC with a 32-byte key.
+func NewKeyed(key []byte) (*Hasher, error) {
+	if len(key) != KeySize {
+		return nil, errors.New("blake3: key must be 32 bytes")
+	}
+	return newInternal(bytesToWords8(key), flagKeyedHash), nil
+}
+
+// NewDeriveKey returns a new *Hasher for BLAKE3 key derivation bound to context.
+func NewDeriveKey(context string) *Hasher {
+	ctxHasher := newInternal(ivWords(), flagDeriveKeyContext)
+	_, _ = ctxHasher.Write([]byte(context))
+	ctxKey := ctxHasher.Sum256()
+	return newInternal(bytesToWords8(ctxKey[:]), flagDeriveKeyMaterial)
+}
+
+// Reset resets h to its initial state (preserving its mode and key/context).
+func (h *Hasher) Reset() {
+	h.chunk = newChunkState(h.keyWords, 0, h.flags)
+	h.cvStackLen = 0
+}
+
+// Size returns the default digest size in bytes (32).
+func (h *Hasher) Size() int {
+	return Size
+}
+
+// BlockSize returns the compression block size in bytes (64).
+func (h *Hasher) BlockSize() int {
+	return BlockSize
+}
+
+func (h *Hasher) pushStack(cv [8]uint32) {
+	h.cvStack[h.cvStackLen] = cv
+	h.cvStackLen++
+}
+
+func (h *Hasher) popStack() [8]uint32 {
+	h.cvStackLen--
+	return h.cvStack[h.cvStackLen]
+}
+
+func (h *Hasher) addChunkCV(newCV [8]uint32, totalChunks uint64) {
+	for totalChunks&1 == 0 {
+		newCV = parentCV(h.popStack(), newCV, h.keyWords, h.flags)
+		totalChunks = totalChunks >> 1
+	}
+	h.pushStack(newCV)
+}
+
+// Write absorbs p into the running BLAKE3 hash. It never fails.
+func (h *Hasher) Write(p []byte) (int, error) {
+	n := len(p)
+	for len(p) > 0 {
+		if h.chunk.len() == chunkLen {
+			chunkCV := h.chunk.output().chainingValue()
+			totalChunks := h.chunk.chunkCounter + 1
+			h.addChunkCV(chunkCV, totalChunks)
+			h.chunk = newChunkState(h.keyWords, totalChunks, h.flags)
+		}
+		// Fast path: when starting at a chunk boundary with > 1024 bytes remaining,
+		// compress complete 1024-byte chunks directly without buffering.
+		if h.chunk.len() == 0 {
+			for len(p) > chunkLen {
+				chunkCV := compressFullChunk(h.keyWords, h.chunk.chunkCounter, h.flags, p[:chunkLen])
+				totalChunks := h.chunk.chunkCounter + 1
+				h.addChunkCV(chunkCV, totalChunks)
+				h.chunk.chunkCounter = totalChunks
+				p = p[chunkLen:]
+			}
+		}
+		want := chunkLen - h.chunk.len()
+		if want > len(p) {
+			want = len(p)
+		}
+		h.chunk.update(p[:want])
+		p = p[want:]
+	}
+	return n, nil
+}
+
+func (h *Hasher) rootOutput() output {
+	out := h.chunk.output()
+	idx := h.cvStackLen
+	for idx > 0 {
+		idx--
+		out = parentOutput(h.cvStack[idx], out.chainingValue(), h.keyWords, h.flags)
+	}
+	return out
+}
+
+// Sum appends the 32-byte BLAKE3 digest of all bytes written so far to b without
+// modifying h's state.
+func (h *Hasher) Sum(b []byte) []byte {
+	d := h.Sum256()
+	return append(b, d[:]...)
+}
+
+// Sum256 returns the 32-byte BLAKE3 digest of all bytes written so far without
+// modifying h's state.
+func (h *Hasher) Sum256() [Size]byte {
+	blk := h.rootOutput().rootBlock(0)
+	out := [Size]byte{}
+	copy(out[:], blk[:Size])
+	return out
+}
+
+// XOF returns an independent extendable-output reader positioned at byte offset 0
+// for the data written to h so far, without modifying h's state.
+func (h *Hasher) XOF() *XOF {
+	return &XOF{
+		root: h.rootOutput(),
+	}
+}
+
+// XOF streams arbitrary-length BLAKE3 extendable output.
+type XOF struct {
+	root   output
+	offset uint64
+	buf    [BlockSize]byte
+	bufBlk uint64
+	hasBuf bool
+}
+
+// Seek moves the XOF read position to byte offset.
+func (x *XOF) Seek(offset uint64) {
+	x.offset = offset
+}
+
+// Read fills p with BLAKE3 XOF output bytes starting at the current offset.
+func (x *XOF) Read(p []byte) (int, error) {
+	total := len(p)
+	pos := 0
+	for pos < total {
+		blkIdx := x.offset / BlockSize
+		inBlk := int(x.offset % BlockSize)
+		if !x.hasBuf || x.bufBlk != blkIdx {
+			x.buf = x.root.rootBlock(blkIdx)
+			x.bufBlk = blkIdx
+			x.hasBuf = true
+		}
+		avail := BlockSize - inBlk
+		need := total - pos
+		if need < avail {
+			avail = need
+		}
+		copy(p[pos:pos+avail], x.buf[inBlk:inBlk+avail])
+		pos += avail
+		x.offset += uint64(avail)
+	}
+	return total, nil
+}
+
+// Sum256 returns the 256-bit BLAKE3 checksum of data.
+func Sum256(data []byte) [Size]byte {
+	h := NewHasher()
+	_, _ = h.Write(data)
+	return h.Sum256()
+}
+
+// Sum512 returns the 512-bit BLAKE3 XOF checksum of data.
+func Sum512(data []byte) [64]byte {
+	h := NewHasher()
+	_, _ = h.Write(data)
+	return h.rootOutput().rootBlock(0)
+}
+
+// DeriveKey derives a 32-byte key from context and keyMaterial using BLAKE3 KDF mode.
+func DeriveKey(context string, keyMaterial []byte) [Size]byte {
+	h := NewDeriveKey(context)
+	_, _ = h.Write(keyMaterial)
+	return h.Sum256()
+}

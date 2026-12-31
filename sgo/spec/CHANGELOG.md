@@ -2,6 +2,22 @@
 
 Amendments of frozen clauses and version changes of the specification (status rules in `README.md`). Each entry names the clauses whose version changed and why.
 
+## 0.36.0 — 2026-12-31
+
+Storage gateway and crypto throughput foundations (W42; D231–D234): confined file metadata (`Dir.Stat`, `File.Stat`, `sgo.FileInfo` with `Size`, `ModTimeNs`, and `IsDir` in production and `sgo lab`), pure-S-Go `std/crypto/blake3` (`SGO-STD-048`), streaming HTTP/1.1 client request uploads (`ClientConn.DoStreamRequest` and zero-copy body writes in `std/net/http`), and pure-S-Go crypto hot-path optimization (zero per-block heap allocations in `std/crypto/aes` and `std/crypto/cipher` GCM, plus inline constant-shift rotations and 64-bit stream XOR in `std/crypto/sha256` and `std/crypto/chacha20poly1305`). Every program valid under 0.35.0 keeps its meaning.
+
+New clauses:
+
+- SGO-STD-048 (v1) — `std/crypto/blake3`: pure-S-Go BLAKE3 cryptographic hash, keyed MAC, context-bound KDF, and seekable XOF (`Size`, `BlockSize`, `KeySize`, `Sum256`, `Sum512`, `DeriveKey`, `New`, `NewHasher`, `NewKeyed`, `NewDeriveKey`, `Hasher`, `XOF`).
+
+Amended clauses:
+
+- SGO-FILE-002 (v8) — Directory grants and confined paths: adds `Dir.Stat(path string) (sgo.FileInfo, error)` and plain shareable value struct `sgo.FileInfo{Size, ModTimeNs, IsDir}` (`fstatat(AT_SYMLINK_NOFOLLOW)` / `fstat` for `""`, symlink → `PathRejected`, non-regular/non-dir → `NotRegularFile`, deterministic virtual `ModTimeNs` in `sgo lab`).
+- SGO-FILE-003 (v6) — I/O handles: adds `File.Stat() (sgo.FileInfo, error)` (`fstat`, deterministic lab support).
+- SGO-STD-034 (v3) — `std/net/http`: adds `(*ClientConn).DoStreamRequest(task *sgo.Context, req *Request, body io.Reader, contentLength int) (*StreamResponse, error)` for incremental streaming client uploads (fixed `Content-Length` or `Transfer-Encoding: chunked`) and eliminates whole-body string concatenation in `Request.Write` and `Response.Write`.
+
+Checked via runtime unit tests (`TestSGoStat`), `src/sgostd` package tests (`crypto/blake3`, `crypto/aes`, `crypto/cipher`, `crypto/sha256`, `crypto/chacha20poly1305`, `net/http`), 4 new conformance fixtures (`file-stat`, `lab-file-stat`, `std-blake3-basic`, `std-http-client-stream`), EC2 throughput benchmarks, and cross-target compilation (`darwin/arm64`, `linux/amd64`, `linux/arm64`).
+
 ## 0.35.0 — 2026-12-30
 
 Embedded-database storage primitives and stdlib building blocks (W41; D227–D230): positional random-access file I/O (`Dir.OpenRW`, `File.ReadAt`, `File.WriteAt`, `File.Truncate`), scoped non-blocking advisory file locks (`Dir.Lock`, `*sgo.FileLock`, `sgo.IsLocked`), `std/encoding/binary` unsigned/signed varints, `std/hash/crc32`, `std/hash/fnv`, and pure-S-Go `std/compress/snappy`. Every program valid under 0.34.0 keeps its meaning.

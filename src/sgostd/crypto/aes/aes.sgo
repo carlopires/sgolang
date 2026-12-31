@@ -50,9 +50,10 @@ func (c *aesCipher) Encrypt(dst, src []byte) {
 	if len(dst) < BlockSize {
 		panic("crypto/aes: output not full block")
 	}
-	q := load(src)
-	encrypt(c.rounds, c.skey, q)
-	store(dst, q)
+	q := [8]uint64{}
+	load(&q, src)
+	encrypt(c.rounds, c.skey, &q)
+	store(dst, &q)
 }
 
 // Decrypt decrypts the first block of src into dst; short buffers fail as Go's panics.
@@ -63,50 +64,56 @@ func (c *aesCipher) Decrypt(dst, src []byte) {
 	if len(dst) < BlockSize {
 		panic("crypto/aes: output not full block")
 	}
-	q := load(src)
-	decrypt(c.rounds, c.skey, q)
-	store(dst, q)
+	q := [8]uint64{}
+	load(&q, src)
+	decrypt(c.rounds, c.skey, &q)
+	store(dst, &q)
 }
 
-func load(src []byte) []uint64 {
-	q := make([]uint64, 8)
-	w := []uint32{binary.LittleEndian.Uint32(src[0:4]), binary.LittleEndian.Uint32(src[4:8]), binary.LittleEndian.Uint32(src[8:12]), binary.LittleEndian.Uint32(src[12:16])}
-	a, b := interleaveIn(w)
+func load(q *[8]uint64, src []byte) {
+	w0 := binary.LittleEndian.Uint32(src[0:4])
+	w1 := binary.LittleEndian.Uint32(src[4:8])
+	w2 := binary.LittleEndian.Uint32(src[8:12])
+	w3 := binary.LittleEndian.Uint32(src[12:16])
+	a, b := interleaveIn(w0, w1, w2, w3)
 	q[0] = a
 	q[4] = b
 	ortho(q)
-	return q
 }
 
-func store(dst []byte, q []uint64) {
+func store(dst []byte, q *[8]uint64) {
 	ortho(q)
-	w := interleaveOut(q[0], q[4])
-	for i := 0; i < 4; i++ {
-		binary.LittleEndian.PutUint32(dst[4*i:4*i+4], w[i])
-	}
+	const m uint64 = 0x00ff00ff00ff00ff
+	q0, q1 := q[0], q[4]
+	binary.LittleEndian.PutUint32(dst[0:4], gather(q0&m))
+	binary.LittleEndian.PutUint32(dst[4:8], gather(q1&m))
+	binary.LittleEndian.PutUint32(dst[8:12], gather((q0>>8)&m))
+	binary.LittleEndian.PutUint32(dst[12:16], gather((q1>>8)&m))
 }
 
 func swapN(cl, ch uint64, s int, x, y uint64) (uint64, uint64) {
 	return (x & cl) | ((y & cl) << s), ((x & ch) >> s) | (y & ch)
 }
 
-func ortho(q []uint64) {
+func ortho(q *[8]uint64) {
 	const c2l uint64 = 0x5555555555555555
 	const c2h uint64 = 0xaaaaaaaaaaaaaaaa
 	const c4l uint64 = 0x3333333333333333
 	const c4h uint64 = 0xcccccccccccccccc
 	const c8l uint64 = 0x0f0f0f0f0f0f0f0f
 	const c8h uint64 = 0xf0f0f0f0f0f0f0f0
-	for i := 0; i < 8; i += 2 {
-		q[i], q[i+1] = swapN(c2l, c2h, 1, q[i], q[i+1])
-	}
+	q[0], q[1] = swapN(c2l, c2h, 1, q[0], q[1])
+	q[2], q[3] = swapN(c2l, c2h, 1, q[2], q[3])
+	q[4], q[5] = swapN(c2l, c2h, 1, q[4], q[5])
+	q[6], q[7] = swapN(c2l, c2h, 1, q[6], q[7])
 	q[0], q[2] = swapN(c4l, c4h, 2, q[0], q[2])
 	q[1], q[3] = swapN(c4l, c4h, 2, q[1], q[3])
 	q[4], q[6] = swapN(c4l, c4h, 2, q[4], q[6])
 	q[5], q[7] = swapN(c4l, c4h, 2, q[5], q[7])
-	for i := 0; i < 4; i++ {
-		q[i], q[i+4] = swapN(c8l, c8h, 4, q[i], q[i+4])
-	}
+	q[0], q[4] = swapN(c8l, c8h, 4, q[0], q[4])
+	q[1], q[5] = swapN(c8l, c8h, 4, q[1], q[5])
+	q[2], q[6] = swapN(c8l, c8h, 4, q[2], q[6])
+	q[3], q[7] = swapN(c8l, c8h, 4, q[3], q[7])
 }
 
 func spread(x uint64) uint64 {
@@ -114,11 +121,11 @@ func spread(x uint64) uint64 {
 	return (x | (x << 8)) & 0x00ff00ff00ff00ff
 }
 
-func interleaveIn(w []uint32) (uint64, uint64) {
-	x0 := spread(uint64(w[0]))
-	x1 := spread(uint64(w[1]))
-	x2 := spread(uint64(w[2]))
-	x3 := spread(uint64(w[3]))
+func interleaveIn(w0, w1, w2, w3 uint32) (uint64, uint64) {
+	x0 := spread(uint64(w0))
+	x1 := spread(uint64(w1))
+	x2 := spread(uint64(w2))
+	x3 := spread(uint64(w3))
 	return x0 | (x2 << 8), x1 | (x3 << 8)
 }
 
@@ -127,13 +134,8 @@ func gather(x uint64) uint32 {
 	return uint32(x&0xffff) | uint32((x>>16)&0xffff0000)
 }
 
-func interleaveOut(q0, q1 uint64) []uint32 {
-	const m uint64 = 0x00ff00ff00ff00ff
-	return []uint32{gather(q0 & m), gather(q1 & m), gather((q0 >> 8) & m), gather((q1 >> 8) & m)}
-}
-
 // sbox applies the AES S-box to the bitsliced state (the circuit of Boyar and Peralta).
-func sbox(q []uint64) {
+func sbox(q *[8]uint64) {
 	x0 := q[7]
 	x1 := q[6]
 	x2 := q[5]
@@ -267,7 +269,7 @@ func sbox(q []uint64) {
 	q[0] = s7
 }
 
-func invAffine(q []uint64) {
+func invAffine(q *[8]uint64) {
 	q0 := ^q[0]
 	q1 := ^q[1]
 	q2 := q[2]
@@ -286,18 +288,18 @@ func invAffine(q []uint64) {
 	q[0] = q2 ^ q5 ^ q7
 }
 
-func invSbox(q []uint64) {
+func invSbox(q *[8]uint64) {
 	invAffine(q)
 	sbox(q)
 	invAffine(q)
 }
 
 func subWord(x uint32) uint32 {
-	q := make([]uint64, 8)
+	q := [8]uint64{}
 	q[0] = uint64(x)
-	ortho(q)
-	sbox(q)
-	ortho(q)
+	ortho(&q)
+	sbox(&q)
+	ortho(&q)
 	return uint32(q[0] & 0xffffffff)
 }
 
@@ -308,7 +310,7 @@ func expandKey(key []byte, rounds int) []uint64 {
 	for i := 0; i < nk; i++ {
 		w[i] = binary.LittleEndian.Uint32(key[4*i : 4*i+4])
 	}
-	rcon := []uint32{0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0x1b, 0x36}
+	rcon := [10]uint32{0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0x1b, 0x36}
 	tmp := w[nk-1]
 	j := 0
 	k := 0
@@ -328,13 +330,13 @@ func expandKey(key []byte, rounds int) []uint64 {
 	}
 	skey := make([]uint64, 8*(rounds+1))
 	for i := 0; i < nkf; i += 4 {
-		q := make([]uint64, 8)
-		a, b := interleaveIn(w[i : i+4])
+		q := [8]uint64{}
+		a, b := interleaveIn(w[i], w[i+1], w[i+2], w[i+3])
 		for t := 0; t < 4; t++ {
 			q[t] = a
 			q[t+4] = b
 		}
-		ortho(q)
+		ortho(&q)
 		for t := 0; t < 8; t++ {
 			skey[2*i+t] = q[t]
 		}
@@ -342,13 +344,18 @@ func expandKey(key []byte, rounds int) []uint64 {
 	return skey
 }
 
-func addRoundKey(q []uint64, sk []uint64) {
-	for i := 0; i < 8; i++ {
-		q[i] = q[i] ^ sk[i]
-	}
+func addRoundKey(q *[8]uint64, sk []uint64) {
+	q[0] = q[0] ^ sk[0]
+	q[1] = q[1] ^ sk[1]
+	q[2] = q[2] ^ sk[2]
+	q[3] = q[3] ^ sk[3]
+	q[4] = q[4] ^ sk[4]
+	q[5] = q[5] ^ sk[5]
+	q[6] = q[6] ^ sk[6]
+	q[7] = q[7] ^ sk[7]
 }
 
-func shiftRows(q []uint64) {
+func shiftRows(q *[8]uint64) {
 	for i := 0; i < 8; i++ {
 		x := q[i]
 		q[i] = (x & 0x000000000000ffff) |
@@ -361,7 +368,7 @@ func shiftRows(q []uint64) {
 	}
 }
 
-func invShiftRows(q []uint64) {
+func invShiftRows(q *[8]uint64) {
 	for i := 0; i < 8; i++ {
 		x := q[i]
 		q[i] = (x & 0x000000000000ffff) |
@@ -375,19 +382,23 @@ func invShiftRows(q []uint64) {
 }
 
 func r32(x uint64) uint64 {
-	return bits.RotateLeft64(x, 32)
+	return (x >> 32) | ((x & 0xffffffff) << 32)
 }
 
-func mixColumns(q []uint64) {
+func r48(x uint64) uint64 {
+	return (x >> 16) | ((x & 0xffff) << 48)
+}
+
+func mixColumns(q *[8]uint64) {
 	q0, q1, q2, q3, q4, q5, q6, q7 := q[0], q[1], q[2], q[3], q[4], q[5], q[6], q[7]
-	r0 := bits.RotateLeft64(q0, 48)
-	r1 := bits.RotateLeft64(q1, 48)
-	r2 := bits.RotateLeft64(q2, 48)
-	r3 := bits.RotateLeft64(q3, 48)
-	r4 := bits.RotateLeft64(q4, 48)
-	r5 := bits.RotateLeft64(q5, 48)
-	r6 := bits.RotateLeft64(q6, 48)
-	r7 := bits.RotateLeft64(q7, 48)
+	r0 := r48(q0)
+	r1 := r48(q1)
+	r2 := r48(q2)
+	r3 := r48(q3)
+	r4 := r48(q4)
+	r5 := r48(q5)
+	r6 := r48(q6)
+	r7 := r48(q7)
 	q[0] = q7 ^ r7 ^ r0 ^ r32(q0^r0)
 	q[1] = q0 ^ r0 ^ q7 ^ r7 ^ r1 ^ r32(q1^r1)
 	q[2] = q1 ^ r1 ^ r2 ^ r32(q2^r2)
@@ -398,16 +409,16 @@ func mixColumns(q []uint64) {
 	q[7] = q6 ^ r6 ^ r7 ^ r32(q7^r7)
 }
 
-func invMixColumns(q []uint64) {
+func invMixColumns(q *[8]uint64) {
 	q0, q1, q2, q3, q4, q5, q6, q7 := q[0], q[1], q[2], q[3], q[4], q[5], q[6], q[7]
-	r0 := bits.RotateLeft64(q0, 48)
-	r1 := bits.RotateLeft64(q1, 48)
-	r2 := bits.RotateLeft64(q2, 48)
-	r3 := bits.RotateLeft64(q3, 48)
-	r4 := bits.RotateLeft64(q4, 48)
-	r5 := bits.RotateLeft64(q5, 48)
-	r6 := bits.RotateLeft64(q6, 48)
-	r7 := bits.RotateLeft64(q7, 48)
+	r0 := r48(q0)
+	r1 := r48(q1)
+	r2 := r48(q2)
+	r3 := r48(q3)
+	r4 := r48(q4)
+	r5 := r48(q5)
+	r6 := r48(q6)
+	r7 := r48(q7)
 	q[0] = q5 ^ q6 ^ q7 ^ r0 ^ r5 ^ r7 ^ r32(q0^q5^q6^r0^r5)
 	q[1] = q0 ^ q5 ^ r0 ^ r1 ^ r5 ^ r6 ^ r7 ^ r32(q1^q5^q7^r1^r5^r6)
 	q[2] = q0 ^ q1 ^ q6 ^ r1 ^ r2 ^ r6 ^ r7 ^ r32(q0^q2^q6^r2^r6^r7)
@@ -418,7 +429,7 @@ func invMixColumns(q []uint64) {
 	q[7] = q4 ^ q5 ^ q6 ^ r4 ^ r6 ^ r7 ^ r32(q4^q5^q7^r4^r7)
 }
 
-func encrypt(rounds int, skey []uint64, q []uint64) {
+func encrypt(rounds int, skey []uint64, q *[8]uint64) {
 	addRoundKey(q, skey[0:8])
 	for u := 1; u < rounds; u++ {
 		sbox(q)
@@ -431,7 +442,7 @@ func encrypt(rounds int, skey []uint64, q []uint64) {
 	addRoundKey(q, skey[8*rounds:8*rounds+8])
 }
 
-func decrypt(rounds int, skey []uint64, q []uint64) {
+func decrypt(rounds int, skey []uint64, q *[8]uint64) {
 	addRoundKey(q, skey[8*rounds:8*rounds+8])
 	for u := rounds - 1; u > 0; u-- {
 		invShiftRows(q)

@@ -156,3 +156,64 @@ func TestStreamAndHijack(t *sgo.T) error {
 	}
 	return nil
 }
+
+func TestClientDoStreamRequest(t *sgo.T) error {
+	ctx := t.Context()
+	d := t.TempDir()
+	payload := "streamed-file-payload-for-http-upload"
+	check d.WriteFile("obj.bin", payload)
+
+	// 1. Fixed Content-Length upload from *sgo.File + keep-alive reuse for chunked upload.
+	respWire := "HTTP/1.1 201 Created\r\nContent-Length: 2\r\n\r\nok" +
+		"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\ndone"
+	cm := &memRW{in: respWire, out: ""}
+	cc := NewClientConn(cm, DefaultLimits())
+
+	nursery (n) {
+		f := check d.Open(n, "obj.bin")
+		req1 := &Request{Method: "PUT", Target: "/store/k1", Proto: "HTTP/1.1", Host: "storage.local"}
+		sr1 := check cc.DoStreamRequest(ctx, req1, f, len(payload))
+		if sr1.StatusCode != StatusCreated {
+			return errors.New("expected 201 on fixed streaming PUT")
+		}
+		b1 := check sr1.Body.ReadAll()
+		if b1 != "ok" {
+			return errors.New("unexpected resp1 body: " + b1)
+		}
+
+		// 2. Chunked streaming upload (contentLength < 0) on the same keep-alive ClientConn.
+		f2 := check d.Open(n, "obj.bin")
+		req2 := &Request{Method: "PUT", Target: "/store/k2", Proto: "HTTP/1.1", Host: "storage.local"}
+		sr2 := check cc.DoStreamRequest(ctx, req2, f2, -1)
+		if sr2.StatusCode != StatusOK {
+			return errors.New("expected 200 on chunked streaming PUT")
+		}
+		b2 := check sr2.Body.ReadAll()
+		if b2 != "done" {
+			return errors.New("unexpected resp2 body: " + b2)
+		}
+	}
+
+	if !strings.Contains(cm.out, "PUT /store/k1 HTTP/1.1\r\nHost: storage.local\r\nUser-Agent: S-Go-http-client/1.1\r\nContent-Length: 37\r\n\r\n"+payload) {
+		return errors.New("unexpected fixed-length stream wire: " + cm.out)
+	}
+	if !strings.Contains(cm.out, "PUT /store/k2 HTTP/1.1\r\nHost: storage.local\r\nUser-Agent: S-Go-http-client/1.1\r\nTransfer-Encoding: chunked\r\n\r\n25\r\n"+payload+"\r\n0\r\n\r\n") {
+		return errors.New("unexpected chunked stream wire: " + cm.out)
+	}
+
+	// 3. Error cases: nil body with positive contentLength, and short body.
+	cm3 := &memRW{in: "", out: ""}
+	cc3 := NewClientConn(cm3, DefaultLimits())
+	if _, err := cc3.DoStreamRequest(ctx, &Request{Method: "PUT", Target: "/x", Host: "a"}, nil, 10); err == nil {
+		return errors.New("expected error for nil body with positive content length")
+	}
+	nursery (n2) {
+		f3 := check d.Open(n2, "obj.bin")
+		cm4 := &memRW{in: "", out: ""}
+		cc4 := NewClientConn(cm4, DefaultLimits())
+		if _, err := cc4.DoStreamRequest(ctx, &Request{Method: "PUT", Target: "/x", Host: "a"}, f3, len(payload)+5); err == nil {
+			return errors.New("expected error for short request body")
+		}
+	}
+	return nil
+}

@@ -83,6 +83,16 @@ func SGoFileSize(h *SGoHandle) (int, string) {
 	n, e := sgoFileSize(h)
 	return n, sgoIOErrKind(e)
 }
+func SGoFileStat(h *SGoHandle) (int, int, bool, string) {
+	sz, mt, isDir, e := sgoFileStat(h)
+	return sz, mt, isDir, sgoIOErrKind(e)
+}
+func SGoDirStat(dir, path string) (int, int, bool, string) {
+	sgoDirGrants = append(sgoDirGrants[:0], sgoDirGrant{name: "t", fd: sgoOpenat(sgoAT_FDCWD, sgoCString(dir), sgoO_RDONLY|sgoO_DIRECTORY|sgoO_CLOEXEC, 0)})
+	defer func() { sgoCloseFD(sgoDirGrants[0].fd); sgoDirGrants = sgoDirGrants[:0] }()
+	sz, mt, isDir, e := sgoDirStat(0, path)
+	return sz, mt, isDir, sgoIOErrKind(e)
+}
 func SGoHandleClose(h *SGoHandle) string { return sgoIOErrKind(sgoHandleClose(h)) }
 func SGoHandleFD(h *SGoHandle) int32     { return h.fd }
 
