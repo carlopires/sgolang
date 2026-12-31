@@ -24,7 +24,6 @@ const (
 	extKeyShare            = 51
 	extQUICTransportParams = 57
 
-	groupX25519  = 0x001d
 	versionTLS13 = 0x0304
 )
 
@@ -109,7 +108,8 @@ type clientHello struct {
 	random                 []byte
 	sessionID              []byte
 	serverName             string
-	keyShare               []byte
+	groups                 []int
+	keyShares              []keyShareEntry
 	alpn                   []string
 	cookie                 []byte
 	suites                 []int
@@ -132,7 +132,11 @@ func (h clientHello) marshal() []byte {
 		name := vec16(u8([]byte{}, 0), []byte(h.serverName))
 		ext = extension(ext, extServerName, vec16([]byte{}, name))
 	}
-	ext = extension(ext, extSupportedGroups, vec16([]byte{}, u16([]byte{}, groupX25519)))
+	grps := []byte{}
+	for i := 0; i < len(h.groups); i++ {
+		grps = u16(grps, h.groups[i])
+	}
+	ext = extension(ext, extSupportedGroups, vec16([]byte{}, grps))
 	sch := []byte{}
 	o := offeredSchemes()
 	for i := 0; i < len(o); i++ {
@@ -150,8 +154,11 @@ func (h clientHello) marshal() []byte {
 	if len(h.cookie) > 0 {
 		ext = extension(ext, extCookie, vec16([]byte{}, h.cookie))
 	}
-	ks := vec16(u16([]byte{}, groupX25519), h.keyShare)
-	ext = extension(ext, extKeyShare, vec16([]byte{}, ks))
+	ksList := []byte{}
+	for i := 0; i < len(h.keyShares); i++ {
+		ksList = append(ksList, vec16(u16([]byte{}, h.keyShares[i].group), h.keyShares[i].data)...)
+	}
+	ext = extension(ext, extKeyShare, vec16([]byte{}, ksList))
 	if h.hasQUICTransportParams {
 		ext = extension(ext, extQUICTransportParams, h.quicTransportParams)
 	}

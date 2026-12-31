@@ -111,6 +111,9 @@ func GenerateKey(c *Curve, ent *sgo.Entropy) ([]byte, error) {
 
 // PublicKey derives the uncompressed public key 0x04 || X || Y for private scalar priv on c.
 func PublicKey(c *Curve, priv []byte) ([]byte, error) {
+	if c == nil {
+		return nil, errors.New("ecdsa: nil curve")
+	}
 	d := check c.parsePrivateScalar(priv)
 	g := &point{x: c.copyNat(c.gx), y: c.copyNat(c.gy), z: c.nat(1)}
 	q := c.mulCT(d.Bytes(c.n), g)
@@ -123,6 +126,26 @@ func PublicKey(c *Curve, priv []byte) ([]byte, error) {
 	out = append(out, xb...)
 	out = append(out, yb...)
 	return out, nil
+}
+
+// ECDH computes the big-endian X coordinate of priv * peerPub on c using constant-time
+// scalar multiplication (SEC 1 / SP 800-56A), returning c.Size() bytes. Invalid scalars,
+// malformed or off-curve peer points, and the identity are rejected.
+func ECDH(c *Curve, priv []byte, peerPub []byte) ([]byte, error) {
+	if c == nil {
+		return nil, errors.New("ecdsa: nil curve")
+	}
+	d := check c.parsePrivateScalar(priv)
+	q, ok := c.decodePoint(peerPub)
+	if !ok {
+		return nil, errors.New("ecdsa: invalid peer public key")
+	}
+	p := c.mulCT(d.Bytes(c.n), q)
+	xb, _, ok2 := c.toAffine(p)
+	if !ok2 {
+		return nil, errors.New("ecdsa: invalid shared secret")
+	}
+	return xb, nil
 }
 
 func (c *Curve) rfc6979HashFunc() (func() hash.Hash, int) {

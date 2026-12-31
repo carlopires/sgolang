@@ -1,0 +1,9 @@
+{
+ "kind": "run",
+ "clauses": [
+  "SGO-STD-049"
+ ],
+ "exit": 0,
+ "stdout": "sha3_ok=true shake_ok=true stream_ok=true\n",
+ "note": "D235: std/crypto/sha3 FIPS 202 SHA3-224/256/384/512, SHAKE128/256, streaming, Clone, Reset, and zero-value usage."
+}

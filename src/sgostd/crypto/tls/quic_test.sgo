@@ -10,19 +10,37 @@ import (
 	"std/errors"
 )
 
+func testSeeds(base byte) kexSeeds {
+	mk := func(n int, off byte) []byte {
+		b := make([]byte, n)
+		for i := 0; i < n; i++ {
+			b[i] = byte((int(base) + int(off) + i*3 + 1) & 0xff)
+		}
+		return b
+	}
+	p256 := make([]byte, 32)
+	p256[31] = base + 19
+	p384 := make([]byte, 48)
+	p384[47] = base + 37
+	return kexSeeds{
+		x25519Priv:    mk(32, 1),
+		p256Priv:      p256,
+		p384Priv:      p384,
+		mlkem768Seed:  mk(64, 17),
+		mlkem1024Seed: mk(64, 53),
+		mlkemRand:     mk(32, 91),
+	}
+}
+
 func runQUICHandshakePair(cCfg Config, sCfg ServerConfig, cTP, sTP []byte) (*QUICConn, *QUICConn, error) {
-	cPriv := make([]byte, 32)
 	cRand := make([]byte, 32)
-	sPriv := make([]byte, 32)
 	sRand := make([]byte, 32)
 	for i := 0; i < 32; i++ {
-		cPriv[i] = byte(i + 1)
 		cRand[i] = byte(i + 33)
-		sPriv[i] = byte(i + 65)
 		sRand[i] = byte(i + 97)
 	}
-	cli := check quicClientWithRandom(cPriv, cRand, cCfg, cTP)
-	srv := check quicServerWithRandom(sPriv, sRand, sCfg, sTP)
+	cli := check quicClientWithSeeds(testSeeds(1), cRand, cCfg, cTP)
+	srv := check quicServerWithSeeds(testSeeds(70), sRand, sCfg, sTP)
 	cDone := false
 	sDone := false
 	cReadApp := []byte{}
@@ -38,8 +56,8 @@ func runQUICHandshakePair(cCfg Config, sCfg ServerConfig, cTP, sTP []byte) (*QUI
 			}
 			switch ev.Kind {
 			case QUICWriteData:
-				for off := 0; off < len(ev.Data); off += 7 {
-					end := off + 7
+				for off := 0; off < len(ev.Data); off += 31 {
+					end := off + 31
 					if end > len(ev.Data) {
 						end = len(ev.Data)
 					}
@@ -64,8 +82,8 @@ func runQUICHandshakePair(cCfg Config, sCfg ServerConfig, cTP, sTP []byte) (*QUI
 			}
 			switch ev.Kind {
 			case QUICWriteData:
-				for off := 0; off < len(ev.Data); off += 11 {
-					end := off + 11
+				for off := 0; off < len(ev.Data); off += 37 {
+					end := off + 37
 					if end > len(ev.Data) {
 						end = len(ev.Data)
 					}
@@ -117,6 +135,8 @@ func TestQUICHandshake(t *sgo.T) error {
 
 	cTP := []byte{0x04, 0x02, 0x40, 0x64}
 	sTP := []byte{0x04, 0x02, 0x40, 0xc8}
+
+	// Default negotiation must select X25519MLKEM768.
 	cli, srv := check runQUICHandshakePair(
 		Config{ServerName: "quic.example.test", RootCAs: roots, Time: 1750000000, NextProtos: []string{"h3"}},
 		ServerConfig{Certificates: []Certificate{{Certificate: [][]byte{der}, PrivateKey: priv}}, NextProtos: []string{"h3"}},
@@ -130,6 +150,32 @@ func TestQUICHandshake(t *sgo.T) error {
 	}
 	if string(cli.PeerTransportParameters()) != string(sTP) || string(srv.PeerTransportParameters()) != string(cTP) {
 		return errors.New("QUIC transport parameters mismatch")
+	}
+	if cli.CurveID() != X25519MLKEM768 || srv.CurveID() != X25519MLKEM768 {
+		return errors.New("expected default X25519MLKEM768 negotiation")
+	}
+
+	// Verify explicit groups: SecP384r1MLKEM1024, MLKEM1024, CurveP384, X25519.
+	for _, grp := range []int{SecP384r1MLKEM1024, MLKEM1024, CurveP384, X25519} {
+		c2, s2 := check runQUICHandshakePair(
+			Config{ServerName: "quic.example.test", RootCAs: roots, Time: 1750000000, NextProtos: []string{"h3"}, CurvePreferences: []int{grp}},
+			ServerConfig{Certificates: []Certificate{{Certificate: [][]byte{der}, PrivateKey: priv}}, NextProtos: []string{"h3"}, CurvePreferences: []int{grp}},
+			cTP, sTP,
+		)
+		if c2.CurveID() != grp || s2.CurveID() != grp {
+			return errors.New("explicit group negotiation mismatch")
+		}
+	}
+
+	// Verify HelloRetryRequest group upgrade: client sends X25519MLKEM768+X25519 key shares,
+	// server requires SecP384r1MLKEM1024 -> HRR -> succeeds with SecP384r1MLKEM1024!
+	c3, s3 := check runQUICHandshakePair(
+		Config{ServerName: "quic.example.test", RootCAs: roots, Time: 1750000000, NextProtos: []string{"h3"}},
+		ServerConfig{Certificates: []Certificate{{Certificate: [][]byte{der}, PrivateKey: priv}}, NextProtos: []string{"h3"}, CurvePreferences: []int{SecP384r1MLKEM1024}},
+		cTP, sTP,
+	)
+	if c3.CurveID() != SecP384r1MLKEM1024 || s3.CurveID() != SecP384r1MLKEM1024 {
+		return errors.New("HRR PQ upgrade mismatch")
 	}
 	return nil
 }

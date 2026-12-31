@@ -258,17 +258,24 @@ func makePayload(size int) string {
 	return string(b)
 }
 
-func runOne(root *sgo.Context, ent *sgo.Entropy, clk *sgo.Clock, pool *x509.CertPool, addr, host string, suite, payloadLen, fanout int) error {
+func runOne(root *sgo.Context, ent *sgo.Entropy, clk *sgo.Clock, pool *x509.CertPool, addr, host string, suite, curve, payloadLen, fanout int) error {
 	now := 1767323045
 	pc := check root.DialUDP(addr)
+	curves := []int{}
+	wantCurve := tls.X25519MLKEM768
+	if curve != 0 {
+		curves = []int{curve}
+		wantCurve = curve
+	}
 	nursery (n) {
 		cfg := quic.ClientConfig{
 			TLS: tls.Config{
-				ServerName:   host,
-				RootCAs:      pool,
-				Time:         now,
-				NextProtos:   []string{"sgo-quic-test"},
-				CipherSuites: []int{suite},
+				ServerName:       host,
+				RootCAs:          pool,
+				Time:             now,
+				NextProtos:       []string{"sgo-quic-test"},
+				CipherSuites:     []int{suite},
+				CurvePreferences: curves,
 			},
 			InitialStreamWindow: 65536,
 			InitialConnWindow:   131072,
@@ -277,6 +284,9 @@ func runOne(root *sgo.Context, ent *sgo.Entropy, clk *sgo.Clock, pool *x509.Cert
 		conn := check quic.Connect(n, root, pc, addr, ent, clk, cfg)
 		if conn.NegotiatedProtocol() != "sgo-quic-test" || conn.ServerName() != host {
 			return errors.New("unexpected ALPN/SNI")
+		}
+		if conn.CurveID() != wantCurve {
+			return errors.New("unexpected QUIC CurveID: " + strconv.Itoa(conn.CurveID()))
 		}
 
 		// Large flow-controlled stream crossing multiple MAX_STREAM_DATA / MAX_DATA windows.
@@ -323,10 +333,22 @@ func runOne(root *sgo.Context, ent *sgo.Entropy, clk *sgo.Clock, pool *x509.Cert
 				return nil
 			})
 			work.Spawn(func(t *sgo.Context) error {
-				check conn.SendDatagram("ping-dg")
-				got := check conn.ReceiveDatagram()
-				if got != "dg:"+host+":ping-dg" {
-					return errors.New("datagram mismatch: " + got)
+				nursery (dn) {
+					dn.Spawn(func(st *sgo.Context) error {
+						for {
+							if err := conn.SendDatagram("ping-dg"); err != nil {
+								return nil
+							}
+							if err := st.Sleep(100); err != nil {
+								return nil
+							}
+						}
+					})
+					got := check conn.ReceiveDatagram()
+					dn.Cancel()
+					if got != "dg:"+host+":ping-dg" {
+						return errors.New("datagram mismatch: " + got)
+					}
 				}
 				return nil
 			})
@@ -340,8 +362,8 @@ func runOne(root *sgo.Context, ent *sgo.Entropy, clk *sgo.Clock, pool *x509.Cert
 
 func main(root *sgo.Context) error {
 	args := root.Args()
-	if len(args) != 5 {
-		return errors.New("usage: ca-file addr host suiteHex payloadLen")
+	if len(args) < 5 || len(args) > 6 {
+		return errors.New("usage: ca-file addr host suiteHex payloadLen [curveID]")
 	}
 	dir := root.Dir("certs")
 	pemData := check dir.ReadFile(args[0])
@@ -357,9 +379,13 @@ func main(root *sgo.Context) error {
 		suite = 0x1303
 	}
 	payloadLen := check strconv.Atoi(args[4])
+	curve := 0
+	if len(args) == 6 {
+		curve = check strconv.Atoi(args[5])
+	}
 	ent := root.Entropy()
 	clk := root.Clock()
-	check runOne(root, ent, clk, pool, args[1], args[2], suite, payloadLen, 8)
+	check runOne(root, ent, clk, pool, args[1], args[2], suite, curve, payloadLen, 8)
 	check root.Stdout().WriteString("OK " + args[2] + " " + args[3] + " " + args[4] + "\n")
 	return nil
 }
@@ -528,6 +554,9 @@ func main(root *sgo.Context) error {
 		cc := check http3.Connect(n, root, cliPC, srvAddr, ent, clk, cliCfg)
 		if cc.Conn().NegotiatedProtocol() != http3.ALPN {
 			return errors.New("expected h3 ALPN")
+		}
+		if cc.Conn().CurveID() != tls.X25519MLKEM768 {
+			return errors.New("expected default HTTP/3 X25519MLKEM768")
 		}
 
 		nursery (work) {
@@ -737,18 +766,21 @@ def main():
             sys.exit(f"test-quic-h3: server failed to start: {ready!r}\n{err}")
         _, a4, a6 = ready.split()
 
-        # 1. All 3 TLS 1.3 cipher suites + ECDSA P-256 / P-384 / Ed25519 + 300 KiB flow-controlled stream.
+        # 1. All 3 TLS 1.3 cipher suites + ECDSA P-256 / P-384 / Ed25519 + X25519MLKEM768 (default)
+        #    & SecP384r1MLKEM1024 (explicit multi-packet Initial) + 300 KiB flow-controlled stream.
         cases = [
-            (a4, "p256.test", "1301", "300000"),
-            (a4, "p384.test", "1302", "200000"),
-            (a4, "ed25519.test", "1303", "300000"),
+            (a4, "p256.test", "1301", "300000", ""),
+            (a4, "p384.test", "1302", "200000", ""),
+            (a4, "p384.test", "1302", "100000", "4589"),
+            (a4, "ed25519.test", "1303", "300000", ""),
         ]
         if a6 != "none":
-            cases.append((a6, "ed25519.test", "1301", "150000"))
-        for addr, host, suite, plen in cases:
-            r = subprocess.run([cli_bin, "ca.pem", addr, host, suite, plen], cwd=run_dir, capture_output=True, text=True, timeout=30)
+            cases.append((a6, "ed25519.test", "1301", "150000", ""))
+        for addr, host, suite, plen, curve in cases:
+            cmd = [cli_bin, "ca.pem", addr, host, suite, plen] + ([curve] if curve else [])
+            r = subprocess.run(cmd, cwd=run_dir, capture_output=True, text=True, timeout=30)
             if r.returncode != 0:
-                sys.exit(f"test-quic-h3: client ({addr}, {host}, {suite}) failed:\n{r.stdout}\n{r.stderr}")
+                sys.exit(f"test-quic-h3: client ({addr}, {host}, {suite}, {curve}) failed:\n{r.stdout}\n{r.stderr}")
 
         # 2. Simulated packet loss (handshake + application packets dropped) proving RFC 9002 PTO recovery.
         drop_set = {2, 5, 9, 14, 21, 30}

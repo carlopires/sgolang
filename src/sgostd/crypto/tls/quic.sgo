@@ -11,7 +11,6 @@ package tls
 
 import (
 	"sgo"
-	"std/crypto/curve25519"
 	"std/crypto/ecdsa"
 	"std/crypto/ed25519"
 	"std/crypto/hmac"
@@ -58,14 +57,16 @@ type QUICConn struct {
 	cfg            Config
 	srvCfg         ServerConfig
 	pref           []suite
+	srvGroups      []int
 	localTP        []byte
 	peerTP         []byte
-	priv           []byte
-	pub            []byte
+	seeds          kexSeeds
+	kex            *clientKeyState
 	random         []byte
 	hello          clientHello
 	tr             []byte
 	suite          suite
+	curveID        int
 	hsStage        secretStage
 	clientHS       []byte
 	serverHS       []byte
@@ -74,6 +75,7 @@ type QUICConn struct {
 	peers          []*x509.Certificate
 	needClientCert bool
 	didHRR         bool
+	hrrGroup       int
 	buf            []byte
 	events         []QUICEvent
 	err            error
@@ -82,12 +84,12 @@ type QUICConn struct {
 // QUICClient initializes a client-side QUIC-TLS 1.3 handshake state machine and queues the
 // initial ClientHello event (carrying extension 0x0039 with transportParams).
 func QUICClient(ent *sgo.Entropy, cfg Config, transportParams []byte) (*QUICConn, error) {
-	priv := []byte(ent.Bytes(32))
+	seeds := check drawClientKexSeeds(ent)
 	random := []byte(ent.Bytes(32))
-	return quicClientWithRandom(priv, random, cfg, transportParams)
+	return quicClientWithSeeds(seeds, random, cfg, transportParams)
 }
 
-func quicClientWithRandom(priv, random []byte, cfg Config, transportParams []byte) (*QUICConn, error) {
+func quicClientWithSeeds(seeds kexSeeds, random []byte, cfg Config, transportParams []byte) (*QUICConn, error) {
 	if cfg.RootCAs == nil {
 		return nil, errors.New("tls: Config.RootCAs is nil")
 	}
@@ -107,14 +109,16 @@ func quicClientWithRandom(priv, random []byte, cfg Config, transportParams []byt
 			offer = append(offer, all[i].id)
 		}
 	}
-	pub := check curve25519.X25519(priv, curve25519.Basepoint())
+	groups := check resolveGroups(cfg.CurvePreferences, defaultClientGroups())
+	kex := check clientGenerateSharesFromSeeds(seeds, groups)
 	tp := append([]byte{}, transportParams...)
 	// RFC 9001 section 4.1: QUIC clients MUST send an empty legacy_session_id.
 	hello := clientHello{
 		random:                 append([]byte{}, random...),
 		sessionID:              []byte{},
 		serverName:             cfg.ServerName,
-		keyShare:               pub,
+		groups:                 groups,
+		keyShares:              kex.shares,
 		alpn:                   cfg.NextProtos,
 		cookie:                 []byte{},
 		suites:                 offer,
@@ -128,8 +132,8 @@ func quicClientWithRandom(priv, random []byte, cfg Config, transportParams []byt
 		expectedLevel: QUICEncryptionLevelInitial,
 		cfg:           cfg,
 		localTP:       tp,
-		priv:          append([]byte{}, priv...),
-		pub:           pub,
+		seeds:         seeds,
+		kex:           kex,
 		hello:         hello,
 		tr:            append([]byte{}, ch...),
 		serverName:    cfg.ServerName,
@@ -143,11 +147,11 @@ func quicClientWithRandom(priv, random []byte, cfg Config, transportParams []byt
 // QUICServer initializes a server-side QUIC-TLS 1.3 handshake state machine awaiting ClientHello.
 func QUICServer(ent *sgo.Entropy, cfg ServerConfig, transportParams []byte) (*QUICConn, error) {
 	random := []byte(ent.Bytes(32))
-	priv := []byte(ent.Bytes(32))
-	return quicServerWithRandom(priv, random, cfg, transportParams)
+	seeds := check drawServerKexSeeds(ent)
+	return quicServerWithSeeds(seeds, random, cfg, transportParams)
 }
 
-func quicServerWithRandom(priv, random []byte, cfg ServerConfig, transportParams []byte) (*QUICConn, error) {
+func quicServerWithSeeds(seeds kexSeeds, random []byte, cfg ServerConfig, transportParams []byte) (*QUICConn, error) {
 	if cfg.Selector == nil && len(cfg.Certificates) == 0 {
 		return nil, errors.New("tls: no certificates configured")
 	}
@@ -163,17 +167,21 @@ func quicServerWithRandom(priv, random []byte, cfg ServerConfig, transportParams
 			pref = append(pref, s)
 		}
 	}
-	pub := check curve25519.X25519(priv, curve25519.Basepoint())
+	srvGroups := check resolveGroups(cfg.CurvePreferences, defaultServerGroups())
+	srvRandom := append([]byte{}, random...)
+	if string(srvRandom) == helloRetryRandom {
+		srvRandom[0] = srvRandom[0] ^ 1
+	}
 	q := &QUICConn{
 		isServer:      true,
 		state:         qServerWaitCH,
 		expectedLevel: QUICEncryptionLevelInitial,
 		srvCfg:        cfg,
 		pref:          pref,
+		srvGroups:     srvGroups,
 		localTP:       append([]byte{}, transportParams...),
-		priv:          append([]byte{}, priv...),
-		pub:           pub,
-		random:        append([]byte{}, random...),
+		seeds:         seeds,
+		random:        srvRandom,
 	}
 	return q, nil
 }
@@ -235,6 +243,10 @@ func (q *QUICConn) ServerName() string {
 
 func (q *QUICConn) CipherSuite() int {
 	return q.suite.id
+}
+
+func (q *QUICConn) CurveID() int {
+	return q.curveID
 }
 
 func (q *QUICConn) PeerCertificates() []*x509.Certificate {
@@ -302,8 +314,19 @@ func (q *QUICConn) clientHandleSH(typ int, msg, body []byte) error {
 		return q.fail(errors.New("local error: tls: illegal parameter"))
 	}
 	if string(sh.random) == helloRetryRandom {
-		if q.didHRR || (len(sh.cookie) == 0 && !sh.hasSelGrp) || (sh.hasSelGrp && sh.selectedGrp != groupX25519) {
+		if q.didHRR || (len(sh.cookie) == 0 && !sh.hasSelGrp) {
 			return q.fail(errors.New("local error: tls: illegal parameter"))
+		}
+		if sh.hasSelGrp {
+			if !containsInt(q.hello.groups, sh.selectedGrp) || clientHasShare(q.kex, sh.selectedGrp) {
+				return q.fail(errors.New("local error: tls: illegal parameter"))
+			}
+			nextKex, kerr := clientGenerateSingleShareFromSeeds(q.seeds, sh.selectedGrp)
+			if kerr != nil {
+				return q.fail(kerr)
+			}
+			q.kex = nextKex
+			q.hello.keyShares = q.kex.shares
 		}
 		q.didHRR = true
 		first := newHash(s.hash)
@@ -317,14 +340,15 @@ func (q *QUICConn) clientHandleSH(typ int, msg, body []byte) error {
 		q.emit(QUICEvent{Kind: QUICWriteData, Level: QUICEncryptionLevelInitial, Data: ch2})
 		return nil
 	}
-	if !sh.hasKeyShare || sh.keyShareGrp != groupX25519 || len(sh.keyShare) != 32 {
+	if !sh.hasKeyShare || !clientHasShare(q.kex, sh.keyShareGrp) {
 		return q.fail(errors.New("local error: tls: illegal parameter"))
 	}
-	shared, kerr := curve25519.X25519(q.priv, sh.keyShare)
+	shared, kerr := clientSharedSecret(q.kex, sh.keyShareGrp, sh.keyShare)
 	if kerr != nil {
 		return q.fail(errors.New("local error: tls: illegal parameter"))
 	}
 	q.suite = s
+	q.curveID = sh.keyShareGrp
 	q.tr = append(q.tr, msg...)
 	th := transcriptHash(s.hash, q.tr)
 	q.hsStage = earlySecret(s.hash, []byte{}).handshakeSecret(shared)
@@ -559,23 +583,28 @@ func (q *QUICConn) serverHandleCH(typ int, msg, body []byte) error {
 			return q.fail(errors.New("local error: tls: no application protocol"))
 		}
 	}
-	clientPub, hasX25519 := findKeyShare(ch.keyShares, groupX25519)
-	if !hasX25519 {
-		if q.didHRR || !containsInt(ch.groups, groupX25519) {
-			return q.fail(errors.New("local error: tls: handshake failure"))
+	chosenGroup := selectServerGroup(q.srvGroups, ch.groups)
+	if chosenGroup == 0 {
+		return q.fail(errors.New("local error: tls: handshake failure"))
+	}
+	if q.didHRR && chosenGroup != q.hrrGroup {
+		return q.fail(errors.New("local error: tls: illegal parameter"))
+	}
+	clientShare, hasShare := findKeyShare(ch.keyShares, chosenGroup)
+	if !hasShare {
+		if q.didHRR {
+			return q.fail(errors.New("local error: tls: illegal parameter"))
 		}
 		q.didHRR = true
+		q.hrrGroup = chosenGroup
 		first := newHash(chosenSuite.hash)
 		_, _ = first.Write(msg)
 		q.tr = u24([]byte{254}, hashSize(chosenSuite.hash))
 		q.tr = append(q.tr, first.Sum([]byte{})...)
-		hrr := marshalServerHello([]byte(helloRetryRandom), []byte{}, chosenSuite.id, 0, []byte{}, groupX25519)
+		hrr := marshalServerHello([]byte(helloRetryRandom), []byte{}, chosenSuite.id, 0, []byte{}, chosenGroup)
 		q.tr = append(q.tr, hrr...)
 		q.emit(QUICEvent{Kind: QUICWriteData, Level: QUICEncryptionLevelInitial, Data: hrr})
 		return nil
-	}
-	if len(clientPub) != 32 {
-		return q.fail(errors.New("local error: tls: illegal parameter"))
 	}
 	var cert Certificate = Certificate{}
 	if q.srvCfg.Selector != nil {
@@ -605,18 +634,19 @@ func (q *QUICConn) serverHandleCH(typ int, msg, body []byte) error {
 	if !containsInt(ch.sigAlgs, scheme) {
 		return q.fail(errors.New("local error: tls: handshake failure"))
 	}
-	shared, kerr := curve25519.X25519(q.priv, clientPub)
+	shared, srvShare, kerr := serverKeyExchangeFromSeeds(q.seeds, chosenGroup, clientShare)
 	if kerr != nil {
 		return q.fail(errors.New("local error: tls: illegal parameter"))
 	}
 
 	q.suite = chosenSuite
+	q.curveID = chosenGroup
 	q.serverName = ch.serverName
 	q.protocol = negotiatedALPN
 	q.peerTP = ch.quicTransportParams
 	q.tr = append(q.tr, msg...)
 
-	sh := marshalServerHello(q.random, []byte{}, chosenSuite.id, groupX25519, q.pub, 0)
+	sh := marshalServerHello(q.random, []byte{}, chosenSuite.id, chosenGroup, srvShare, 0)
 	q.tr = append(q.tr, sh...)
 	shTH := transcriptHash(chosenSuite.hash, q.tr)
 	q.hsStage = earlySecret(chosenSuite.hash, []byte{}).handshakeSecret(shared)

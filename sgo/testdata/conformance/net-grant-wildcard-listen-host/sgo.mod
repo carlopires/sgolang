@@ -1,4 +1,4 @@
 module example.com/net-grant-wildcard-listen-host
 
-sgo 0.36.0
+sgo 0.37.0
 grant listen *:443

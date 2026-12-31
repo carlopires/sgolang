@@ -89,3 +89,31 @@ func TestSignRFC6979(t *sgo.T) error {
 	}
 	return nil
 }
+
+func TestECDH(t *sgo.T) error {
+	for _, c := range []*Curve{P256(), P384(), P521()} {
+		a := make([]byte, c.Size())
+		b := make([]byte, c.Size())
+		a[len(a)-1] = 17
+		b[len(b)-1] = 53
+		pubA := check PublicKey(c, a)
+		pubB := check PublicKey(c, b)
+		s1 := check ECDH(c, a, pubB)
+		s2 := check ECDH(c, b, pubA)
+		if len(s1) != c.Size() || string(s1) != string(s2) {
+			return sgo.NewError("ECDH shared secret mismatch")
+		}
+		badPub := append([]byte{}, pubB...)
+		badPub[len(badPub)-1] = badPub[len(badPub)-1] ^ 1
+		if _, err := ECDH(c, a, badPub); err == nil {
+			return sgo.NewError("ECDH accepted off-curve peer point")
+		}
+		if _, err := ECDH(c, make([]byte, c.Size()), pubB); err == nil {
+			return sgo.NewError("ECDH accepted zero private scalar")
+		}
+	}
+	if _, err := ECDH(nil, []byte{1}, []byte{4}); err == nil {
+		return sgo.NewError("ECDH accepted nil curve")
+	}
+	return nil
+}

@@ -1,0 +1,22 @@
+{
+ "kind": "lab",
+ "clauses": [
+  "SGO-STD-025",
+  "SGO-STD-031",
+  "SGO-STD-049",
+  "SGO-STD-050"
+ ],
+ "lab_args": [
+  "-seed",
+  "1",
+  "-quota",
+  "500000000"
+ ],
+ "exit": 0,
+ "stdout": "default=4588 secp384mlkem=4589 mlkem1024=514 p384=24 x25519=29 hrr=4589\n",
+ "lab_checks": [
+  "repeat",
+  "replay"
+ ],
+ "note": "D237/D238: deterministic lab TLS 1.3 handshake verification across X25519MLKEM768 (default), SecP384r1MLKEM1024, MLKEM1024, CurveP384, X25519, and HelloRetryRequest upgrade to SecP384r1MLKEM1024."
+}

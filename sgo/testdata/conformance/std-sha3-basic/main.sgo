@@ -1,0 +1,56 @@
+package main
+
+import (
+	"sgo"
+	"std/crypto/sha3"
+	"std/encoding/hex"
+	"std/errors"
+	"std/hash"
+)
+
+func main(root *sgo.Context) error {
+	d224 := sha3.Sum224([]byte("abc"))
+	d256 := sha3.Sum256([]byte("abc"))
+	d384 := sha3.Sum384([]byte("abc"))
+	d512 := sha3.Sum512([]byte("abc"))
+	if hex.EncodeToString(d224[:]) != "e642824c3f8cf24ad09234ee7d3c766fc9a3a5168d0c94ad73b46fdf" {
+		return errors.New("sha3-224 mismatch")
+	}
+	if hex.EncodeToString(d256[:]) != "3a985da74fe225b2045c172d6bd390bd855f086e3e9d525b46bfe24511431532" {
+		return errors.New("sha3-256 mismatch")
+	}
+	if hex.EncodeToString(d384[:]) != "ec01498288516fc926459f58e2c6ad8df9b473cb0fc08c2596da7cf0e49be4b298d88cea927ac7f539f1edf228376d25" {
+		return errors.New("sha3-384 mismatch")
+	}
+	if hex.EncodeToString(d512[:]) != "b751850b1a57168a5693cd924b6b096e08f621827444f70d884f5d0240d2712e10e116e9192af3c91a7ec57647e3934057340b4cf408d5a56592f8274eec53f0" {
+		return errors.New("sha3-512 mismatch")
+	}
+
+	s128 := sha3.SumSHAKE128([]byte("abc"), 32)
+	s256 := sha3.SumSHAKE256([]byte("abc"), 64)
+	if hex.EncodeToString(s128) != "5881092dd818bf5cf8a3ddb793fbcba74097d5c526a6d35f97b83351940f2cc8" {
+		return errors.New("shake128 mismatch")
+	}
+	if hex.EncodeToString(s256) != "483366601360a8771c6863080cc4114d8db44530f8f1e1ee4f94ea37e78b5739d5a15bef186a5386c75744c0527e1faa9f8726e462a12a4feb06bd8801e751e4" {
+		return errors.New("shake256 mismatch")
+	}
+
+	z := sha3.SHA3{}
+	var h hash.Hash = &z
+	msg := make([]byte, 300)
+	for i := 0; i < len(msg); i++ {
+		msg[i] = byte((i*19 + 5) & 0xff)
+	}
+	for off := 0; off < len(msg); off += 13 {
+		end := off + 13
+		if end > len(msg) {
+			end = len(msg)
+		}
+		_, _ = h.Write(msg[off:end])
+	}
+	want := sha3.Sum256(msg)
+	if string(h.Sum(nil)) != string(want[:]) {
+		return errors.New("streaming sha3 mismatch")
+	}
+	return root.Stdout().WriteString("sha3_ok=true shake_ok=true stream_ok=true\n")
+}

@@ -70,6 +70,7 @@ func main() {
 	alpn := flag.String("alpn", "", "ALPN protocols")
 	clientAuth := flag.Bool("clientauth", false, "request a client certificate")
 	bigReply := flag.Bool("big", false, "reply with 100 KiB")
+	curve := flag.Int("curve", 0, "optional single CurveID to require")
 	flag.Parse()
 	now := time.Now()
 	caKey := key("ecdsa256")
@@ -98,6 +99,9 @@ func main() {
 	if *clientAuth {
 		cfg.ClientAuth = tls.RequestClientCert
 	}
+	if *curve != 0 {
+		cfg.CurvePreferences = []tls.CurveID{tls.CurveID(*curve)}
+	}
 	ln, err := tls.Listen("tcp", *addr, cfg)
 	if err != nil {
 		panic(err)
@@ -121,7 +125,11 @@ func main() {
 		reply = strings.Repeat("abcdefghijklmnop", 6400) + "\n"
 	}
 	c.Write([]byte(reply))
-	fmt.Printf("server: %s alpn=%q got=%q\n", tls.CipherSuiteName(st.CipherSuite), st.NegotiatedProtocol, line)
+	if *curve != 0 {
+		fmt.Printf("server: %s curve=0x%04x alpn=%q got=%q\n", tls.CipherSuiteName(st.CipherSuite), uint16(st.CurveID), st.NegotiatedProtocol, line)
+	} else {
+		fmt.Printf("server: %s alpn=%q got=%q\n", tls.CipherSuiteName(st.CipherSuite), st.NegotiatedProtocol, line)
+	}
 	c.Close()
 }
 """
@@ -162,7 +170,7 @@ func main(root *sgo.Context) error {
 	if err != nil {
 		return err
 	}
-	cfg := tls.Config{ServerName: "%(name)s", RootCAs: pool, Time: %(now)d, NextProtos: []string{%(alpn)s}, CipherSuites: []int{%(suites)s}}
+	cfg := tls.Config{ServerName: "%(name)s", RootCAs: pool, Time: %(now)d, NextProtos: []string{%(alpn)s}, CipherSuites: []int{%(suites)s}, CurvePreferences: []int{%(curves)s}}
 	t, herr := tls.Client(c, root.Entropy(), cfg)
 	if herr != nil {
 		_ = t.Close()
@@ -185,12 +193,15 @@ func main(root *sgo.Context) error {
 		got = got[:len(got)-1]
 	}
 	_ = t.Close()
+	if %(showcurve)s {
+		return root.Stdout().WriteString("client: " + t.CipherSuite() + " curve=" + strconv.Itoa(t.CurveID()) + " alpn=" + t.NegotiatedProtocol() + " got=" + got + "\\n")
+	}
 	return root.Stdout().WriteString("client: " + t.CipherSuite() + " alpn=" + t.NegotiatedProtocol() + " got=" + got + "\\n")
 }
 """
 
 # name, server key, server ALPN, client ALPN, server flags, client server name, time offset,
-# client suites, expected client line (prefix), expected server line (prefix)
+# client suites, expected client line (prefix), expected server line (prefix) [, client curves]
 CASES = [
     ("ecdsa-p256", "ecdsa256", "", "", [], "tls.test", 0, "",
      "client: TLS_AES_128_GCM_SHA256 alpn= got=HELLO TLS", 'server: TLS_AES_128_GCM_SHA256 alpn="" got="hello tls\\n"'),
@@ -210,6 +221,16 @@ CASES = [
      "client: TLS_AES_128_GCM_SHA256 alpn= got=HELLO TLS", "server: TLS_AES_128_GCM_SHA256"),
     ("big-reply", "ed25519", "", "", ["-big"], "tls.test", 0, "",
      "client: TLS_AES_128_GCM_SHA256 alpn= got=<102401 bytes>", "server: TLS_AES_128_GCM_SHA256"),
+    ("pqc-x25519mlkem768", "ecdsa384", "", "", ["-curve", "4588"], "tls.test", 0, "",
+     "client: TLS_AES_128_GCM_SHA256 curve=4588 alpn= got=HELLO TLS", "server: TLS_AES_128_GCM_SHA256 curve=0x11ec", ""),
+    ("pqc-secp256mlkem768", "ecdsa256", "", "", ["-curve", "4587"], "tls.test", 0, "",
+     "client: TLS_AES_128_GCM_SHA256 curve=4587 alpn= got=HELLO TLS", "server: TLS_AES_128_GCM_SHA256 curve=0x11eb", "tls.SecP256r1MLKEM768"),
+    ("pqc-secp384mlkem1024", "ecdsa384", "", "", ["-curve", "4589"], "tls.test", 0, "",
+     "client: TLS_AES_128_GCM_SHA256 curve=4589 alpn= got=HELLO TLS", "server: TLS_AES_128_GCM_SHA256 curve=0x11ed", "tls.SecP384r1MLKEM1024"),
+    ("pqc-hrr-secp384mlkem1024", "ecdsa384", "", "", ["-curve", "4589"], "tls.test", 0, "",
+     "client: TLS_AES_128_GCM_SHA256 curve=4589 alpn= got=HELLO TLS", "server: TLS_AES_128_GCM_SHA256 curve=0x11ed", ""),
+    ("ecdh-p384", "ecdsa384", "", "", ["-curve", "24"], "tls.test", 0, "",
+     "client: TLS_AES_128_GCM_SHA256 curve=24 alpn= got=HELLO TLS", "server: TLS_AES_128_GCM_SHA256 curve=0x0018", "tls.CurveP384"),
     ("wrong-name", "ecdsa256", "", "", [], "other.test", 0, "",
      "client error: tls: failed to verify certificate: x509: certificate is valid for tls.test, not other.test",
      "server error: remote error: tls: bad certificate"),
@@ -233,7 +254,9 @@ def build_server(d):
 
 
 def run_case(exe, d, case):
-    name, key, salpn, calpn, flags, sname, off, suites, _, _ = case
+    name, key, salpn, calpn, flags, sname, off, suites, _, _ = case[:10]
+    curves = case[10] if len(case) > 10 else ""
+    showcurve = "true" if len(case) > 10 else "false"
     cd = os.path.join(d, name)
     os.makedirs(cd)
     srv = subprocess.Popen([exe, "-key", key, "-addr", "127.0.0.1:%d" % PORT, "-cadir", cd, "-alpn", salpn] + flags,
@@ -246,7 +269,7 @@ def run_case(exe, d, case):
     m = os.path.join(cd, "client")
     os.makedirs(m)
     alpn = ", ".join('"%s"' % p for p in calpn.split(",") if p)
-    open(os.path.join(m, "main.sgo"), "w").write(CLIENT % dict(ca=ca, port=PORT, name=sname, now=now, alpn=alpn, suites=suites))
+    open(os.path.join(m, "main.sgo"), "w").write(CLIENT % dict(ca=ca, port=PORT, name=sname, now=now, alpn=alpn, suites=suites, curves=curves, showcurve=showcurve))
     open(os.path.join(m, "sgo.mod"), "w").write(
         "module example.com/tlsclient\n\nsgo %s\ngrant connect 127.0.0.1:%d\ngrant entropy\n" % (VERSION, PORT))
     try:
@@ -899,7 +922,7 @@ def sgo_client(cd):
     now = int(open(os.path.join(cd, "now")).read())
     m = os.path.join(cd, "client")
     os.makedirs(m)
-    open(os.path.join(m, "main.sgo"), "w").write(CLIENT % dict(ca=ca, port=PORT, name="tls.test", now=now, alpn="", suites=""))
+    open(os.path.join(m, "main.sgo"), "w").write(CLIENT % dict(ca=ca, port=PORT, name="tls.test", now=now, alpn="", suites="", curves="", showcurve="false"))
     open(os.path.join(m, "sgo.mod"), "w").write(
         "module example.com/tlsclient\n\nsgo %s\ngrant connect 127.0.0.1:%d\ngrant entropy\n" % (VERSION, PORT))
     return [SGO, "run", "."], m

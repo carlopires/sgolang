@@ -1,6 +1,6 @@
 module example.com/stduuidbasic
 
-sgo 0.36.0
+sgo 0.37.0
 
 grant wallclock
 grant entropy

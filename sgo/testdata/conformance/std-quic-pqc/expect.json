@@ -1,0 +1,21 @@
+{
+ "kind": "lab",
+ "clauses": [
+  "SGO-STD-031",
+  "SGO-STD-040",
+  "SGO-STD-050"
+ ],
+ "lab_args": [
+  "-seed",
+  "1",
+  "-quota",
+  "500000000"
+ ],
+ "exit": 0,
+ "stdout": "quic_default=4588 quic_cnsa=4589\n",
+ "lab_checks": [
+  "repeat",
+  "replay"
+ ],
+ "note": "D238: deterministic lab QUIC v1 multi-packet Initial handshakes over X25519MLKEM768 (default) and SecP384r1MLKEM1024."
+}

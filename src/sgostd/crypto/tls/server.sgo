@@ -9,7 +9,6 @@ package tls
 
 import (
 	"sgo"
-	"std/crypto/curve25519"
 	"std/crypto/ecdsa"
 	"std/crypto/ed25519"
 	"std/crypto/hmac"
@@ -50,6 +49,9 @@ type ServerConfig struct {
 	// CipherSuites lists the TLS 1.3 cipher suite IDs supported, in preference order; empty
 	// offers TLS_AES_128_GCM_SHA256, TLS_CHACHA20_POLY1305_SHA256, TLS_AES_256_GCM_SHA384.
 	CipherSuites []int
+	// CurvePreferences lists the TLS 1.3 key exchange group IDs accepted, in preference order;
+	// empty accepts X25519MLKEM768, SecP384r1MLKEM1024, X25519, CurveP384.
+	CurvePreferences []int
 }
 
 // LoadX509KeyPair parses a PEM-encoded certificate chain ("CERTIFICATE" blocks) and private key
@@ -395,7 +397,7 @@ func selectStaticCert(certs []Certificate, serverName string) (Certificate, erro
 }
 
 // Server runs a TLS 1.3 server handshake over c and returns the connection, which owns c.
-// ent supplies the server random and ephemeral X25519 key.
+// ent supplies the server random and ephemeral key exchange material.
 func Server(c *sgo.Conn, ent *sgo.Entropy, cfg ServerConfig) (*Conn, error) {
 	t := &Conn{
 		c:          c,
@@ -406,6 +408,7 @@ func Server(c *sgo.Conn, ent *sgo.Entropy, cfg ServerConfig) (*Conn, error) {
 		protocol:   "",
 		serverName: "",
 		suite:      suite{id: 0, keyLen: 0, hash: 0, name: ""},
+		curveID:    0,
 		peers:      []*x509.Certificate{},
 		isServer:   true,
 		closed:     false,
@@ -427,13 +430,17 @@ func Server(c *sgo.Conn, ent *sgo.Entropy, cfg ServerConfig) (*Conn, error) {
 			pref = append(pref, s)
 		}
 	}
-	if err := t.serverHandshake(ent, cfg, pref); err != nil {
+	srvGroups, gerr := resolveGroups(cfg.CurvePreferences, defaultServerGroups())
+	if gerr != nil {
+		return t, gerr
+	}
+	if err := t.serverHandshake(ent, cfg, pref, srvGroups); err != nil {
 		return t, err
 	}
 	return t, nil
 }
 
-func (t *Conn) serverHandshake(ent *sgo.Entropy, cfg ServerConfig, pref []suite) error {
+func (t *Conn) serverHandshake(ent *sgo.Entropy, cfg ServerConfig, pref []suite, srvGroups []int) error {
 	msg := check t.readHandshake()
 	if int(msg[0]) != typeClientHello {
 		return t.fail(alertUnexpectedMessage, unexpected(int(msg[0]), "*tls.clientHelloMsg"))
@@ -460,16 +467,18 @@ func (t *Conn) serverHandshake(ent *sgo.Entropy, cfg ServerConfig, pref []suite)
 		return t.fail(alertHandshakeFailure, errors.New("tls: no cipher suite supported by both client and server"))
 	}
 
-	// Find X25519 key share, issuing a HelloRetryRequest if client supports X25519 without sharing it yet.
-	clientShare, haveShare := findKeyShare(ch.keyShares, groupX25519)
+	// Select key exchange group in server preference order, issuing a HelloRetryRequest if
+	// the client advertised the group in supported_groups without supplying its key_share.
+	chosenGroup := selectServerGroup(srvGroups, ch.groups)
+	if chosenGroup == 0 {
+		return t.fail(alertHandshakeFailure, errors.New("tls: client does not support any mutually supported key exchange group"))
+	}
+	clientShare, haveShare := findKeyShare(ch.keyShares, chosenGroup)
 	sentCCS := false
 	if !haveShare {
-		if !containsInt(ch.groups, groupX25519) {
-			return t.fail(alertHandshakeFailure, errors.New("tls: client does not support X25519"))
-		}
 		firstHash := newHash(chosen.hash)
 		_, _ = firstHash.Write(tr)
-		hrr := marshalServerHello([]byte(helloRetryRandom), ch.sessionID, chosen.id, 0, nil, groupX25519)
+		hrr := marshalServerHello([]byte(helloRetryRandom), ch.sessionID, chosen.id, 0, nil, chosenGroup)
 		check t.writeRecord(recordTypeHandshake, hrr)
 		if len(ch.sessionID) > 0 {
 			check t.c.Write(string(t.out.seal(recordTypeChangeCipherSpec, []byte{1})))
@@ -490,16 +499,13 @@ func (t *Conn) serverHandshake(ent *sgo.Entropy, cfg ServerConfig, pref []suite)
 		if !containsInt(ch2.versions, versionTLS13) || string(ch2.sessionID) != string(ch.sessionID) || !containsInt(ch2.suites, chosen.id) {
 			return t.fail(alertIllegalParameter, errors.New("tls: client changed parameters in second ClientHello"))
 		}
-		share2, okShare := findKeyShare(ch2.keyShares, groupX25519)
+		share2, okShare := findKeyShare(ch2.keyShares, chosenGroup)
 		if !okShare {
-			return t.fail(alertIllegalParameter, errors.New("tls: client did not send requested X25519 key share"))
+			return t.fail(alertIllegalParameter, errors.New("tls: client did not send requested key share"))
 		}
 		clientShare = share2
 		ch = ch2
 		tr = append(tr, msg2...)
-	}
-	if len(clientShare) != 32 {
-		return t.fail(alertIllegalParameter, errors.New("tls: invalid client X25519 key share"))
 	}
 
 	// Select certificate (dynamic CertSelector or static SNI match).
@@ -548,15 +554,10 @@ func (t *Conn) serverHandshake(ent *sgo.Entropy, cfg ServerConfig, pref []suite)
 		}
 	}
 
-	// Ephemeral X25519 key share + shared secret.
-	srvPriv := []byte(ent.Bytes(32))
-	srvPub, pubErr := curve25519.X25519(srvPriv, curve25519.Basepoint())
-	if pubErr != nil {
-		return t.fail(alertInternalError, pubErr)
-	}
-	shared, shErr := curve25519.X25519(srvPriv, clientShare)
+	// Ephemeral key exchange + shared secret.
+	shared, srvShare, shErr := serverKeyExchange(ent, chosenGroup, clientShare)
 	if shErr != nil {
-		return t.fail(alertIllegalParameter, errors.New("tls: invalid client X25519 key share"))
+		return t.fail(alertIllegalParameter, shErr)
 	}
 
 	// ServerHello.
@@ -564,7 +565,7 @@ func (t *Conn) serverHandshake(ent *sgo.Entropy, cfg ServerConfig, pref []suite)
 	if string(srvRandom) == helloRetryRandom {
 		srvRandom[0] = srvRandom[0] ^ 1
 	}
-	sh := marshalServerHello(srvRandom, ch.sessionID, chosen.id, groupX25519, srvPub, 0)
+	sh := marshalServerHello(srvRandom, ch.sessionID, chosen.id, chosenGroup, srvShare, 0)
 	check t.writeRecord(recordTypeHandshake, sh)
 	tr = append(tr, sh...)
 	if !sentCCS && len(ch.sessionID) > 0 {
@@ -574,6 +575,7 @@ func (t *Conn) serverHandshake(ent *sgo.Entropy, cfg ServerConfig, pref []suite)
 
 	// Switch to handshake traffic keys.
 	t.suite = chosen
+	t.curveID = chosenGroup
 	hs := earlySecret(chosen.hash, []byte{}).handshakeSecret(shared)
 	cHS := hs.derive(clientHandshakeTrafficLabel, transcriptHash(chosen.hash, tr))
 	sHS := hs.derive(serverHandshakeTrafficLabel, transcriptHash(chosen.hash, tr))

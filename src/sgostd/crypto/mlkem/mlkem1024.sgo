@@ -1,0 +1,252 @@
+// Copyright 2026 The S-Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+// ML-KEM-1024 parameter set (k = 4, NIST Security Category 5 / CNSA 2.0, FIPS 203).
+
+package mlkem
+
+import (
+	"sgo"
+	"std/crypto/sha3"
+	"std/errors"
+)
+
+type encryptionKey1024 struct {
+	t [k1024]nttElement
+	a [k1024 * k1024]nttElement
+}
+
+type decryptionKey1024 struct {
+	s [k1024]nttElement
+}
+
+// DecapsulationKey1024 is the secret key used to decapsulate an ML-KEM-1024 ciphertext.
+type DecapsulationKey1024 struct {
+	d   [32]byte
+	z   [32]byte
+	rho [32]byte
+	h   [32]byte
+	enc encryptionKey1024
+	dec decryptionKey1024
+}
+
+// EncapsulationKey1024 is the public key used to encapsulate shared secrets for ML-KEM-1024.
+type EncapsulationKey1024 struct {
+	rho [32]byte
+	h   [32]byte
+	enc encryptionKey1024
+}
+
+// GenerateKey1024 generates a fresh ML-KEM-1024 decapsulation key using ent.
+func GenerateKey1024(ent *sgo.Entropy) (*DecapsulationKey1024, error) {
+	seed := []byte(ent.Bytes(SeedSize))
+	return NewDecapsulationKey1024(seed)
+}
+
+// NewDecapsulationKey1024 derives an ML-KEM-1024 decapsulation key from a 64-byte seed (d || z).
+func NewDecapsulationKey1024(seed []byte) (*DecapsulationKey1024, error) {
+	if len(seed) != SeedSize {
+		return nil, errors.New("mlkem: invalid seed length")
+	}
+	dk := &DecapsulationKey1024{}
+	kemKeyGen1024(dk, seed[:32], seed[32:])
+	return dk, nil
+}
+
+// Bytes returns the 64-byte decapsulation key seed (d || z).
+func (dk *DecapsulationKey1024) Bytes() []byte {
+	out := make([]byte, SeedSize)
+	copy(out[:32], dk.d[:])
+	copy(out[32:], dk.z[:])
+	return out
+}
+
+// EncapsulationKey returns the corresponding public encapsulation key.
+func (dk *DecapsulationKey1024) EncapsulationKey() *EncapsulationKey1024 {
+	return &EncapsulationKey1024{
+		rho: dk.rho,
+		h:   dk.h,
+		enc: dk.enc,
+	}
+}
+
+// Bytes returns the 1568-byte encoded encapsulation key.
+func (ek *EncapsulationKey1024) Bytes() []byte {
+	b := make([]byte, 0, EncapsulationKeySize1024)
+	for i := 0; i < k1024; i++ {
+		b = nttByteEncode(b, ek.enc.t[i])
+	}
+	b = append(b, ek.rho[:]...)
+	return b
+}
+
+// NewEncapsulationKey1024 parses and validates an ML-KEM-1024 encapsulation key,
+// performing the FIPS 203 Section 7.2 length and modulus checks.
+func NewEncapsulationKey1024(encapsulationKey []byte) (*EncapsulationKey1024, error) {
+	if len(encapsulationKey) != EncapsulationKeySize1024 {
+		return nil, errors.New("mlkem: invalid encapsulation key length")
+	}
+	ek := &EncapsulationKey1024{}
+	ek.h = sha3.Sum256(encapsulationKey)
+	rest := encapsulationKey
+	for i := 0; i < k1024; i++ {
+		poly := check nttByteDecode(rest[:encodingSize12])
+		ek.enc.t[i] = poly
+		rest = rest[encodingSize12:]
+	}
+	copy(ek.rho[:], rest)
+	for i := 0; i < k1024; i++ {
+		for j := 0; j < k1024; j++ {
+			ek.enc.a[i*k1024+j] = sampleNTT(ek.rho[:], byte(j), byte(i))
+		}
+	}
+	return ek, nil
+}
+
+func kemKeyGen1024(dk *DecapsulationKey1024, d, z []byte) {
+	copy(dk.d[:], d)
+	copy(dk.z[:], z)
+
+	g := sha3.New512()
+	_, _ = g.Write(dk.d[:])
+	_, _ = g.Write([]byte{k1024})
+	G := g.Sum(make([]byte, 0, 64))
+	rho := G[:32]
+	sigma := G[32:]
+	copy(dk.rho[:], rho)
+
+	for i := 0; i < k1024; i++ {
+		for j := 0; j < k1024; j++ {
+			dk.enc.a[i*k1024+j] = sampleNTT(rho, byte(j), byte(i))
+		}
+	}
+
+	var nonce byte = 0
+	for i := 0; i < k1024; i++ {
+		dk.dec.s[i] = ntt(samplePolyCBD(sigma, nonce))
+		nonce++
+	}
+	e := [k1024]nttElement{}
+	for i := 0; i < k1024; i++ {
+		e[i] = ntt(samplePolyCBD(sigma, nonce))
+		nonce++
+	}
+
+	for i := 0; i < k1024; i++ {
+		acc := e[i]
+		for j := 0; j < k1024; j++ {
+			acc = nttAdd(acc, nttMul(dk.enc.a[i*k1024+j], dk.dec.s[j]))
+		}
+		dk.enc.t[i] = acc
+	}
+
+	ekBytes := dk.EncapsulationKey().Bytes()
+	dk.h = sha3.Sum256(ekBytes)
+}
+
+func pkeEncrypt1024(ex *encryptionKey1024, m []byte, rnd []byte) []byte {
+	var nonce byte = 0
+	r := [k1024]nttElement{}
+	e1 := [k1024]ringElement{}
+	for i := 0; i < k1024; i++ {
+		r[i] = ntt(samplePolyCBD(rnd, nonce))
+		nonce++
+	}
+	for i := 0; i < k1024; i++ {
+		e1[i] = samplePolyCBD(rnd, nonce)
+		nonce++
+	}
+	e2 := samplePolyCBD(rnd, nonce)
+
+	u := [k1024]ringElement{}
+	for i := 0; i < k1024; i++ {
+		uHat := nttElement{}
+		for j := 0; j < k1024; j++ {
+			uHat = nttAdd(uHat, nttMul(ex.a[j*k1024+i], r[j]))
+		}
+		u[i] = ringAdd(e1[i], inverseNTT(uHat))
+	}
+
+	mu := ringDecodeAndDecompress1(m)
+
+	vNTT := nttElement{}
+	for i := 0; i < k1024; i++ {
+		vNTT = nttAdd(vNTT, nttMul(ex.t[i], r[i]))
+	}
+	v := ringAdd(ringAdd(inverseNTT(vNTT), e2), mu)
+
+	c := make([]byte, 0, CiphertextSize1024)
+	for i := 0; i < k1024; i++ {
+		c = ringCompressAndEncode11(c, u[i])
+	}
+	c = ringCompressAndEncode5(c, v)
+	return c
+}
+
+func pkeDecrypt1024(dx *decryptionKey1024, c []byte) []byte {
+	u := [k1024]ringElement{}
+	for i := 0; i < k1024; i++ {
+		u[i] = ringDecodeAndDecompress11(c[encodingSize11*i : encodingSize11*(i+1)])
+	}
+	v := ringDecodeAndDecompress5(c[encodingSize11*k1024:])
+
+	mask := nttElement{}
+	for i := 0; i < k1024; i++ {
+		mask = nttAdd(mask, nttMul(dx.s[i], ntt(u[i])))
+	}
+	w := ringSub(v, inverseNTT(mask))
+	return ringCompressAndEncode1(nil, w)
+}
+
+func kemEncaps1024(ek *EncapsulationKey1024, m []byte) ([]byte, []byte) {
+	g := sha3.New512()
+	_, _ = g.Write(m)
+	_, _ = g.Write(ek.h[:])
+	G := g.Sum(make([]byte, 0, 64))
+	K := append([]byte{}, G[:SharedKeySize]...)
+	r := G[SharedKeySize:]
+	c := pkeEncrypt1024(&ek.enc, m, r)
+	return K, c
+}
+
+// Encapsulate generates a 32-byte shared key and a 1568-byte ciphertext using ent.
+func (ek *EncapsulationKey1024) Encapsulate(ent *sgo.Entropy) ([]byte, []byte) {
+	m := []byte(ent.Bytes(messageSize))
+	return kemEncaps1024(ek, m)
+}
+
+// EncapsulateDerand is the derandomized ML-KEM.Encaps_internal (FIPS 203 Algorithm 17)
+// taking a 32-byte random message m.
+func (ek *EncapsulationKey1024) EncapsulateDerand(m []byte) ([]byte, []byte, error) {
+	if len(m) != messageSize {
+		return nil, nil, errors.New("mlkem: invalid randomness length")
+	}
+	K, c := kemEncaps1024(ek, m)
+	return K, c, nil
+}
+
+// Decapsulate recovers the 32-byte shared key from a 1568-byte ciphertext, performing
+// constant-time implicit rejection on invalid ciphertexts (FIPS 203 Algorithm 18).
+func (dk *DecapsulationKey1024) Decapsulate(ciphertext []byte) ([]byte, error) {
+	if len(ciphertext) != CiphertextSize1024 {
+		return nil, errors.New("mlkem: invalid ciphertext length")
+	}
+	m := pkeDecrypt1024(&dk.dec, ciphertext)
+	g := sha3.New512()
+	_, _ = g.Write(m)
+	_, _ = g.Write(dk.h[:])
+	G := g.Sum(make([]byte, 0, 64))
+	Kprime := G[:SharedKeySize]
+	r := G[SharedKeySize:]
+
+	J := sha3.NewSHAKE256()
+	_, _ = J.Write(dk.z[:])
+	_, _ = J.Write(ciphertext)
+	Kout := make([]byte, SharedKeySize)
+	_, _ = J.Read(Kout)
+
+	c1 := pkeEncrypt1024(&dk.enc, m, r)
+	ctCopy(ctEqual(ciphertext, c1), Kout, Kprime)
+	return Kout, nil
+}

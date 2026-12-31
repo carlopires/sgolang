@@ -1,0 +1,45 @@
+package main
+
+import (
+	"sgo"
+	"std/crypto/mlkem"
+	"std/errors"
+)
+
+func main(root *sgo.Context) error {
+	ent := root.Entropy()
+
+	dk7 := check mlkem.GenerateKey768(ent)
+	ek7Bytes := dk7.EncapsulationKey().Bytes()
+	ek7 := check mlkem.NewEncapsulationKey768(ek7Bytes)
+	k7a, ct7 := ek7.Encapsulate(ent)
+	k7b := check dk7.Decapsulate(ct7)
+	if len(k7a) != mlkem.SharedKeySize || string(k7a) != string(k7b) {
+		return errors.New("mlkem768 round-trip mismatch")
+	}
+
+	dk10 := check mlkem.GenerateKey1024(ent)
+	ek10Bytes := dk10.EncapsulationKey().Bytes()
+	ek10 := check mlkem.NewEncapsulationKey1024(ek10Bytes)
+	k10a, ct10 := ek10.Encapsulate(ent)
+	k10b := check dk10.Decapsulate(ct10)
+	if len(k10a) != mlkem.SharedKeySize || string(k10a) != string(k10b) {
+		return errors.New("mlkem1024 round-trip mismatch")
+	}
+
+	// Implicit rejection on corrupted ciphertext + modulus-check rejection on bad ek.
+	badCT := append([]byte{}, ct7...)
+	badCT[0] = badCT[0] ^ 1
+	kRej := check dk7.Decapsulate(badCT)
+	if string(kRej) == string(k7a) {
+		return errors.New("mlkem768 failed implicit rejection")
+	}
+	badEK := append([]byte{}, ek10Bytes...)
+	badEK[0] = 0xff
+	badEK[1] = 0x0f
+	if _, err := mlkem.NewEncapsulationKey1024(badEK); err == nil {
+		return errors.New("mlkem1024 failed modulus check")
+	}
+
+	return root.Stdout().WriteString("mlkem768_ok=true mlkem1024_ok=true reject_ok=true\n")
+}

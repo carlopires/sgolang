@@ -1,0 +1,131 @@
+// Copyright 2026 The S-Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package mlkem
+
+import (
+	"sgo"
+	"std/crypto/sha3"
+	"std/errors"
+)
+
+func makeSeq(start, n int) []byte {
+	b := make([]byte, n)
+	for i := 0; i < n; i++ {
+		b[i] = byte((start + i*17) & 0xff)
+	}
+	return b
+}
+
+func TestMLKEM768RoundTripAndReject(t *sgo.T) error {
+	seed := makeSeq(1, SeedSize)
+	dk := check NewDecapsulationKey768(seed)
+	if string(dk.Bytes()) != string(seed) {
+		return errors.New("dk768 Bytes mismatch")
+	}
+	ekBytes := dk.EncapsulationKey().Bytes()
+	if len(ekBytes) != EncapsulationKeySize768 {
+		return errors.New("ek768 size mismatch")
+	}
+	ek := check NewEncapsulationKey768(ekBytes)
+	if string(ek.Bytes()) != string(ekBytes) {
+		return errors.New("ek768 round-trip bytes mismatch")
+	}
+	m := makeSeq(99, 32)
+	K1, ct := check ek.EncapsulateDerand(m)
+	if len(K1) != SharedKeySize || len(ct) != CiphertextSize768 {
+		return errors.New("ek768 encaps output size mismatch")
+	}
+	K2 := check dk.Decapsulate(ct)
+	if string(K1) != string(K2) {
+		return errors.New("mlkem768 shared key mismatch")
+	}
+
+	// Implicit rejection: flip a bit in ciphertext and verify K == SHAKE256(z || badCT).
+	badCT := append([]byte{}, ct...)
+	badCT[0] = badCT[0] ^ 1
+	KreJ := check dk.Decapsulate(badCT)
+	if string(KreJ) == string(K1) {
+		return errors.New("mlkem768 accepted corrupted ciphertext")
+	}
+	wantRej := sha3.SumSHAKE256(append(append([]byte{}, seed[32:]...), badCT...), SharedKeySize)
+	if string(KreJ) != string(wantRej) {
+		return errors.New("mlkem768 implicit rejection value mismatch")
+	}
+
+	// Modulus check: non-canonical coefficient (0xfff >= 3329) must be rejected.
+	badEK := append([]byte{}, ekBytes...)
+	badEK[0] = 0xff
+	badEK[1] = 0x0f
+	if _, err := NewEncapsulationKey768(badEK); err == nil {
+		return errors.New("mlkem768 accepted unreduced encapsulation key")
+	}
+
+	// Length rejections.
+	if _, err := NewDecapsulationKey768(seed[:32]); err == nil {
+		return errors.New("mlkem768 accepted short seed")
+	}
+	if _, err := NewEncapsulationKey768(ekBytes[:100]); err == nil {
+		return errors.New("mlkem768 accepted short ek")
+	}
+	if _, err := dk.Decapsulate(ct[:100]); err == nil {
+		return errors.New("mlkem768 accepted short ciphertext")
+	}
+	if _, _, err := ek.EncapsulateDerand(m[:16]); err == nil {
+		return errors.New("mlkem768 accepted short randomness")
+	}
+	return nil
+}
+
+func TestMLKEM1024RoundTripAndReject(t *sgo.T) error {
+	seed := makeSeq(7, SeedSize)
+	dk := check NewDecapsulationKey1024(seed)
+	if string(dk.Bytes()) != string(seed) {
+		return errors.New("dk1024 Bytes mismatch")
+	}
+	ekBytes := dk.EncapsulationKey().Bytes()
+	if len(ekBytes) != EncapsulationKeySize1024 {
+		return errors.New("ek1024 size mismatch")
+	}
+	ek := check NewEncapsulationKey1024(ekBytes)
+	if string(ek.Bytes()) != string(ekBytes) {
+		return errors.New("ek1024 round-trip bytes mismatch")
+	}
+	m := makeSeq(211, 32)
+	K1, ct := check ek.EncapsulateDerand(m)
+	if len(K1) != SharedKeySize || len(ct) != CiphertextSize1024 {
+		return errors.New("ek1024 encaps output size mismatch")
+	}
+	K2 := check dk.Decapsulate(ct)
+	if string(K1) != string(K2) {
+		return errors.New("mlkem1024 shared key mismatch")
+	}
+
+	// Implicit rejection check.
+	badCT := append([]byte{}, ct...)
+	badCT[len(badCT)-1] = badCT[len(badCT)-1] ^ 0x80
+	Krej := check dk.Decapsulate(badCT)
+	if string(Krej) == string(K1) {
+		return errors.New("mlkem1024 accepted corrupted ciphertext")
+	}
+	wantRej := sha3.SumSHAKE256(append(append([]byte{}, seed[32:]...), badCT...), SharedKeySize)
+	if string(Krej) != string(wantRej) {
+		return errors.New("mlkem1024 implicit rejection value mismatch")
+	}
+
+	// Modulus check.
+	badEK := append([]byte{}, ekBytes...)
+	badEK[3] = 0xff
+	badEK[4] = 0xff
+	if _, err := NewEncapsulationKey1024(badEK); err == nil {
+		return errors.New("mlkem1024 accepted unreduced encapsulation key")
+	}
+	if _, err := NewDecapsulationKey1024(seed[:63]); err == nil {
+		return errors.New("mlkem1024 accepted short seed")
+	}
+	if _, err := dk.Decapsulate(ct[:1088]); err == nil {
+		return errors.New("mlkem1024 accepted wrong ciphertext length")
+	}
+	return nil
+}

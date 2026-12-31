@@ -1,5 +1,5 @@
 module example.com/auth-random-split-handoff
 
-sgo 0.36.0
+sgo 0.37.0
 
 grant random

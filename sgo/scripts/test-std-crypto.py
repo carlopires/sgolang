@@ -1686,12 +1686,380 @@ def x509_roots():
     return same, "x509-roots: %s, %d subjects %s" % (version, len(g.stdout.splitlines()) - 1, "identical" if same else "DIFFER")
 
 
+def gen_sha3(rnd):
+    msgs = [bytes(rnd.randrange(256) for _ in range(n)) for n in list(range(0, 175)) + [rnd.randrange(175, 2500) for _ in range(50)]]
+    lit = ', '.join('{' + ', '.join(str(b) for b in m) + '}' for m in msgs)
+    chunks = [1, 7, 71, 72, 135, 136, 167, 168, 500]
+    body = '''
+    	for _, m := range msgs {
+    		a := sha3.Sum224(m)
+    		b := sha3.Sum256(m)
+    		c := sha3.Sum384(m)
+    		d := sha3.Sum512(m)
+    		k1 := sha3.SumSHAKE128(m, 64)
+    		k2 := sha3.SumSHAKE256(m, 80)
+    		out = append(out, hx(a[:])+" "+hx(b[:])+" "+hx(c[:])+" "+hx(d[:])+" "+hx(k1)+" "+hx(k2))
+    	}
+    	longMsg := msgs[len(msgs)-1]
+    	for _, ch := range chunks {
+    		h := sha3.New256()
+    		sk := sha3.NewSHAKE128()
+    		for i := 0; i < len(longMsg); i = i + ch {
+    			j := i + ch
+    			if j > len(longMsg) {
+    				j = len(longMsg)
+    			}
+    			_, _ = h.Write(longMsg[i:j])
+    			_, _ = sk.Write(longMsg[i:j])
+    		}
+    		buf := make([]byte, 300)
+    		for off := 0; off < 300; off = off + 29 {
+    			end := off + 29
+    			if end > 300 {
+    				end = 300
+    			}
+    			_, _ = sk.Read(buf[off:end])
+    		}
+    		out = append(out, hx(h.Sum([]byte{}))+" "+hx(buf))
+    	}
+    '''
+    gosrc = '''package main
+
+    import (
+    	"crypto/sha3"
+    	"encoding/hex"
+    	"fmt"
+    	"strings"
+    )
+
+    func hx(b []byte) string { return hex.EncodeToString(b) }
+
+    func main() {
+    	out := []string{}
+    	msgs := [][]byte{%s}
+    	chunks := []int{%s}
+    %s	fmt.Print(strings.Join(out, "\\n") + "\\n")
+    }
+    ''' % (lit, ', '.join(map(str, chunks)), body)
+    sgosrc = '''package main
+
+    import (
+    	"sgo"
+    	"std/crypto/sha3"
+    	"std/encoding/hex"
+    	"std/strings"
+    )
+
+    func hx(b []byte) string { return hex.EncodeToString(b) }
+
+    func main(root *sgo.Context) error {
+    	out := []string{}
+    	msgs := [][]byte{%s}
+    	chunks := []int{%s}
+    %s	return root.Stdout().WriteString(strings.Join(out, "\\n") + "\\n")
+    }
+    ''' % (lit, ', '.join(map(str, chunks)), body)
+    return gosrc, sgosrc
+
+
+def gen_mlkem(rnd):
+    seeds = [bytes(rnd.randrange(256) for _ in range(64)) for _ in range(12)]
+    ct768 = [bytes(rnd.randrange(256) for _ in range(1088)) for _ in range(6)]
+    ct1024 = [bytes(rnd.randrange(256) for _ in range(1568)) for _ in range(6)]
+    def lit(xs): return ', '.join('{' + ', '.join(str(b) for b in x) + '}' for x in xs)
+    body = '''
+    	for i := 0; i < len(seeds); i++ {
+    		dk7, err7 := mlkem.NewDecapsulationKey768(seeds[i])
+    		if err7 != nil {
+    			out = append(out, "err7")
+    			continue
+    		}
+    		ek7 := dk7.EncapsulationKey().Bytes()
+    		dk10, err10 := mlkem.NewDecapsulationKey1024(seeds[i])
+    		if err10 != nil {
+    			out = append(out, "err10")
+    			continue
+    		}
+    		ek10 := dk10.EncapsulationKey().Bytes()
+    		out = append(out, hx(ek7)+" "+hx(ek10))
+    		if i < len(ct768) {
+    			r7, e7 := dk7.Decapsulate(ct768[i])
+    			r10, e10 := dk10.Decapsulate(ct1024[i])
+    			if e7 != nil || e10 != nil {
+    				out = append(out, "decap-err")
+    			} else {
+    				out = append(out, hx(r7)+" "+hx(r10))
+    			}
+    		}
+    		bad7 := make([]byte, len(ek7))
+    		copy(bad7, ek7)
+    		bad7[0] = 0xff
+    		bad7[1] = 0x0f
+    		_, be7 := mlkem.NewEncapsulationKey768(bad7)
+    		bad10 := make([]byte, len(ek10))
+    		copy(bad10, ek10)
+    		bad10[3] = 0xff
+    		bad10[4] = 0xff
+    		_, be10 := mlkem.NewEncapsulationKey1024(bad10)
+    		ok7 := "ok"
+    		if be7 != nil {
+    			ok7 = "rej"
+    		}
+    		ok10 := "ok"
+    		if be10 != nil {
+    			ok10 = "rej"
+    		}
+    		out = append(out, ok7+" "+ok10)
+    	}
+    '''
+    gosrc = '''package main
+
+    import (
+    	"crypto/mlkem"
+    	"encoding/hex"
+    	"fmt"
+    	"strings"
+    )
+
+    func hx(b []byte) string { return hex.EncodeToString(b) }
+
+    func main() {
+    	out := []string{}
+    	seeds := [][]byte{%s}
+    	ct768 := [][]byte{%s}
+    	ct1024 := [][]byte{%s}
+    %s	fmt.Print(strings.Join(out, "\\n") + "\\n")
+    }
+    ''' % (lit(seeds), lit(ct768), lit(ct1024), body)
+    sgosrc = '''package main
+
+    import (
+    	"sgo"
+    	"std/crypto/mlkem"
+    	"std/encoding/hex"
+    	"std/strings"
+    )
+
+    func hx(b []byte) string { return hex.EncodeToString(b) }
+
+    func main(root *sgo.Context) error {
+    	out := []string{}
+    	seeds := [][]byte{%s}
+    	ct768 := [][]byte{%s}
+    	ct1024 := [][]byte{%s}
+    %s	return root.Stdout().WriteString(strings.Join(out, "\\n") + "\\n")
+    }
+    ''' % (lit(seeds), lit(ct768), lit(ct1024), body)
+    return gosrc, sgosrc
+
+
+def gen_ecdh(rnd):
+    def scalar(n):
+        b = bytearray(rnd.randrange(256) for _ in range(n))
+        b[0] &= 0x01 if n == 66 else 0x7f
+        b[-1] |= 1
+        return bytes(b)
+    p256 = [(scalar(32), scalar(32)) for _ in range(10)]
+    p384 = [(scalar(48), scalar(48)) for _ in range(10)]
+    p521 = [(scalar(66), scalar(66)) for _ in range(6)]
+    def lit_pairs(ps):
+        return ', '.join('{[]byte{' + ', '.join(map(str, a)) + '}, []byte{' + ', '.join(map(str, b)) + '}}' for a, b in ps)
+    gosrc = '''package main
+
+    import (
+    	"crypto/ecdh"
+    	"encoding/hex"
+    	"fmt"
+    )
+
+    type pair struct{ a, b []byte }
+
+    func checkCurve(c ecdh.Curve, ps []pair) {
+    	for _, p := range ps {
+    		ka, err := c.NewPrivateKey(p.a)
+    		if err != nil {
+    			panic(err)
+    		}
+    		kb, err := c.NewPrivateKey(p.b)
+    		if err != nil {
+    			panic(err)
+    		}
+    		s1, err := ka.ECDH(kb.PublicKey())
+    		if err != nil {
+    			panic(err)
+    		}
+    		s2, err := kb.ECDH(ka.PublicKey())
+    		if err != nil {
+    			panic(err)
+    		}
+    		fmt.Println(hex.EncodeToString(ka.PublicKey().Bytes()), hex.EncodeToString(s1), hex.EncodeToString(s2))
+    	}
+    }
+
+    func main() {
+    	checkCurve(ecdh.P256(), []pair{%s})
+    	checkCurve(ecdh.P384(), []pair{%s})
+    	checkCurve(ecdh.P521(), []pair{%s})
+    }
+    ''' % (lit_pairs(p256), lit_pairs(p384), lit_pairs(p521))
+    sgosrc = '''package main
+
+    import (
+    	"sgo"
+    	"std/crypto/ecdsa"
+    	"std/encoding/hex"
+    )
+
+    type pair struct {
+    	a []byte
+    	b []byte
+    }
+
+    func checkCurve(c *ecdsa.Curve, ps []pair) (string, error) {
+    	out := ""
+    	for i := 0; i < len(ps); i++ {
+    		p := ps[i]
+    		pa := check ecdsa.PublicKey(c, p.a)
+    		pb := check ecdsa.PublicKey(c, p.b)
+    		s1 := check ecdsa.ECDH(c, p.a, pb)
+    		s2 := check ecdsa.ECDH(c, p.b, pa)
+    		out = out + hex.EncodeToString(pa) + " " + hex.EncodeToString(s1) + " " + hex.EncodeToString(s2) + "\\n"
+    	}
+    	return out, nil
+    }
+
+    func main(root *sgo.Context) error {
+    	o1 := check checkCurve(ecdsa.P256(), []pair{%s})
+    	o2 := check checkCurve(ecdsa.P384(), []pair{%s})
+    	o3 := check checkCurve(ecdsa.P521(), []pair{%s})
+    	return root.Stdout().WriteString(o1 + o2 + o3)
+    }
+    ''' % (lit_pairs(p256), lit_pairs(p384), lit_pairs(p521))
+    return gosrc, sgosrc
+
+
+def mlkem_interop():
+    """Live bidirectional ML-KEM-768 and ML-KEM-1024 cross-encapsulation between Go 1.26 and S-Go."""
+    go_enc = r"""package main
+import (
+	"crypto/mlkem"
+	"encoding/hex"
+	"fmt"
+	"os"
+)
+func main() {
+	mode := os.Args[1]
+	in, err := hex.DecodeString(os.Args[2])
+	if err != nil { panic(err) }
+	switch mode {
+	case "enc768":
+		ek, err := mlkem.NewEncapsulationKey768(in)
+		if err != nil { panic(err) }
+		k, ct := ek.Encapsulate()
+		fmt.Printf("%s %s\n", hex.EncodeToString(k), hex.EncodeToString(ct))
+	case "enc1024":
+		ek, err := mlkem.NewEncapsulationKey1024(in)
+		if err != nil { panic(err) }
+		k, ct := ek.Encapsulate()
+		fmt.Printf("%s %s\n", hex.EncodeToString(k), hex.EncodeToString(ct))
+	case "dec768":
+		ct, err := hex.DecodeString(os.Args[3])
+		if err != nil { panic(err) }
+		dk, err := mlkem.NewDecapsulationKey768(in)
+		if err != nil { panic(err) }
+		k, err := dk.Decapsulate(ct)
+		if err != nil { panic(err) }
+		fmt.Println(hex.EncodeToString(k))
+	case "dec1024":
+		ct, err := hex.DecodeString(os.Args[3])
+		if err != nil { panic(err) }
+		dk, err := mlkem.NewDecapsulationKey1024(in)
+		if err != nil { panic(err) }
+		k, err := dk.Decapsulate(ct)
+		if err != nil { panic(err) }
+		fmt.Println(hex.EncodeToString(k))
+	}
+}
+"""
+    sgo_src = r"""package main
+import (
+	"sgo"
+	"std/crypto/mlkem"
+	"std/encoding/hex"
+	"std/errors"
+)
+func main(root *sgo.Context) error {
+	args := root.Args()
+	if len(args) < 2 { return errors.New("need args") }
+	in := check hex.DecodeString(args[1])
+	switch args[0] {
+	case "key768":
+		dk := check mlkem.NewDecapsulationKey768(in)
+		return root.Stdout().WriteString(hex.EncodeToString(dk.EncapsulationKey().Bytes()) + "\n")
+	case "key1024":
+		dk := check mlkem.NewDecapsulationKey1024(in)
+		return root.Stdout().WriteString(hex.EncodeToString(dk.EncapsulationKey().Bytes()) + "\n")
+	case "dec768":
+		ct := check hex.DecodeString(args[2])
+		dk := check mlkem.NewDecapsulationKey768(in)
+		k := check dk.Decapsulate(ct)
+		return root.Stdout().WriteString(hex.EncodeToString(k) + "\n")
+	case "dec1024":
+		ct := check hex.DecodeString(args[2])
+		dk := check mlkem.NewDecapsulationKey1024(in)
+		k := check dk.Decapsulate(ct)
+		return root.Stdout().WriteString(hex.EncodeToString(k) + "\n")
+	case "enc768":
+		ek := check mlkem.NewEncapsulationKey768(in)
+		k, ct := ek.Encapsulate(root.Entropy())
+		return root.Stdout().WriteString(hex.EncodeToString(k) + " " + hex.EncodeToString(ct) + "\n")
+	case "enc1024":
+		ek := check mlkem.NewEncapsulationKey1024(in)
+		k, ct := ek.Encapsulate(root.Entropy())
+		return root.Stdout().WriteString(hex.EncodeToString(k) + " " + hex.EncodeToString(ct) + "\n")
+	}
+	return errors.New("bad mode")
+}
+"""
+    with tempfile.TemporaryDirectory() as d:
+        gdir = os.path.join(d, "g")
+        sdir = os.path.join(d, "s")
+        os.makedirs(gdir)
+        os.makedirs(sdir)
+        open(os.path.join(gdir, "main.go"), "w").write(go_enc)
+        open(os.path.join(gdir, "go.mod"), "w").write("module mlkemgo\n\ngo 1.26\n")
+        gexe = os.path.join(d, "mlkemgo")
+        r = subprocess.run([GO, "build", "-o", gexe, "."], cwd=gdir, env=dict(os.environ, GOTOOLCHAIN="local"), capture_output=True, text=True, timeout=600)
+        if r.returncode:
+            return False, "mlkem-interop: go build failed: " + r.stderr
+        open(os.path.join(sdir, "main.sgo"), "w").write(sgo_src)
+        open(os.path.join(sdir, "sgo.mod"), "w").write(f"module example.com/mlkemsgo\n\nsgo {VERSION}\ngrant entropy\n")
+        sexe = os.path.join(d, "mlkemsgo")
+        r = subprocess.run([SGO, "build", "-o", sexe, "."], cwd=sdir, capture_output=True, text=True, timeout=600)
+        if r.returncode:
+            return False, "mlkem-interop: sgo build failed: " + r.stderr
+        for bits in ("768", "1024"):
+            seed = os.urandom(64).hex()
+            ek = subprocess.check_output([sexe, "key" + bits, seed], text=True).strip()
+            # Go encapsulates -> S-Go decapsulates
+            gk, gct = subprocess.check_output([gexe, "enc" + bits, ek], text=True).strip().split()
+            sk = subprocess.check_output([sexe, "dec" + bits, seed, gct], text=True).strip()
+            if gk != sk:
+                return False, f"mlkem-{bits} Go->S-Go mismatch"
+            # S-Go encapsulates -> Go decapsulates
+            sk2, sct = subprocess.check_output([sexe, "enc" + bits, ek], text=True).strip().split()
+            gk2 = subprocess.check_output([gexe, "dec" + bits, seed, sct], text=True).strip()
+            if sk2 != gk2:
+                return False, f"mlkem-{bits} S-Go->Go mismatch"
+    return True, "mlkem-interop: ML-KEM-768 and ML-KEM-1024 Go<->S-Go round-trips identical"
+
+
 def main():
     seed = 1
     if "--seed" in sys.argv:
         seed = int(sys.argv[sys.argv.index("--seed") + 1])
     failed = False
-    for name, gen in (("bits", gen_bits), ("encoding", gen_encoding), ("sha1", gen_sha1), ("sha256", gen_sha256), ("sha512", gen_sha512), ("ed25519", gen_ed25519), ("bigmod", gen_bigmod), ("aes", gen_aes), ("asn1", gen_asn1)):
+    for name, gen in (("bits", gen_bits), ("encoding", gen_encoding), ("sha1", gen_sha1), ("sha256", gen_sha256), ("sha512", gen_sha512), ("sha3", gen_sha3), ("mlkem", gen_mlkem), ("ecdh", gen_ecdh), ("ed25519", gen_ed25519), ("bigmod", gen_bigmod), ("aes", gen_aes), ("asn1", gen_asn1)):
         gosrc, sgosrc = gen(random.Random(seed))
         g, s = run_go(gosrc), run_sgo(sgosrc)
         if g.returncode or s.returncode:
@@ -1714,7 +2082,7 @@ def main():
         tail = line.split(" agree", 1)[1] if " agree" in line else ""
         if r.returncode or not m or m.group(1) != m.group(2) or "#" in tail or "base: false" in tail or "test 1: false" in tail:
             failed = True
-    for stage in (x509_limbo, x509_roots):
+    for stage in (mlkem_interop, x509_limbo, x509_roots):
         ok, msg = stage()
         print("test-std-crypto: " + msg)
         if not ok:

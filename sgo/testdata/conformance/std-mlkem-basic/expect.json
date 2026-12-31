@@ -1,0 +1,9 @@
+{
+ "kind": "run",
+ "clauses": [
+  "SGO-STD-050"
+ ],
+ "exit": 0,
+ "stdout": "mlkem768_ok=true mlkem1024_ok=true reject_ok=true\n",
+ "note": "D236: std/crypto/mlkem FIPS 203 ML-KEM-768 and ML-KEM-1024 key generation, encapsulation, decapsulation, modulus check, and constant-time implicit rejection."
+}

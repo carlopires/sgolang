@@ -55,6 +55,7 @@ type udpPacket struct {
 type handshakeResult struct {
 	protocol   string
 	serverName string
+	curveID    int
 	err        error
 }
 
@@ -91,6 +92,7 @@ type Conn struct {
 	protocol   string
 	serverName string
 	remoteAddr string
+	curveID    int
 	ch         connChans
 }
 
@@ -104,6 +106,10 @@ func (c Conn) ServerName() string {
 
 func (c Conn) RemoteAddr() string {
 	return c.remoteAddr
+}
+
+func (c Conn) CurveID() int {
+	return c.curveID
 }
 
 // OpenStream opens a new locally-initiated bidirectional QUIC stream.
@@ -422,6 +428,7 @@ func (e *connEngine) drainTLSEvents(hsCh chan handshakeResult) error {
 				hsCh <- handshakeResult{
 					protocol:   e.tlsConn.NegotiatedProtocol(),
 					serverName: e.tlsConn.ServerName(),
+					curveID:    e.tlsConn.CurveID(),
 				}
 			}
 		}

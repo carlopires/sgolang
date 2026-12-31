@@ -2,6 +2,23 @@
 
 Amendments of frozen clauses and version changes of the specification (status rules in `README.md`). Each entry names the clauses whose version changed and why.
 
+## 0.37.0 — 2026-12-31
+
+Post-quantum cryptography and TLS 1.3 / QUIC hybrid key exchange (W43; D235–D238): pure-S-Go NIST FIPS 202 `std/crypto/sha3` (`SGO-STD-049`), pure-S-Go NIST FIPS 203 `std/crypto/mlkem` (`ML-KEM-768` and `ML-KEM-1024`, `SGO-STD-050`), constant-time NIST ECDH in `std/crypto/ecdsa` (`SGO-STD-025` v3), and post-quantum hybrid and CNSA 2.0 key exchange in `std/crypto/tls` (`SGO-STD-031` v5) and `std/net/quic` (`SGO-STD-040` v2) supporting `X25519MLKEM768` (`0x11ec`, negotiated by default), `SecP384r1MLKEM1024` (`0x11ed`), `SecP256r1MLKEM768` (`0x11eb`), `MLKEM1024` (`0x0202`), `CurveP384` (`0x0018`), `CurveP256` (`0x0017`), and `X25519` (`0x001d`) with full HelloRetryRequest group negotiation and zero TCB expansion. Every program valid under 0.36.0 keeps its meaning.
+
+New clauses:
+
+- SGO-STD-049 (v1) — `std/crypto/sha3`: pure-S-Go NIST FIPS 202 `SHA3-224`, `SHA3-256`, `SHA3-384`, `SHA3-512`, `SHAKE128`, and `SHAKE256` (`Sum224`, `Sum256`, `Sum384`, `Sum512`, `SumSHAKE128`, `SumSHAKE256`, `New224`, `New256`, `New384`, `New512`, `NewSHAKE128`, `NewSHAKE256`, `SHA3`, `SHAKE`).
+- SGO-STD-050 (v1) — `std/crypto/mlkem`: pure-S-Go NIST FIPS 203 `ML-KEM-768` and `ML-KEM-1024` (`GenerateKey768`, `GenerateKey1024`, `NewDecapsulationKey768`, `NewDecapsulationKey1024`, `NewEncapsulationKey768`, `NewEncapsulationKey1024`, `Encapsulate`, `EncapsulateDerand`, `Decapsulate`) with explicit `*sgo.Entropy` and constant-time implicit rejection.
+
+Amended clauses:
+
+- SGO-STD-025 (v3) — `std/crypto/ecdsa`: adds constant-time `ECDH(c *Curve, priv, peerPub []byte) ([]byte, error)` for NIST curves P-224, P-256, P-384, and P-521.
+- SGO-STD-031 (v5) — `std/crypto/tls`: exports NamedGroup and cipher suite constants (`X25519MLKEM768`, `SecP384r1MLKEM1024`, `SecP256r1MLKEM768`, `MLKEM1024`, `CurveP384`, `CurveP256`, `X25519`, `TLS_AES_128_GCM_SHA256`, `TLS_AES_256_GCM_SHA384`, `TLS_CHACHA20_POLY1305_SHA256`), adds `CurvePreferences []int` on `Config` and `ServerConfig`, adds `(*Conn).CurveID()` and `(*QUICConn).CurveID()`, defaults both client and server to post-quantum hybrid `X25519MLKEM768` with seamless 1-RTT fallback to `X25519`, and adds full HelloRetryRequest group negotiation across TCP and QUIC-TLS.
+- SGO-STD-040 (v2) — `std/net/quic`: adds `(Conn).CurveID() int` and verifies multi-packet Initial `CRYPTO` framing for post-quantum hybrid `ClientHello`/`ServerHello` messages over live UDP and packet-loss PTO recovery.
+
+Checked via `src/sgostd` package tests (`crypto/sha3`, `crypto/mlkem`, `crypto/ecdsa`, `crypto/tls`), differential and live interop tests against Go 1.26 (`test-std-crypto.py`, `test-tls.py`, `test-tls-server.py`, `test-quic-h3.py`, `gen-lab-tls.py --check`), 4 new conformance fixtures (`std-sha3-basic`, `std-mlkem-basic`, `std-tls-pqc`, `std-quic-pqc`), and cross-target compilation (`darwin/arm64`, `linux/amd64`, `linux/arm64`).
+
 ## 0.36.0 — 2026-12-31
 
 Storage gateway and crypto throughput foundations (W42; D231–D234): confined file metadata (`Dir.Stat`, `File.Stat`, `sgo.FileInfo` with `Size`, `ModTimeNs`, and `IsDir` in production and `sgo lab`), pure-S-Go `std/crypto/blake3` (`SGO-STD-048`), streaming HTTP/1.1 client request uploads (`ClientConn.DoStreamRequest` and zero-copy body writes in `std/net/http`), and pure-S-Go crypto hot-path optimization (zero per-block heap allocations in `std/crypto/aes` and `std/crypto/cipher` GCM, plus inline constant-shift rotations and 64-bit stream XOR in `std/crypto/sha256` and `std/crypto/chacha20poly1305`). Every program valid under 0.35.0 keeps its meaning.

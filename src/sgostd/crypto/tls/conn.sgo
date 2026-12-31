@@ -26,6 +26,9 @@ type Config struct {
 	// TLS_AES_128_GCM_SHA256, TLS_CHACHA20_POLY1305_SHA256, TLS_AES_256_GCM_SHA384. Unlike Go,
 	// the order is honored for TLS 1.3.
 	CipherSuites []int
+	// CurvePreferences are the TLS 1.3 key exchange group IDs offered, in order of preference;
+	// empty offers X25519MLKEM768, X25519, SecP384r1MLKEM1024, CurveP384.
+	CurvePreferences []int
 }
 
 // A Conn is a TLS 1.3 client or server connection over a *sgo.Conn it owns.
@@ -38,6 +41,7 @@ type Conn struct {
 	protocol   string
 	serverName string
 	suite      suite
+	curveID    int
 	peers      []*x509.Certificate
 	isServer   bool
 	closed     bool
@@ -355,6 +359,12 @@ func (t *Conn) ServerName() string {
 // CipherSuite is the IANA name of the negotiated cipher suite.
 func (t *Conn) CipherSuite() string {
 	return t.suite.name
+}
+
+// CurveID is the negotiated TLS 1.3 key exchange group ID (e.g., X25519MLKEM768,
+// SecP384r1MLKEM1024, CurveP384, X25519, or MLKEM1024).
+func (t *Conn) CurveID() int {
+	return t.curveID
 }
 
 // PeerCertificates are the certificates the server sent, leaf first.

@@ -288,6 +288,7 @@ import (
 	"std/fmt"
 	"std/io"
 	"std/net/http"
+	"std/strconv"
 )
 
 type sniSelector struct {
@@ -375,7 +376,7 @@ func main(root *sgo.Context) error {
 						}
 						msg, rerr := tc.Read(4096)
 						if rerr == nil {
-							_, _ = tc.Write("sni=" + tc.ServerName() + " alpn=" + tc.NegotiatedProtocol() + " suite=" + tc.CipherSuite() + " msg=" + msg)
+							_, _ = tc.Write("sni=" + tc.ServerName() + " alpn=" + tc.NegotiatedProtocol() + " suite=" + tc.CipherSuite() + " curve=" + strconv.Itoa(tc.CurveID()) + " msg=" + msg)
 						}
 						_ = tc.Close()
 						return nil
@@ -431,7 +432,7 @@ func main(root *sgo.Context) error {
 			check io.WriteString(cli, "sgo-self")
 			got := check cli.Read(256)
 			_ = cli.Close()
-			if got != "sni=ed25519.test alpn=acme-tls/1 suite=TLS_CHACHA20_POLY1305_SHA256 msg=sgo-self" {
+			if got != "sni=ed25519.test alpn=acme-tls/1 suite=TLS_CHACHA20_POLY1305_SHA256 curve=4588 msg=sgo-self" {
 				return sgo.NewError("sgo-to-sgo tls mismatch: " + got)
 			}
 		}
@@ -517,8 +518,27 @@ func main() {
 
 	// 2. HelloRetryRequest: Go client puts CurveP256 BEFORE X25519 so initial key_share is P-256!
 	r4, err := dialOnce("p256.test", []string{"http/1.1"}, []tls.CurveID{tls.CurveP256, tls.X25519}, tls.VersionTLS13, tls.VersionTLS13, "hrr")
-	if err != nil || !strings.HasSuffix(r4, " msg=hrr") {
+	if err != nil || !strings.HasSuffix(r4, " curve=29 msg=hrr") {
 		panic(fmt.Sprintf("HRR failed: %q %v", r4, err))
+	}
+
+	// 2b. Post-quantum hybrid & P-384 ECDH interop against S-Go tls.Server!
+	rpq1, err := dialOnce("p384.test", []string{"http/1.1"}, []tls.CurveID{tls.X25519MLKEM768}, tls.VersionTLS13, tls.VersionTLS13, "pq768")
+	if err != nil || !strings.HasSuffix(rpq1, " curve=4588 msg=pq768") {
+		panic(fmt.Sprintf("X25519MLKEM768 failed: %q %v", rpq1, err))
+	}
+	rpq2, err := dialOnce("p384.test", []string{"http/1.1"}, []tls.CurveID{tls.SecP384r1MLKEM1024}, tls.VersionTLS13, tls.VersionTLS13, "pq1024")
+	if err != nil || !strings.HasSuffix(rpq2, " curve=4589 msg=pq1024") {
+		panic(fmt.Sprintf("SecP384r1MLKEM1024 failed: %q %v", rpq2, err))
+	}
+	rpq3, err := dialOnce("p384.test", []string{"http/1.1"}, []tls.CurveID{tls.CurveP384}, tls.VersionTLS13, tls.VersionTLS13, "p384ecdh")
+	if err != nil || !strings.HasSuffix(rpq3, " curve=24 msg=p384ecdh") {
+		panic(fmt.Sprintf("CurveP384 failed: %q %v", rpq3, err))
+	}
+	// Default Go 1.26 client must automatically negotiate X25519MLKEM768 with S-Go tls.Server!
+	rpqDef, err := dialOnce("p384.test", []string{"http/1.1"}, nil, tls.VersionTLS13, tls.VersionTLS13, "pqdef")
+	if err != nil || !strings.HasSuffix(rpqDef, " curve=4588 msg=pqdef") {
+		panic(fmt.Sprintf("default PQC failed: %q %v", rpqDef, err))
 	}
 
 	// 3. Rejections: TLS 1.2-only, unsupported ALPN, unknown SNI.
@@ -547,6 +567,9 @@ func main() {
 	g1, err := cl.Get("https://" + httpsAddr + "/hello")
 	if err != nil {
 		panic("https get: " + err.Error())
+	}
+	if g1.TLS == nil || g1.TLS.CurveID != tls.X25519MLKEM768 {
+		panic(fmt.Sprintf("https get expected X25519MLKEM768, got %v", g1.TLS))
 	}
 	gb1, _ := io.ReadAll(g1.Body)
 	g1.Body.Close()

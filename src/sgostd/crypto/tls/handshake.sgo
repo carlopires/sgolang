@@ -6,7 +6,6 @@ package tls
 
 import (
 	"sgo"
-	"std/crypto/curve25519"
 	"std/crypto/ecdsa"
 	"std/crypto/ed25519"
 	"std/crypto/hmac"
@@ -18,9 +17,9 @@ import (
 )
 
 // Client runs a TLS 1.3 handshake as a client over c and returns the connection, which owns
-// c. ent supplies the client random, the legacy session ID, and the X25519 key.
+// c. ent supplies the client random, legacy session ID, and ephemeral key exchange material.
 func Client(c *sgo.Conn, ent *sgo.Entropy, cfg Config) (*Conn, error) {
-	t := &Conn{c: c, in: plainHalf(), out: plainHalf(), hsBuf: []byte{}, appBuf: []byte{}, protocol: "", serverName: cfg.ServerName, suite: suite{id: 0, keyLen: 0, hash: 0, name: ""}, peers: []*x509.Certificate{}, isServer: false, closed: false, sentClose: false, rerr: ""}
+	t := &Conn{c: c, in: plainHalf(), out: plainHalf(), hsBuf: []byte{}, appBuf: []byte{}, protocol: "", serverName: cfg.ServerName, suite: suite{id: 0, keyLen: 0, hash: 0, name: ""}, curveID: 0, peers: []*x509.Certificate{}, isServer: false, closed: false, sentClose: false, rerr: ""}
 	if cfg.RootCAs == nil {
 		return t, errors.New("tls: Config.RootCAs is nil")
 	}
@@ -40,13 +39,25 @@ func Client(c *sgo.Conn, ent *sgo.Entropy, cfg Config) (*Conn, error) {
 			offer = append(offer, all[i].id)
 		}
 	}
-	priv := []byte(ent.Bytes(32))
-	pub, kerr := curve25519.X25519(priv, curve25519.Basepoint())
+	groups, gerr := resolveGroups(cfg.CurvePreferences, defaultClientGroups())
+	if gerr != nil {
+		return t, gerr
+	}
+	kex, kerr := clientGenerateShares(ent, groups)
 	if kerr != nil {
 		return t, kerr
 	}
-	hello := clientHello{random: []byte(ent.Bytes(32)), sessionID: []byte(ent.Bytes(32)), serverName: cfg.ServerName, keyShare: pub, alpn: cfg.NextProtos, cookie: []byte{}, suites: offer}
-	if err := t.handshake(cfg, priv, hello); err != nil {
+	hello := clientHello{
+		random:     []byte(ent.Bytes(32)),
+		sessionID:  []byte(ent.Bytes(32)),
+		serverName: cfg.ServerName,
+		groups:     groups,
+		keyShares:  kex.shares,
+		alpn:       cfg.NextProtos,
+		cookie:     []byte{},
+		suites:     offer,
+	}
+	if err := t.handshake(ent, cfg, kex, hello); err != nil {
 		return t, err
 	}
 	return t, nil
@@ -84,7 +95,7 @@ func (s *hashState) BlockSize() int {
 	return newHash(s.id).BlockSize()
 }
 
-func (t *Conn) handshake(cfg Config, priv []byte, hello clientHello) error {
+func (t *Conn) handshake(ent *sgo.Entropy, cfg Config, kex *clientKeyState, hello clientHello) error {
 	ch := hello.marshal()
 	check t.writeRecord(recordTypeHandshake, ch)
 	tr := append([]byte{}, ch...)
@@ -105,10 +116,18 @@ func (t *Conn) handshake(cfg Config, priv []byte, hello clientHello) error {
 			return t.fail(alertIllegalParameter, errors.New("tls: server sent an unnecessary HelloRetryRequest message"))
 		}
 		if sh.hasSelGrp {
-			if sh.selectedGrp != groupX25519 {
+			if !containsInt(hello.groups, sh.selectedGrp) {
 				return t.fail(alertIllegalParameter, errors.New("tls: server selected unsupported group"))
 			}
-			return t.fail(alertIllegalParameter, errors.New("tls: server sent an unnecessary HelloRetryRequest key_share"))
+			if clientHasShare(kex, sh.selectedGrp) {
+				return t.fail(alertIllegalParameter, errors.New("tls: server sent an unnecessary HelloRetryRequest key_share"))
+			}
+			nextKex, kerr := clientGenerateForGroup(ent, sh.selectedGrp, false)
+			if kerr != nil {
+				return t.fail(alertInternalError, kerr)
+			}
+			kex = nextKex
+			hello.keyShares = kex.shares
 		}
 		first := newHash(s.hash)
 		_, _ = first.Write(tr)
@@ -143,15 +162,16 @@ func (t *Conn) handshake(cfg Config, priv []byte, hello clientHello) error {
 	if !sh.hasKeyShare {
 		return t.fail(alertIllegalParameter, errors.New("tls: server did not send a key share"))
 	}
-	if sh.keyShareGrp != groupX25519 {
+	if !clientHasShare(kex, sh.keyShareGrp) {
 		return t.fail(alertIllegalParameter, errors.New("tls: server selected unsupported group"))
 	}
 	tr = append(tr, msg...)
-	shared, xerr := curve25519.X25519(priv, sh.keyShare)
-	if xerr != nil || len(sh.keyShare) != 32 {
+	shared, xerr := clientSharedSecret(kex, sh.keyShareGrp, sh.keyShare)
+	if xerr != nil {
 		return t.fail(alertIllegalParameter, errors.New("tls: invalid server key share"))
 	}
 	t.suite = s
+	t.curveID = sh.keyShareGrp
 	hs := earlySecret(s.hash, []byte{}).handshakeSecret(shared)
 	cHS := hs.derive(clientHandshakeTrafficLabel, transcriptHash(s.hash, tr))
 	sHS := hs.derive(serverHandshakeTrafficLabel, transcriptHash(s.hash, tr))

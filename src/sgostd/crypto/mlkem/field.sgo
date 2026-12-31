@@ -1,0 +1,474 @@
+// Copyright 2026 The S-Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+// Polynomial, NTT, compression, and sampling primitives for ML-KEM (NIST FIPS 203),
+// adapted from Go's crypto/internal/fips140/mlkem/field.go for S-Go checked arithmetic.
+// All secret-dependent field operations are constant-time and overflow-free.
+
+package mlkem
+
+import (
+	"sgo"
+	"std/bits"
+	"std/crypto/sha3"
+	"std/errors"
+)
+
+const (
+	polyN = 256
+	q     = 3329
+
+	qU32              uint32 = 3329
+	halfQU32          uint32 = 1664 // floor(q/2)
+	threeHalfQU32     uint32 = 4993 // q + floor(q/2)
+	barrettMultiplier uint64 = 5039 // floor(2^24 / q)
+	barrettShift             = 24
+
+	encodingSize12 = polyN * 12 / 8 // 384
+	encodingSize11 = polyN * 11 / 8 // 352
+	encodingSize10 = polyN * 10 / 8 // 320
+	encodingSize5  = polyN * 5 / 8  // 160
+	encodingSize4  = polyN * 4 / 8  // 128
+	encodingSize1  = polyN * 1 / 8  // 32
+
+	messageSize = encodingSize1
+)
+
+// fieldElement is an integer modulo q in [0, q-1].
+type fieldElement uint32
+
+func fieldCheckReduced(a uint32) (fieldElement, error) {
+	if a >= qU32 {
+		return 0, errors.New("mlkem: unreduced field element")
+	}
+	return fieldElement(a), nil
+}
+
+// fieldReduceOnce reduces a < 2q to [0, q) in constant time without unsigned underflow.
+func fieldReduceOnce(a uint32) fieldElement {
+	diff, borrow := bits.Sub32(a, qU32, 0)
+	m, _ := bits.Sub32(0, borrow, 0)
+	return fieldElement((diff &^ m) | (a & m))
+}
+
+func fieldAdd(a, b fieldElement) fieldElement {
+	return fieldReduceOnce(uint32(a) + uint32(b))
+}
+
+func fieldSub(a, b fieldElement) fieldElement {
+	return fieldReduceOnce(uint32(a) + qU32 - uint32(b))
+}
+
+// fieldReduce reduces a < 2q^2 using Barrett reduction in constant time.
+func fieldReduce(a uint32) fieldElement {
+	quotient := uint32((uint64(a) * barrettMultiplier) >> barrettShift)
+	return fieldReduceOnce(a - quotient*qU32)
+}
+
+func fieldMul(a, b fieldElement) fieldElement {
+	return fieldReduce(uint32(a) * uint32(b))
+}
+
+func fieldMulSub(a, b, c fieldElement) fieldElement {
+	return fieldReduce(uint32(a) * (uint32(b) + qU32 - uint32(c)))
+}
+
+func fieldAddMul(a, b, c, d fieldElement) fieldElement {
+	x := uint32(a)*uint32(b) + uint32(c)*uint32(d)
+	return fieldReduce(x)
+}
+
+// compress maps x in [0, q-1] to [0, 2^d - 1] (FIPS 203 Definition 4.7) in constant time.
+func compress(x fieldElement, d int) uint32 {
+	dividend := uint32(x) << uint64(d)
+	quotient := uint32((uint64(dividend) * barrettMultiplier) >> barrettShift)
+	remainder := dividend - quotient*qU32
+	_, b1 := bits.Sub32(halfQU32, remainder, 0)
+	_, b2 := bits.Sub32(threeHalfQU32, remainder, 0)
+	quotient = quotient + b1 + b2
+	var one uint32 = 1
+	mask := (one << uint64(d)) - 1
+	return quotient & mask
+}
+
+// decompress maps y in [0, 2^d - 1] to [0, q-1] (FIPS 203 Definition 4.8).
+func decompress(y uint32, d int) fieldElement {
+	dividend := y * qU32
+	quotient := dividend >> uint64(d)
+	quotient += (dividend >> uint64(d-1)) & 1
+	return fieldElement(quotient)
+}
+
+type ringElement [polyN]fieldElement
+type nttElement [polyN]fieldElement
+
+func ringAdd(a, b ringElement) ringElement {
+	s := ringElement{}
+	for i := 0; i < polyN; i++ {
+		s[i] = fieldAdd(a[i], b[i])
+	}
+	return s
+}
+
+func ringSub(a, b ringElement) ringElement {
+	s := ringElement{}
+	for i := 0; i < polyN; i++ {
+		s[i] = fieldSub(a[i], b[i])
+	}
+	return s
+}
+
+func nttAdd(a, b nttElement) nttElement {
+	s := nttElement{}
+	for i := 0; i < polyN; i++ {
+		s[i] = fieldAdd(a[i], b[i])
+	}
+	return s
+}
+
+func sliceForAppend(in []byte, extra int) ([]byte, []byte) {
+	total := len(in) + extra
+	head := []byte{}
+	if cap(in) >= total {
+		head = in[:total]
+	} else {
+		head = make([]byte, total)
+		copy(head, in)
+	}
+	return head, head[len(in):]
+}
+
+// nttByteEncode appends the 384-byte ByteEncode_12 encoding of f to b (FIPS 203 Algorithm 5).
+func nttByteEncode(b []byte, f nttElement) []byte {
+	out, dst := sliceForAppend(b, encodingSize12)
+	for i := 0; i < polyN; i += 2 {
+		x := uint32(f[i]) | (uint32(f[i+1]) << 12)
+		dst[0] = byte(x & 0xff)
+		dst[1] = byte((x >> 8) & 0xff)
+		dst[2] = byte((x >> 16) & 0xff)
+		dst = dst[3:]
+	}
+	return out
+}
+
+// nttByteDecode decodes a 384-byte ByteEncode_12 polynomial, verifying all coefficients < q
+// (FIPS 203 Algorithm 6 & Section 7.2 modulus check).
+func nttByteDecode(b []byte) (nttElement, error) {
+	f := nttElement{}
+	if len(b) != encodingSize12 {
+		return f, errors.New("mlkem: invalid encoding length")
+	}
+	for i := 0; i < polyN; i += 2 {
+		d := uint32(b[0]) | (uint32(b[1]) << 8) | (uint32(b[2]) << 16)
+		c0, err0 := fieldCheckReduced(d & 0xfff)
+		if err0 != nil {
+			return f, errors.New("mlkem: invalid polynomial encoding")
+		}
+		c1, err1 := fieldCheckReduced(d >> 12)
+		if err1 != nil {
+			return f, errors.New("mlkem: invalid polynomial encoding")
+		}
+		f[i] = c0
+		f[i+1] = c1
+		b = b[3:]
+	}
+	return f, nil
+}
+
+func ringCompressAndEncode1(s []byte, f ringElement) []byte {
+	out, b := sliceForAppend(s, encodingSize1)
+	for i := 0; i < encodingSize1; i++ {
+		b[i] = 0
+	}
+	for i := 0; i < polyN; i++ {
+		b[i/8] = b[i/8] | byte((compress(f[i], 1)<<uint64(i%8))&0xff)
+	}
+	return out
+}
+
+func ringDecodeAndDecompress1(b []byte) ringElement {
+	f := ringElement{}
+	var halfQCeil fieldElement = (q + 1) / 2 // 1665
+	for i := 0; i < polyN; i++ {
+		bi := (b[i/8] >> uint64(i%8)) & 1
+		f[i] = fieldElement(bi) * halfQCeil
+	}
+	return f
+}
+
+func ringCompressAndEncode4(s []byte, f ringElement) []byte {
+	out, b := sliceForAppend(s, encodingSize4)
+	for i := 0; i < polyN; i += 2 {
+		b[i/2] = byte((compress(f[i], 4) | (compress(f[i+1], 4) << 4)) & 0xff)
+	}
+	return out
+}
+
+func ringDecodeAndDecompress4(b []byte) ringElement {
+	f := ringElement{}
+	for i := 0; i < polyN; i += 2 {
+		f[i] = decompress(uint32(b[i/2]&0x0f), 4)
+		f[i+1] = decompress(uint32(b[i/2]>>4), 4)
+	}
+	return f
+}
+
+func ringCompressAndEncode10(s []byte, f ringElement) []byte {
+	out, b := sliceForAppend(s, encodingSize10)
+	for i := 0; i < polyN; i += 4 {
+		var x uint64 = uint64(compress(f[i], 10))
+		x = x | (uint64(compress(f[i+1], 10)) << 10)
+		x = x | (uint64(compress(f[i+2], 10)) << 20)
+		x = x | (uint64(compress(f[i+3], 10)) << 30)
+		b[0] = byte(x & 0xff)
+		b[1] = byte((x >> 8) & 0xff)
+		b[2] = byte((x >> 16) & 0xff)
+		b[3] = byte((x >> 24) & 0xff)
+		b[4] = byte((x >> 32) & 0xff)
+		b = b[5:]
+	}
+	return out
+}
+
+func ringDecodeAndDecompress10(b []byte) ringElement {
+	f := ringElement{}
+	for i := 0; i < polyN; i += 4 {
+		x := uint64(b[0]) | (uint64(b[1]) << 8) | (uint64(b[2]) << 16) | (uint64(b[3]) << 24) | (uint64(b[4]) << 32)
+		b = b[5:]
+		f[i] = decompress(uint32(x&0x3ff), 10)
+		f[i+1] = decompress(uint32((x>>10)&0x3ff), 10)
+		f[i+2] = decompress(uint32((x>>20)&0x3ff), 10)
+		f[i+3] = decompress(uint32((x>>30)&0x3ff), 10)
+	}
+	return f
+}
+
+func ringCompressAndEncode(s []byte, f ringElement, d int) []byte {
+	var cur byte = 0
+	bIdx := 0
+	for i := 0; i < polyN; i++ {
+		c := compress(f[i], d)
+		cIdx := 0
+		for cIdx < d {
+			cur = cur | byte(((c>>uint64(cIdx))<<uint64(bIdx))&0xff)
+			remB := 8 - bIdx
+			remC := d - cIdx
+			take := remB
+			if remC < take {
+				take = remC
+			}
+			bIdx += take
+			cIdx += take
+			if bIdx == 8 {
+				s = append(s, cur)
+				cur = 0
+				bIdx = 0
+			}
+		}
+	}
+	return s
+}
+
+func ringDecodeAndDecompress(b []byte, d int) ringElement {
+	f := ringElement{}
+	bIdx := 0
+	var one32 uint32 = 1
+	mask := (one32 << uint64(d)) - 1
+	for i := 0; i < polyN; i++ {
+		var c uint32 = 0
+		cIdx := 0
+		for cIdx < d {
+			c = c | (uint32(b[0]>>uint64(bIdx)) << uint64(cIdx))
+			c = c & mask
+			remB := 8 - bIdx
+			remC := d - cIdx
+			take := remB
+			if remC < take {
+				take = remC
+			}
+			bIdx += take
+			cIdx += take
+			if bIdx == 8 {
+				b = b[1:]
+				bIdx = 0
+			}
+		}
+		f[i] = decompress(c, d)
+	}
+	return f
+}
+
+func ringCompressAndEncode5(s []byte, f ringElement) []byte {
+	return ringCompressAndEncode(s, f, 5)
+}
+
+func ringDecodeAndDecompress5(b []byte) ringElement {
+	return ringDecodeAndDecompress(b, 5)
+}
+
+func ringCompressAndEncode11(s []byte, f ringElement) []byte {
+	return ringCompressAndEncode(s, f, 11)
+}
+
+func ringDecodeAndDecompress11(b []byte) ringElement {
+	return ringDecodeAndDecompress(b, 11)
+}
+
+// samplePolyCBD draws a ringElement from D_2 (FIPS 203 Algorithm 8, eta = 2).
+func samplePolyCBD(s []byte, nonce byte) ringElement {
+	prf := sha3.NewSHAKE256()
+	_, _ = prf.Write(s)
+	_, _ = prf.Write([]byte{nonce})
+	buf := make([]byte, 128)
+	_, _ = prf.Read(buf)
+
+	f := ringElement{}
+	for i := 0; i < polyN; i += 2 {
+		v := buf[i/2]
+		b0 := v & 1
+		b1 := (v >> 1) & 1
+		b2 := (v >> 2) & 1
+		b3 := (v >> 3) & 1
+		b4 := (v >> 4) & 1
+		b5 := (v >> 5) & 1
+		b6 := (v >> 6) & 1
+		b7 := v >> 7
+		f[i] = fieldSub(fieldElement(b0+b1), fieldElement(b2+b3))
+		f[i+1] = fieldSub(fieldElement(b4+b5), fieldElement(b6+b7))
+	}
+	return f
+}
+
+// gammas holds zeta^(2*BitRev7(i)+1) mod q (FIPS 203 Appendix A).
+var gammas = sgo.Freeze([]uint32{
+	17, 3312, 2761, 568, 583, 2746, 2649, 680, 1637, 1692, 723, 2606, 2288, 1041, 1100, 2229,
+	1409, 1920, 2662, 667, 3281, 48, 233, 3096, 756, 2573, 2156, 1173, 3015, 314, 3050, 279,
+	1703, 1626, 1651, 1678, 2789, 540, 1789, 1540, 1847, 1482, 952, 2377, 1461, 1868, 2687, 642,
+	939, 2390, 2308, 1021, 2437, 892, 2388, 941, 733, 2596, 2337, 992, 268, 3061, 641, 2688,
+	1584, 1745, 2298, 1031, 2037, 1292, 3220, 109, 375, 2954, 2549, 780, 2090, 1239, 1645, 1684,
+	1063, 2266, 319, 3010, 2773, 556, 757, 2572, 2099, 1230, 561, 2768, 2466, 863, 2594, 735,
+	2804, 525, 1092, 2237, 403, 2926, 1026, 2303, 1143, 2186, 2150, 1179, 2775, 554, 886, 2443,
+	1722, 1607, 1212, 2117, 1874, 1455, 1029, 2300, 2110, 1219, 2935, 394, 885, 2444, 2154, 1175,
+})
+
+// zetas holds zeta^BitRev7(k) mod q (FIPS 203 Appendix A).
+var zetas = sgo.Freeze([]uint32{
+	1, 1729, 2580, 3289, 2642, 630, 1897, 848, 1062, 1919, 193, 797, 2786, 3260, 569, 1746,
+	296, 2447, 1339, 1476, 3046, 56, 2240, 1333, 1426, 2094, 535, 2882, 2393, 2879, 1974, 821,
+	289, 331, 3253, 1756, 1197, 2304, 2277, 2055, 650, 1977, 2513, 632, 2865, 33, 1320, 1915,
+	2319, 1435, 807, 452, 1438, 2868, 1534, 2402, 2647, 2617, 1481, 648, 2474, 3110, 1227, 910,
+	17, 2761, 583, 2649, 1637, 723, 2288, 1100, 1409, 2662, 3281, 233, 756, 2156, 3015, 3050,
+	1703, 1651, 2789, 1789, 1847, 952, 1461, 2687, 939, 2308, 2437, 2388, 733, 2337, 268, 641,
+	1584, 2298, 2037, 3220, 375, 2549, 2090, 1645, 1063, 319, 2773, 757, 2099, 561, 2466, 2594,
+	2804, 1092, 403, 1026, 1143, 2150, 2775, 886, 1722, 1212, 1874, 1029, 2110, 2935, 885, 2154,
+})
+
+// nttMul implements MultiplyNTTs (FIPS 203 Algorithm 11).
+func nttMul(f, g nttElement) nttElement {
+	h := nttElement{}
+	for i := 0; i < polyN; i += 2 {
+		a0, a1 := f[i], f[i+1]
+		b0, b1 := g[i], g[i+1]
+		gamma := fieldElement(gammas.Get()[i/2])
+		h[i] = fieldAddMul(a0, b0, fieldMul(a1, b1), gamma)
+		h[i+1] = fieldAddMul(a0, b1, a1, b0)
+	}
+	return h
+}
+
+// ntt implements NTT (FIPS 203 Algorithm 9).
+func ntt(f ringElement) nttElement {
+	k := 1
+	for segLen := 128; segLen >= 2; segLen /= 2 {
+		for start := 0; start < polyN; start += 2 * segLen {
+			zeta := fieldElement(zetas.Get()[k])
+			k++
+			lo := f[start : start+segLen]
+			hi := f[start+segLen : start+segLen+segLen]
+			for j := 0; j < segLen; j++ {
+				t := fieldMul(zeta, hi[j])
+				hi[j] = fieldSub(lo[j], t)
+				lo[j] = fieldAdd(lo[j], t)
+			}
+		}
+	}
+	return nttElement(f)
+}
+
+// inverseNTT implements NTT^-1 (FIPS 203 Algorithm 10).
+func inverseNTT(f nttElement) ringElement {
+	k := 127
+	for segLen := 2; segLen <= 128; segLen *= 2 {
+		for start := 0; start < polyN; start += 2 * segLen {
+			zeta := fieldElement(zetas.Get()[k])
+			k--
+			lo := f[start : start+segLen]
+			hi := f[start+segLen : start+segLen+segLen]
+			for j := 0; j < segLen; j++ {
+				t := lo[j]
+				lo[j] = fieldAdd(t, hi[j])
+				hi[j] = fieldMulSub(zeta, hi[j], t)
+			}
+		}
+	}
+	for i := 0; i < polyN; i++ {
+		f[i] = fieldMul(f[i], 3303) // 128^-1 mod q
+	}
+	return ringElement(f)
+}
+
+// sampleNTT implements SampleNTT (FIPS 203 Algorithm 7).
+func sampleNTT(rho []byte, ii, jj byte) nttElement {
+	xof := sha3.NewSHAKE128()
+	_, _ = xof.Write(rho)
+	_, _ = xof.Write([]byte{ii, jj})
+
+	a := nttElement{}
+	j := 0
+	buf := [24]byte{}
+	off := len(buf)
+	for j < polyN {
+		if off >= len(buf) {
+			_, _ = xof.Read(buf[:])
+			off = 0
+		}
+		d1 := (uint32(buf[off]) | (uint32(buf[off+1]) << 8)) & 0xfff
+		d2 := (uint32(buf[off+1]) | (uint32(buf[off+2]) << 8)) >> 4
+		off += 3
+		if d1 < qU32 {
+			a[j] = fieldElement(d1)
+			j++
+		}
+		if j >= polyN {
+			break
+		}
+		if d2 < qU32 {
+			a[j] = fieldElement(d2)
+			j++
+		}
+	}
+	return a
+}
+
+// ctEqual returns 1 if x and y have identical contents and 0 otherwise, in constant time.
+func ctEqual(x, y []byte) int {
+	if len(x) != len(y) {
+		return 0
+	}
+	var v byte = 0
+	for i := 0; i < len(x); i++ {
+		v = v | (x[i] ^ y[i])
+	}
+	_, borrow := bits.Sub32(uint32(v), 1, 0)
+	return int(borrow)
+}
+
+// ctCopy copies src into dst iff cond == 1, in constant time.
+func ctCopy(cond int, dst, src []byte) {
+	m64, _ := bits.Sub64(0, uint64(cond&1), 0)
+	m := byte(m64 & 0xff)
+	for i := 0; i < len(dst); i++ {
+		dst[i] = (dst[i] &^ m) | (src[i] & m)
+	}
+}

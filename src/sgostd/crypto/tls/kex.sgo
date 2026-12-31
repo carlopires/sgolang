@@ -1,0 +1,406 @@
+// Copyright 2026 The S-Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+// TLS 1.3 key exchange mechanisms (RFC 8446, draft-ietf-tls-ecdhe-mlkem, CNSA 2.0):
+// X25519, CurveP256, CurveP384, X25519MLKEM768, SecP256r1MLKEM768, SecP384r1MLKEM1024,
+// and MLKEM1024 (SGO-STD-031 v5, D237).
+
+package tls
+
+import (
+	"sgo"
+	"std/crypto/curve25519"
+	"std/crypto/ecdsa"
+	"std/crypto/mlkem"
+	"std/errors"
+)
+
+// TLS 1.3 NamedGroup (CurveID) and cipher suite identifiers (IANA TLS registry).
+const (
+	CurveP256          = 0x0017
+	CurveP384          = 0x0018
+	X25519             = 0x001d
+	MLKEM1024          = 0x0202
+	SecP256r1MLKEM768  = 0x11eb
+	X25519MLKEM768     = 0x11ec
+	SecP384r1MLKEM1024 = 0x11ed
+
+	TLS_AES_128_GCM_SHA256       = 0x1301
+	TLS_AES_256_GCM_SHA384       = 0x1302
+	TLS_CHACHA20_POLY1305_SHA256 = 0x1303
+)
+
+func isSupportedGroup(g int) bool {
+	switch g {
+	case X25519, CurveP256, CurveP384, X25519MLKEM768, SecP256r1MLKEM768, SecP384r1MLKEM1024, MLKEM1024:
+		return true
+	}
+	return false
+}
+
+func defaultClientGroups() []int {
+	return []int{X25519MLKEM768, X25519, SecP384r1MLKEM1024, CurveP384}
+}
+
+func defaultServerGroups() []int {
+	return []int{X25519MLKEM768, SecP384r1MLKEM1024, X25519, CurveP384}
+}
+
+func resolveGroups(pref []int, defaults []int) ([]int, error) {
+	if len(pref) == 0 {
+		return defaults, nil
+	}
+	out := make([]int, 0, len(pref))
+	seen := map[int]bool{}
+	for i := 0; i < len(pref); i++ {
+		g := pref[i]
+		if !isSupportedGroup(g) {
+			return nil, errors.New("tls: unsupported key exchange group " + hexInt(g))
+		}
+		if !seen[g] {
+			seen[g] = true
+			out = append(out, g)
+		}
+	}
+	return out, nil
+}
+
+// kexSeeds holds pre-drawn ephemeral randomness for zero-I/O QUICConn state machines
+// (which cannot store *sgo.Entropy in struct fields).
+type kexSeeds struct {
+	x25519Priv    []byte
+	p256Priv      []byte
+	p384Priv      []byte
+	mlkem768Seed  []byte
+	mlkem1024Seed []byte
+	mlkemRand     []byte
+}
+
+func drawClientKexSeeds(ent *sgo.Entropy) (kexSeeds, error) {
+	xPriv := []byte(ent.Bytes(32))
+	s768 := []byte(ent.Bytes(mlkem.SeedSize))
+	s1024 := []byte(ent.Bytes(mlkem.SeedSize))
+	p384 := check ecdsa.GenerateKey(ecdsa.P384(), ent)
+	p256 := check ecdsa.GenerateKey(ecdsa.P256(), ent)
+	return kexSeeds{
+		x25519Priv:    xPriv,
+		p256Priv:      p256,
+		p384Priv:      p384,
+		mlkem768Seed:  s768,
+		mlkem1024Seed: s1024,
+	}, nil
+}
+
+func drawServerKexSeeds(ent *sgo.Entropy) (kexSeeds, error) {
+	xPriv := []byte(ent.Bytes(32))
+	mRand := []byte(ent.Bytes(32))
+	p384 := check ecdsa.GenerateKey(ecdsa.P384(), ent)
+	p256 := check ecdsa.GenerateKey(ecdsa.P256(), ent)
+	return kexSeeds{
+		x25519Priv: xPriv,
+		p256Priv:   p256,
+		p384Priv:   p384,
+		mlkemRand:  mRand,
+	}, nil
+}
+
+// clientKeyState holds the ephemeral private keys corresponding to the most recently sent
+// ClientHello key_share entries.
+type clientKeyState struct {
+	x25519Priv []byte
+	p256Priv   []byte
+	p384Priv   []byte
+	dk768      *mlkem.DecapsulationKey768
+	dk1024     *mlkem.DecapsulationKey1024
+	shares     []keyShareEntry
+}
+
+func clientHasShare(st *clientKeyState, group int) bool {
+	_, ok := findKeyShare(st.shares, group)
+	return ok
+}
+
+func buildClientShares(group int, includeFallback bool, xPriv, p256Priv, p384Priv, s768, s1024 []byte) (*clientKeyState, error) {
+	st := &clientKeyState{}
+	switch group {
+	case X25519:
+		pub := check curve25519.X25519(xPriv, curve25519.Basepoint())
+		st.x25519Priv = append([]byte{}, xPriv...)
+		st.shares = []keyShareEntry{{group: X25519, data: pub}}
+		return st, nil
+
+	case CurveP256:
+		pub := check ecdsa.PublicKey(ecdsa.P256(), p256Priv)
+		st.p256Priv = append([]byte{}, p256Priv...)
+		st.shares = []keyShareEntry{{group: CurveP256, data: pub}}
+		return st, nil
+
+	case CurveP384:
+		pub := check ecdsa.PublicKey(ecdsa.P384(), p384Priv)
+		st.p384Priv = append([]byte{}, p384Priv...)
+		st.shares = []keyShareEntry{{group: CurveP384, data: pub}}
+		return st, nil
+
+	case MLKEM1024:
+		dk := check mlkem.NewDecapsulationKey1024(s1024)
+		st.dk1024 = dk
+		st.shares = []keyShareEntry{{group: MLKEM1024, data: dk.EncapsulationKey().Bytes()}}
+		return st, nil
+
+	case X25519MLKEM768:
+		// draft-ietf-tls-ecdhe-mlkem §4.1: ML-KEM-768 ek (1184B) || X25519 pub (32B).
+		dk := check mlkem.NewDecapsulationKey768(s768)
+		xPub := check curve25519.X25519(xPriv, curve25519.Basepoint())
+		st.dk768 = dk
+		st.x25519Priv = append([]byte{}, xPriv...)
+		hybrid := append(dk.EncapsulationKey().Bytes(), xPub...)
+		st.shares = []keyShareEntry{{group: X25519MLKEM768, data: hybrid}}
+		if includeFallback {
+			st.shares = append(st.shares, keyShareEntry{group: X25519, data: xPub})
+		}
+		return st, nil
+
+	case SecP256r1MLKEM768:
+		// draft-ietf-tls-ecdhe-mlkem §4.1: P-256 pub (65B) || ML-KEM-768 ek (1184B).
+		pPub := check ecdsa.PublicKey(ecdsa.P256(), p256Priv)
+		dk := check mlkem.NewDecapsulationKey768(s768)
+		st.p256Priv = append([]byte{}, p256Priv...)
+		st.dk768 = dk
+		hybrid := append(append([]byte{}, pPub...), dk.EncapsulationKey().Bytes()...)
+		st.shares = []keyShareEntry{{group: SecP256r1MLKEM768, data: hybrid}}
+		if includeFallback {
+			st.shares = append(st.shares, keyShareEntry{group: CurveP256, data: pPub})
+		}
+		return st, nil
+
+	case SecP384r1MLKEM1024:
+		// draft-ietf-tls-ecdhe-mlkem §4.1: P-384 pub (97B) || ML-KEM-1024 ek (1568B).
+		pPub := check ecdsa.PublicKey(ecdsa.P384(), p384Priv)
+		dk := check mlkem.NewDecapsulationKey1024(s1024)
+		st.p384Priv = append([]byte{}, p384Priv...)
+		st.dk1024 = dk
+		hybrid := append(append([]byte{}, pPub...), dk.EncapsulationKey().Bytes()...)
+		st.shares = []keyShareEntry{{group: SecP384r1MLKEM1024, data: hybrid}}
+		if includeFallback {
+			st.shares = append(st.shares, keyShareEntry{group: CurveP384, data: pPub})
+		}
+		return st, nil
+	}
+	return nil, errors.New("tls: unsupported key exchange group")
+}
+
+func hybridClassicalComponent(group int) int {
+	switch group {
+	case X25519MLKEM768:
+		return X25519
+	case SecP256r1MLKEM768:
+		return CurveP256
+	case SecP384r1MLKEM1024:
+		return CurveP384
+	}
+	return 0
+}
+
+func clientGenerateShares(ent *sgo.Entropy, groups []int) (*clientKeyState, error) {
+	first := groups[0]
+	classical := hybridClassicalComponent(first)
+	includeFallback := classical != 0 && containsInt(groups, classical)
+	return clientGenerateForGroup(ent, first, includeFallback)
+}
+
+func clientGenerateForGroup(ent *sgo.Entropy, group int, includeFallback bool) (*clientKeyState, error) {
+	xPriv := []byte{}
+	p256Priv := []byte{}
+	p384Priv := []byte{}
+	s768 := []byte{}
+	s1024 := []byte{}
+	switch group {
+	case X25519:
+		xPriv = []byte(ent.Bytes(32))
+	case CurveP256:
+		p256Priv = check ecdsa.GenerateKey(ecdsa.P256(), ent)
+	case CurveP384:
+		p384Priv = check ecdsa.GenerateKey(ecdsa.P384(), ent)
+	case MLKEM1024:
+		s1024 = []byte(ent.Bytes(mlkem.SeedSize))
+	case X25519MLKEM768:
+		xPriv = []byte(ent.Bytes(32))
+		s768 = []byte(ent.Bytes(mlkem.SeedSize))
+	case SecP256r1MLKEM768:
+		p256Priv = check ecdsa.GenerateKey(ecdsa.P256(), ent)
+		s768 = []byte(ent.Bytes(mlkem.SeedSize))
+	case SecP384r1MLKEM1024:
+		p384Priv = check ecdsa.GenerateKey(ecdsa.P384(), ent)
+		s1024 = []byte(ent.Bytes(mlkem.SeedSize))
+	default:
+		return nil, errors.New("tls: unsupported key exchange group")
+	}
+	return buildClientShares(group, includeFallback, xPriv, p256Priv, p384Priv, s768, s1024)
+}
+
+func clientGenerateSharesFromSeeds(seeds kexSeeds, groups []int) (*clientKeyState, error) {
+	first := groups[0]
+	classical := hybridClassicalComponent(first)
+	includeFallback := classical != 0 && containsInt(groups, classical)
+	return buildClientShares(first, includeFallback, seeds.x25519Priv, seeds.p256Priv, seeds.p384Priv, seeds.mlkem768Seed, seeds.mlkem1024Seed)
+}
+
+func clientGenerateSingleShareFromSeeds(seeds kexSeeds, group int) (*clientKeyState, error) {
+	return buildClientShares(group, false, seeds.x25519Priv, seeds.p256Priv, seeds.p384Priv, seeds.mlkem768Seed, seeds.mlkem1024Seed)
+}
+
+func clientSharedSecret(st *clientKeyState, group int, serverShare []byte) ([]byte, error) {
+	switch group {
+	case X25519:
+		if len(serverShare) != 32 || len(st.x25519Priv) != 32 {
+			return nil, errors.New("tls: invalid server key share")
+		}
+		return curve25519.X25519(st.x25519Priv, serverShare)
+
+	case CurveP256:
+		if len(serverShare) != 65 || len(st.p256Priv) == 0 {
+			return nil, errors.New("tls: invalid server key share")
+		}
+		return ecdsa.ECDH(ecdsa.P256(), st.p256Priv, serverShare)
+
+	case CurveP384:
+		if len(serverShare) != 97 || len(st.p384Priv) == 0 {
+			return nil, errors.New("tls: invalid server key share")
+		}
+		return ecdsa.ECDH(ecdsa.P384(), st.p384Priv, serverShare)
+
+	case MLKEM1024:
+		if st.dk1024 == nil || len(serverShare) != mlkem.CiphertextSize1024 {
+			return nil, errors.New("tls: invalid server key share")
+		}
+		return st.dk1024.Decapsulate(serverShare)
+
+	case X25519MLKEM768:
+		if st.dk768 == nil || len(st.x25519Priv) != 32 || len(serverShare) != mlkem.CiphertextSize768+32 {
+			return nil, errors.New("tls: invalid server key share")
+		}
+		mlSS := check st.dk768.Decapsulate(serverShare[:mlkem.CiphertextSize768])
+		xSS := check curve25519.X25519(st.x25519Priv, serverShare[mlkem.CiphertextSize768:])
+		return append(mlSS, xSS...), nil
+
+	case SecP256r1MLKEM768:
+		if st.dk768 == nil || len(st.p256Priv) == 0 || len(serverShare) != 65+mlkem.CiphertextSize768 {
+			return nil, errors.New("tls: invalid server key share")
+		}
+		ecSS := check ecdsa.ECDH(ecdsa.P256(), st.p256Priv, serverShare[:65])
+		mlSS := check st.dk768.Decapsulate(serverShare[65:])
+		return append(ecSS, mlSS...), nil
+
+	case SecP384r1MLKEM1024:
+		if st.dk1024 == nil || len(st.p384Priv) == 0 || len(serverShare) != 97+mlkem.CiphertextSize1024 {
+			return nil, errors.New("tls: invalid server key share")
+		}
+		ecSS := check ecdsa.ECDH(ecdsa.P384(), st.p384Priv, serverShare[:97])
+		mlSS := check st.dk1024.Decapsulate(serverShare[97:])
+		return append(ecSS, mlSS...), nil
+	}
+	return nil, errors.New("tls: unsupported key exchange group")
+}
+
+func serverKeyExchangeFromSeeds(seeds kexSeeds, group int, clientShare []byte) ([]byte, []byte, error) {
+	switch group {
+	case X25519:
+		if len(clientShare) != 32 {
+			return nil, nil, errors.New("tls: invalid client X25519 key share")
+		}
+		srvPub := check curve25519.X25519(seeds.x25519Priv, curve25519.Basepoint())
+		shared := check curve25519.X25519(seeds.x25519Priv, clientShare)
+		return shared, srvPub, nil
+
+	case CurveP256:
+		if len(clientShare) != 65 {
+			return nil, nil, errors.New("tls: invalid client P-256 key share")
+		}
+		shared := check ecdsa.ECDH(ecdsa.P256(), seeds.p256Priv, clientShare)
+		srvPub := check ecdsa.PublicKey(ecdsa.P256(), seeds.p256Priv)
+		return shared, srvPub, nil
+
+	case CurveP384:
+		if len(clientShare) != 97 {
+			return nil, nil, errors.New("tls: invalid client P-384 key share")
+		}
+		shared := check ecdsa.ECDH(ecdsa.P384(), seeds.p384Priv, clientShare)
+		srvPub := check ecdsa.PublicKey(ecdsa.P384(), seeds.p384Priv)
+		return shared, srvPub, nil
+
+	case MLKEM1024:
+		if len(clientShare) != mlkem.EncapsulationKeySize1024 {
+			return nil, nil, errors.New("tls: invalid client ML-KEM-1024 key share")
+		}
+		ek := check mlkem.NewEncapsulationKey1024(clientShare)
+		shared, ct := check ek.EncapsulateDerand(seeds.mlkemRand)
+		return shared, ct, nil
+
+	case X25519MLKEM768:
+		if len(clientShare) != mlkem.EncapsulationKeySize768+32 {
+			return nil, nil, errors.New("tls: invalid client X25519MLKEM768 key share")
+		}
+		ek := check mlkem.NewEncapsulationKey768(clientShare[:mlkem.EncapsulationKeySize768])
+		xSS := check curve25519.X25519(seeds.x25519Priv, clientShare[mlkem.EncapsulationKeySize768:])
+		xPub := check curve25519.X25519(seeds.x25519Priv, curve25519.Basepoint())
+		mlSS, mlCT := check ek.EncapsulateDerand(seeds.mlkemRand)
+		return append(mlSS, xSS...), append(mlCT, xPub...), nil
+
+	case SecP256r1MLKEM768:
+		if len(clientShare) != 65+mlkem.EncapsulationKeySize768 {
+			return nil, nil, errors.New("tls: invalid client SecP256r1MLKEM768 key share")
+		}
+		ecSS := check ecdsa.ECDH(ecdsa.P256(), seeds.p256Priv, clientShare[:65])
+		ecPub := check ecdsa.PublicKey(ecdsa.P256(), seeds.p256Priv)
+		ek := check mlkem.NewEncapsulationKey768(clientShare[65:])
+		mlSS, mlCT := check ek.EncapsulateDerand(seeds.mlkemRand)
+		return append(ecSS, mlSS...), append(ecPub, mlCT...), nil
+
+	case SecP384r1MLKEM1024:
+		if len(clientShare) != 97+mlkem.EncapsulationKeySize1024 {
+			return nil, nil, errors.New("tls: invalid client SecP384r1MLKEM1024 key share")
+		}
+		ecSS := check ecdsa.ECDH(ecdsa.P384(), seeds.p384Priv, clientShare[:97])
+		ecPub := check ecdsa.PublicKey(ecdsa.P384(), seeds.p384Priv)
+		ek := check mlkem.NewEncapsulationKey1024(clientShare[97:])
+		mlSS, mlCT := check ek.EncapsulateDerand(seeds.mlkemRand)
+		return append(ecSS, mlSS...), append(ecPub, mlCT...), nil
+	}
+	return nil, nil, errors.New("tls: unsupported key exchange group")
+}
+
+func serverKeyExchange(ent *sgo.Entropy, group int, clientShare []byte) ([]byte, []byte, error) {
+	seeds := kexSeeds{}
+	switch group {
+	case X25519:
+		seeds.x25519Priv = []byte(ent.Bytes(32))
+	case CurveP256:
+		seeds.p256Priv = check ecdsa.GenerateKey(ecdsa.P256(), ent)
+	case CurveP384:
+		seeds.p384Priv = check ecdsa.GenerateKey(ecdsa.P384(), ent)
+	case MLKEM1024:
+		seeds.mlkemRand = []byte(ent.Bytes(32))
+	case X25519MLKEM768:
+		seeds.x25519Priv = []byte(ent.Bytes(32))
+		seeds.mlkemRand = []byte(ent.Bytes(32))
+	case SecP256r1MLKEM768:
+		seeds.p256Priv = check ecdsa.GenerateKey(ecdsa.P256(), ent)
+		seeds.mlkemRand = []byte(ent.Bytes(32))
+	case SecP384r1MLKEM1024:
+		seeds.p384Priv = check ecdsa.GenerateKey(ecdsa.P384(), ent)
+		seeds.mlkemRand = []byte(ent.Bytes(32))
+	default:
+		return nil, nil, errors.New("tls: unsupported key exchange group")
+	}
+	return serverKeyExchangeFromSeeds(seeds, group, clientShare)
+}
+
+func selectServerGroup(srvGroups, clientGroups []int) int {
+	for i := 0; i < len(srvGroups); i++ {
+		if containsInt(clientGroups, srvGroups[i]) {
+			return srvGroups[i]
+		}
+	}
+	return 0
+}

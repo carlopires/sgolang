@@ -1,0 +1,93 @@
+package main
+
+import (
+	"sgo"
+	"std/crypto/tls"
+	"std/crypto/x509"
+	"std/errors"
+	"std/io"
+	"std/net/quic"
+	"std/strconv"
+)
+
+type echoPQC struct{}
+
+func (e echoPQC) ServeQUIC(t *sgo.Context, conn quic.Conn) error {
+	s := check conn.AcceptStream()
+	body := check s.ReadAll(1024)
+	check io.WriteString(s, strconv.Itoa(conn.CurveID())+":"+body)
+	return s.CloseWrite()
+}
+
+func runQUIC(root *sgo.Context, ent *sgo.Entropy, clk *sgo.Clock, cert tls.Certificate, pool *x509.CertPool, now int, curves []int) (int, error) {
+	srvPC := check root.ListenUDP("127.0.0.1:0")
+	srvAddr := check srvPC.LocalAddr()
+	cliPC := check root.DialUDP(srvAddr)
+	certCh := make(chan tls.Certificate, 1)
+	certCh <- sgo.Copy(cert)
+	curveCh := make(chan []int, 1)
+	curveCh <- sgo.Copy(curves)
+
+	gotCurve := 0
+	nursery (n) {
+		n.Spawn(func(st *sgo.Context) error {
+			myCert := <-certCh
+			myCurves := <-curveCh
+			_ = quic.Serve(st, srvPC, ent, clk, quic.ServerConfig{
+				TLS: tls.ServerConfig{
+					Certificates:     []tls.Certificate{myCert},
+					NextProtos:       []string{"pqc-quic"},
+					CurvePreferences: myCurves,
+				},
+			}, echoPQC{})
+			return nil
+		})
+		conn := check quic.Connect(n, root, cliPC, srvAddr, ent, clk, quic.ClientConfig{
+			TLS: tls.Config{
+				ServerName:       "pqc-quic.lab",
+				RootCAs:          pool,
+				Time:             now,
+				NextProtos:       []string{"pqc-quic"},
+				CurvePreferences: curves,
+			},
+		})
+		s := check conn.OpenStream()
+		check io.WriteString(s, "pq")
+		check s.CloseWrite()
+		reply := check s.ReadAll(1024)
+		gotCurve = conn.CurveID()
+		if reply != strconv.Itoa(gotCurve)+":pq" {
+			return 0, errors.New("unexpected reply: " + reply)
+		}
+		check conn.Close(0, "ok")
+		n.Cancel()
+	}
+	return gotCurve, nil
+}
+
+func main(root *sgo.Context) error {
+	ent := root.Entropy()
+	clk := root.Clock()
+	now := 1767323045
+	priv := check x509.GenerateEd25519Key(ent)
+	pub := check priv.Public()
+	der := check x509.CreateCertificate(&x509.Certificate{
+		SerialNumber:          []byte{2},
+		Subject:               x509.Name{CommonName: "pqc-quic.lab"},
+		NotBefore:             now - 3600,
+		NotAfter:              now + 86400,
+		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+		DNSNames:              []string{"pqc-quic.lab"},
+	}, nil, pub, priv)
+	ca := check x509.ParseCertificate(der)
+	pool := x509.NewCertPool()
+	pool.AddCert(ca)
+	cert := tls.Certificate{Certificate: [][]byte{der}, PrivateKey: priv}
+
+	cDef := check runQUIC(root, ent, clk, cert, pool, now, nil)
+	cCNSA := check runQUIC(root, ent, clk, cert, pool, now, []int{tls.SecP384r1MLKEM1024})
+	return root.Stdout().WriteString("quic_default=" + strconv.Itoa(cDef) + " quic_cnsa=" + strconv.Itoa(cCNSA) + "\n")
+}

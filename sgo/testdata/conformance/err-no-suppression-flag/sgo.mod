@@ -1,3 +1,3 @@
 module example.com/err-no-suppression-flag
 
-sgo 0.36.0
+sgo 0.37.0

@@ -1,0 +1,422 @@
+// Copyright 2026 The S-Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+// Keccak-f[1600] permutation (FIPS 202) in pure S-Go, adapted from Go's
+// crypto/internal/fips140/sha3/keccakf.go without unsafe memory aliasing.
+
+package sha3
+
+import (
+	"sgo"
+	"std/encoding/binary"
+)
+
+var keccakRC = sgo.Freeze([]uint64{
+	0x0000000000000001,
+	0x0000000000008082,
+	0x800000000000808A,
+	0x8000000080008000,
+	0x000000000000808B,
+	0x0000000080000001,
+	0x8000000080008081,
+	0x8000000000008009,
+	0x000000000000008A,
+	0x0000000000000088,
+	0x0000000080008009,
+	0x000000008000000A,
+	0x000000008000808B,
+	0x800000000000008B,
+	0x8000000000008089,
+	0x8000000000008003,
+	0x8000000000008002,
+	0x8000000000000080,
+	0x000000000000800A,
+	0x800000008000000A,
+	0x8000000080008081,
+	0x8000000000008080,
+	0x0000000080000001,
+	0x8000000080008008,
+})
+
+// keccakF1600 applies the 24-round Keccak-f[1600] permutation in place on da.
+func keccakF1600(da *[200]byte) {
+	a := [25]uint64{}
+	for j := 0; j < 25; j++ {
+		off := j * 8
+		a[j] = binary.LittleEndian.Uint64(da[off : off+8])
+	}
+
+	var t, bc0, bc1, bc2, bc3, bc4, d0, d1, d2, d3, d4 uint64 = 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+
+	for i := 0; i < 24; i += 4 {
+		// Round 1
+		bc0 = a[0] ^ a[5] ^ a[10] ^ a[15] ^ a[20]
+		bc1 = a[1] ^ a[6] ^ a[11] ^ a[16] ^ a[21]
+		bc2 = a[2] ^ a[7] ^ a[12] ^ a[17] ^ a[22]
+		bc3 = a[3] ^ a[8] ^ a[13] ^ a[18] ^ a[23]
+		bc4 = a[4] ^ a[9] ^ a[14] ^ a[19] ^ a[24]
+		d0 = bc4 ^ ((bc1&0x7fffffffffffffff)<<1 | bc1>>63)
+		d1 = bc0 ^ ((bc2&0x7fffffffffffffff)<<1 | bc2>>63)
+		d2 = bc1 ^ ((bc3&0x7fffffffffffffff)<<1 | bc3>>63)
+		d3 = bc2 ^ ((bc4&0x7fffffffffffffff)<<1 | bc4>>63)
+		d4 = bc3 ^ ((bc0&0x7fffffffffffffff)<<1 | bc0>>63)
+
+		bc0 = a[0] ^ d0
+		t = a[6] ^ d1
+		bc1 = (t&0xfffff)<<44 | t>>20
+		t = a[12] ^ d2
+		bc2 = (t&0x1fffff)<<43 | t>>21
+		t = a[18] ^ d3
+		bc3 = (t&0x7ffffffffff)<<21 | t>>43
+		t = a[24] ^ d4
+		bc4 = (t&0x3ffffffffffff)<<14 | t>>50
+		a[0] = bc0 ^ (bc2 &^ bc1) ^ keccakRC.Get()[i]
+		a[6] = bc1 ^ (bc3 &^ bc2)
+		a[12] = bc2 ^ (bc4 &^ bc3)
+		a[18] = bc3 ^ (bc0 &^ bc4)
+		a[24] = bc4 ^ (bc1 &^ bc0)
+
+		t = a[10] ^ d0
+		bc2 = (t&0x1fffffffffffffff)<<3 | t>>61
+		t = a[16] ^ d1
+		bc3 = (t&0x7ffff)<<45 | t>>19
+		t = a[22] ^ d2
+		bc4 = (t&0x7)<<61 | t>>3
+		t = a[3] ^ d3
+		bc0 = (t&0xfffffffff)<<28 | t>>36
+		t = a[9] ^ d4
+		bc1 = (t&0xfffffffffff)<<20 | t>>44
+		a[10] = bc0 ^ (bc2 &^ bc1)
+		a[16] = bc1 ^ (bc3 &^ bc2)
+		a[22] = bc2 ^ (bc4 &^ bc3)
+		a[3] = bc3 ^ (bc0 &^ bc4)
+		a[9] = bc4 ^ (bc1 &^ bc0)
+
+		t = a[20] ^ d0
+		bc4 = (t&0x3fffffffffff)<<18 | t>>46
+		t = a[1] ^ d1
+		bc0 = (t&0x7fffffffffffffff)<<1 | t>>63
+		t = a[7] ^ d2
+		bc1 = (t&0x3ffffffffffffff)<<6 | t>>58
+		t = a[13] ^ d3
+		bc2 = (t&0x7fffffffff)<<25 | t>>39
+		t = a[19] ^ d4
+		bc3 = (t&0xffffffffffffff)<<8 | t>>56
+		a[20] = bc0 ^ (bc2 &^ bc1)
+		a[1] = bc1 ^ (bc3 &^ bc2)
+		a[7] = bc2 ^ (bc4 &^ bc3)
+		a[13] = bc3 ^ (bc0 &^ bc4)
+		a[19] = bc4 ^ (bc1 &^ bc0)
+
+		t = a[5] ^ d0
+		bc1 = (t&0xfffffff)<<36 | t>>28
+		t = a[11] ^ d1
+		bc2 = (t&0x3fffffffffffff)<<10 | t>>54
+		t = a[17] ^ d2
+		bc3 = (t&0x1ffffffffffff)<<15 | t>>49
+		t = a[23] ^ d3
+		bc4 = (t&0xff)<<56 | t>>8
+		t = a[4] ^ d4
+		bc0 = (t&0x1fffffffff)<<27 | t>>37
+		a[5] = bc0 ^ (bc2 &^ bc1)
+		a[11] = bc1 ^ (bc3 &^ bc2)
+		a[17] = bc2 ^ (bc4 &^ bc3)
+		a[23] = bc3 ^ (bc0 &^ bc4)
+		a[4] = bc4 ^ (bc1 &^ bc0)
+
+		t = a[15] ^ d0
+		bc3 = (t&0x7fffff)<<41 | t>>23
+		t = a[21] ^ d1
+		bc4 = (t&0x3fffffffffffffff)<<2 | t>>62
+		t = a[2] ^ d2
+		bc0 = (t&0x3)<<62 | t>>2
+		t = a[8] ^ d3
+		bc1 = (t&0x1ff)<<55 | t>>9
+		t = a[14] ^ d4
+		bc2 = (t&0x1ffffff)<<39 | t>>25
+		a[15] = bc0 ^ (bc2 &^ bc1)
+		a[21] = bc1 ^ (bc3 &^ bc2)
+		a[2] = bc2 ^ (bc4 &^ bc3)
+		a[8] = bc3 ^ (bc0 &^ bc4)
+		a[14] = bc4 ^ (bc1 &^ bc0)
+
+		// Round 2
+		bc0 = a[0] ^ a[5] ^ a[10] ^ a[15] ^ a[20]
+		bc1 = a[1] ^ a[6] ^ a[11] ^ a[16] ^ a[21]
+		bc2 = a[2] ^ a[7] ^ a[12] ^ a[17] ^ a[22]
+		bc3 = a[3] ^ a[8] ^ a[13] ^ a[18] ^ a[23]
+		bc4 = a[4] ^ a[9] ^ a[14] ^ a[19] ^ a[24]
+		d0 = bc4 ^ ((bc1&0x7fffffffffffffff)<<1 | bc1>>63)
+		d1 = bc0 ^ ((bc2&0x7fffffffffffffff)<<1 | bc2>>63)
+		d2 = bc1 ^ ((bc3&0x7fffffffffffffff)<<1 | bc3>>63)
+		d3 = bc2 ^ ((bc4&0x7fffffffffffffff)<<1 | bc4>>63)
+		d4 = bc3 ^ ((bc0&0x7fffffffffffffff)<<1 | bc0>>63)
+
+		bc0 = a[0] ^ d0
+		t = a[16] ^ d1
+		bc1 = (t&0xfffff)<<44 | t>>20
+		t = a[7] ^ d2
+		bc2 = (t&0x1fffff)<<43 | t>>21
+		t = a[23] ^ d3
+		bc3 = (t&0x7ffffffffff)<<21 | t>>43
+		t = a[14] ^ d4
+		bc4 = (t&0x3ffffffffffff)<<14 | t>>50
+		a[0] = bc0 ^ (bc2 &^ bc1) ^ keccakRC.Get()[i+1]
+		a[16] = bc1 ^ (bc3 &^ bc2)
+		a[7] = bc2 ^ (bc4 &^ bc3)
+		a[23] = bc3 ^ (bc0 &^ bc4)
+		a[14] = bc4 ^ (bc1 &^ bc0)
+
+		t = a[20] ^ d0
+		bc2 = (t&0x1fffffffffffffff)<<3 | t>>61
+		t = a[11] ^ d1
+		bc3 = (t&0x7ffff)<<45 | t>>19
+		t = a[2] ^ d2
+		bc4 = (t&0x7)<<61 | t>>3
+		t = a[18] ^ d3
+		bc0 = (t&0xfffffffff)<<28 | t>>36
+		t = a[9] ^ d4
+		bc1 = (t&0xfffffffffff)<<20 | t>>44
+		a[20] = bc0 ^ (bc2 &^ bc1)
+		a[11] = bc1 ^ (bc3 &^ bc2)
+		a[2] = bc2 ^ (bc4 &^ bc3)
+		a[18] = bc3 ^ (bc0 &^ bc4)
+		a[9] = bc4 ^ (bc1 &^ bc0)
+
+		t = a[15] ^ d0
+		bc4 = (t&0x3fffffffffff)<<18 | t>>46
+		t = a[6] ^ d1
+		bc0 = (t&0x7fffffffffffffff)<<1 | t>>63
+		t = a[22] ^ d2
+		bc1 = (t&0x3ffffffffffffff)<<6 | t>>58
+		t = a[13] ^ d3
+		bc2 = (t&0x7fffffffff)<<25 | t>>39
+		t = a[4] ^ d4
+		bc3 = (t&0xffffffffffffff)<<8 | t>>56
+		a[15] = bc0 ^ (bc2 &^ bc1)
+		a[6] = bc1 ^ (bc3 &^ bc2)
+		a[22] = bc2 ^ (bc4 &^ bc3)
+		a[13] = bc3 ^ (bc0 &^ bc4)
+		a[4] = bc4 ^ (bc1 &^ bc0)
+
+		t = a[10] ^ d0
+		bc1 = (t&0xfffffff)<<36 | t>>28
+		t = a[1] ^ d1
+		bc2 = (t&0x3fffffffffffff)<<10 | t>>54
+		t = a[17] ^ d2
+		bc3 = (t&0x1ffffffffffff)<<15 | t>>49
+		t = a[8] ^ d3
+		bc4 = (t&0xff)<<56 | t>>8
+		t = a[24] ^ d4
+		bc0 = (t&0x1fffffffff)<<27 | t>>37
+		a[10] = bc0 ^ (bc2 &^ bc1)
+		a[1] = bc1 ^ (bc3 &^ bc2)
+		a[17] = bc2 ^ (bc4 &^ bc3)
+		a[8] = bc3 ^ (bc0 &^ bc4)
+		a[24] = bc4 ^ (bc1 &^ bc0)
+
+		t = a[5] ^ d0
+		bc3 = (t&0x7fffff)<<41 | t>>23
+		t = a[21] ^ d1
+		bc4 = (t&0x3fffffffffffffff)<<2 | t>>62
+		t = a[12] ^ d2
+		bc0 = (t&0x3)<<62 | t>>2
+		t = a[3] ^ d3
+		bc1 = (t&0x1ff)<<55 | t>>9
+		t = a[19] ^ d4
+		bc2 = (t&0x1ffffff)<<39 | t>>25
+		a[5] = bc0 ^ (bc2 &^ bc1)
+		a[21] = bc1 ^ (bc3 &^ bc2)
+		a[12] = bc2 ^ (bc4 &^ bc3)
+		a[3] = bc3 ^ (bc0 &^ bc4)
+		a[19] = bc4 ^ (bc1 &^ bc0)
+
+		// Round 3
+		bc0 = a[0] ^ a[5] ^ a[10] ^ a[15] ^ a[20]
+		bc1 = a[1] ^ a[6] ^ a[11] ^ a[16] ^ a[21]
+		bc2 = a[2] ^ a[7] ^ a[12] ^ a[17] ^ a[22]
+		bc3 = a[3] ^ a[8] ^ a[13] ^ a[18] ^ a[23]
+		bc4 = a[4] ^ a[9] ^ a[14] ^ a[19] ^ a[24]
+		d0 = bc4 ^ ((bc1&0x7fffffffffffffff)<<1 | bc1>>63)
+		d1 = bc0 ^ ((bc2&0x7fffffffffffffff)<<1 | bc2>>63)
+		d2 = bc1 ^ ((bc3&0x7fffffffffffffff)<<1 | bc3>>63)
+		d3 = bc2 ^ ((bc4&0x7fffffffffffffff)<<1 | bc4>>63)
+		d4 = bc3 ^ ((bc0&0x7fffffffffffffff)<<1 | bc0>>63)
+
+		bc0 = a[0] ^ d0
+		t = a[11] ^ d1
+		bc1 = (t&0xfffff)<<44 | t>>20
+		t = a[22] ^ d2
+		bc2 = (t&0x1fffff)<<43 | t>>21
+		t = a[8] ^ d3
+		bc3 = (t&0x7ffffffffff)<<21 | t>>43
+		t = a[19] ^ d4
+		bc4 = (t&0x3ffffffffffff)<<14 | t>>50
+		a[0] = bc0 ^ (bc2 &^ bc1) ^ keccakRC.Get()[i+2]
+		a[11] = bc1 ^ (bc3 &^ bc2)
+		a[22] = bc2 ^ (bc4 &^ bc3)
+		a[8] = bc3 ^ (bc0 &^ bc4)
+		a[19] = bc4 ^ (bc1 &^ bc0)
+
+		t = a[15] ^ d0
+		bc2 = (t&0x1fffffffffffffff)<<3 | t>>61
+		t = a[1] ^ d1
+		bc3 = (t&0x7ffff)<<45 | t>>19
+		t = a[12] ^ d2
+		bc4 = (t&0x7)<<61 | t>>3
+		t = a[23] ^ d3
+		bc0 = (t&0xfffffffff)<<28 | t>>36
+		t = a[9] ^ d4
+		bc1 = (t&0xfffffffffff)<<20 | t>>44
+		a[15] = bc0 ^ (bc2 &^ bc1)
+		a[1] = bc1 ^ (bc3 &^ bc2)
+		a[12] = bc2 ^ (bc4 &^ bc3)
+		a[23] = bc3 ^ (bc0 &^ bc4)
+		a[9] = bc4 ^ (bc1 &^ bc0)
+
+		t = a[5] ^ d0
+		bc4 = (t&0x3fffffffffff)<<18 | t>>46
+		t = a[16] ^ d1
+		bc0 = (t&0x7fffffffffffffff)<<1 | t>>63
+		t = a[2] ^ d2
+		bc1 = (t&0x3ffffffffffffff)<<6 | t>>58
+		t = a[13] ^ d3
+		bc2 = (t&0x7fffffffff)<<25 | t>>39
+		t = a[24] ^ d4
+		bc3 = (t&0xffffffffffffff)<<8 | t>>56
+		a[5] = bc0 ^ (bc2 &^ bc1)
+		a[16] = bc1 ^ (bc3 &^ bc2)
+		a[2] = bc2 ^ (bc4 &^ bc3)
+		a[13] = bc3 ^ (bc0 &^ bc4)
+		a[24] = bc4 ^ (bc1 &^ bc0)
+
+		t = a[20] ^ d0
+		bc1 = (t&0xfffffff)<<36 | t>>28
+		t = a[6] ^ d1
+		bc2 = (t&0x3fffffffffffff)<<10 | t>>54
+		t = a[17] ^ d2
+		bc3 = (t&0x1ffffffffffff)<<15 | t>>49
+		t = a[3] ^ d3
+		bc4 = (t&0xff)<<56 | t>>8
+		t = a[14] ^ d4
+		bc0 = (t&0x1fffffffff)<<27 | t>>37
+		a[20] = bc0 ^ (bc2 &^ bc1)
+		a[6] = bc1 ^ (bc3 &^ bc2)
+		a[17] = bc2 ^ (bc4 &^ bc3)
+		a[3] = bc3 ^ (bc0 &^ bc4)
+		a[14] = bc4 ^ (bc1 &^ bc0)
+
+		t = a[10] ^ d0
+		bc3 = (t&0x7fffff)<<41 | t>>23
+		t = a[21] ^ d1
+		bc4 = (t&0x3fffffffffffffff)<<2 | t>>62
+		t = a[7] ^ d2
+		bc0 = (t&0x3)<<62 | t>>2
+		t = a[18] ^ d3
+		bc1 = (t&0x1ff)<<55 | t>>9
+		t = a[4] ^ d4
+		bc2 = (t&0x1ffffff)<<39 | t>>25
+		a[10] = bc0 ^ (bc2 &^ bc1)
+		a[21] = bc1 ^ (bc3 &^ bc2)
+		a[7] = bc2 ^ (bc4 &^ bc3)
+		a[18] = bc3 ^ (bc0 &^ bc4)
+		a[4] = bc4 ^ (bc1 &^ bc0)
+
+		// Round 4
+		bc0 = a[0] ^ a[5] ^ a[10] ^ a[15] ^ a[20]
+		bc1 = a[1] ^ a[6] ^ a[11] ^ a[16] ^ a[21]
+		bc2 = a[2] ^ a[7] ^ a[12] ^ a[17] ^ a[22]
+		bc3 = a[3] ^ a[8] ^ a[13] ^ a[18] ^ a[23]
+		bc4 = a[4] ^ a[9] ^ a[14] ^ a[19] ^ a[24]
+		d0 = bc4 ^ ((bc1&0x7fffffffffffffff)<<1 | bc1>>63)
+		d1 = bc0 ^ ((bc2&0x7fffffffffffffff)<<1 | bc2>>63)
+		d2 = bc1 ^ ((bc3&0x7fffffffffffffff)<<1 | bc3>>63)
+		d3 = bc2 ^ ((bc4&0x7fffffffffffffff)<<1 | bc4>>63)
+		d4 = bc3 ^ ((bc0&0x7fffffffffffffff)<<1 | bc0>>63)
+
+		bc0 = a[0] ^ d0
+		t = a[1] ^ d1
+		bc1 = (t&0xfffff)<<44 | t>>20
+		t = a[2] ^ d2
+		bc2 = (t&0x1fffff)<<43 | t>>21
+		t = a[3] ^ d3
+		bc3 = (t&0x7ffffffffff)<<21 | t>>43
+		t = a[4] ^ d4
+		bc4 = (t&0x3ffffffffffff)<<14 | t>>50
+		a[0] = bc0 ^ (bc2 &^ bc1) ^ keccakRC.Get()[i+3]
+		a[1] = bc1 ^ (bc3 &^ bc2)
+		a[2] = bc2 ^ (bc4 &^ bc3)
+		a[3] = bc3 ^ (bc0 &^ bc4)
+		a[4] = bc4 ^ (bc1 &^ bc0)
+
+		t = a[5] ^ d0
+		bc2 = (t&0x1fffffffffffffff)<<3 | t>>61
+		t = a[6] ^ d1
+		bc3 = (t&0x7ffff)<<45 | t>>19
+		t = a[7] ^ d2
+		bc4 = (t&0x7)<<61 | t>>3
+		t = a[8] ^ d3
+		bc0 = (t&0xfffffffff)<<28 | t>>36
+		t = a[9] ^ d4
+		bc1 = (t&0xfffffffffff)<<20 | t>>44
+		a[5] = bc0 ^ (bc2 &^ bc1)
+		a[6] = bc1 ^ (bc3 &^ bc2)
+		a[7] = bc2 ^ (bc4 &^ bc3)
+		a[8] = bc3 ^ (bc0 &^ bc4)
+		a[9] = bc4 ^ (bc1 &^ bc0)
+
+		t = a[10] ^ d0
+		bc4 = (t&0x3fffffffffff)<<18 | t>>46
+		t = a[11] ^ d1
+		bc0 = (t&0x7fffffffffffffff)<<1 | t>>63
+		t = a[12] ^ d2
+		bc1 = (t&0x3ffffffffffffff)<<6 | t>>58
+		t = a[13] ^ d3
+		bc2 = (t&0x7fffffffff)<<25 | t>>39
+		t = a[14] ^ d4
+		bc3 = (t&0xffffffffffffff)<<8 | t>>56
+		a[10] = bc0 ^ (bc2 &^ bc1)
+		a[11] = bc1 ^ (bc3 &^ bc2)
+		a[12] = bc2 ^ (bc4 &^ bc3)
+		a[13] = bc3 ^ (bc0 &^ bc4)
+		a[14] = bc4 ^ (bc1 &^ bc0)
+
+		t = a[15] ^ d0
+		bc1 = (t&0xfffffff)<<36 | t>>28
+		t = a[16] ^ d1
+		bc2 = (t&0x3fffffffffffff)<<10 | t>>54
+		t = a[17] ^ d2
+		bc3 = (t&0x1ffffffffffff)<<15 | t>>49
+		t = a[18] ^ d3
+		bc4 = (t&0xff)<<56 | t>>8
+		t = a[19] ^ d4
+		bc0 = (t&0x1fffffffff)<<27 | t>>37
+		a[15] = bc0 ^ (bc2 &^ bc1)
+		a[16] = bc1 ^ (bc3 &^ bc2)
+		a[17] = bc2 ^ (bc4 &^ bc3)
+		a[18] = bc3 ^ (bc0 &^ bc4)
+		a[19] = bc4 ^ (bc1 &^ bc0)
+
+		t = a[20] ^ d0
+		bc3 = (t&0x7fffff)<<41 | t>>23
+		t = a[21] ^ d1
+		bc4 = (t&0x3fffffffffffffff)<<2 | t>>62
+		t = a[22] ^ d2
+		bc0 = (t&0x3)<<62 | t>>2
+		t = a[23] ^ d3
+		bc1 = (t&0x1ff)<<55 | t>>9
+		t = a[24] ^ d4
+		bc2 = (t&0x1ffffff)<<39 | t>>25
+		a[20] = bc0 ^ (bc2 &^ bc1)
+		a[21] = bc1 ^ (bc3 &^ bc2)
+		a[22] = bc2 ^ (bc4 &^ bc3)
+		a[23] = bc3 ^ (bc0 &^ bc4)
+		a[24] = bc4 ^ (bc1 &^ bc0)
+	}
+
+	for j := 0; j < 25; j++ {
+		off := j * 8
+		binary.LittleEndian.PutUint64(da[off:off+8], a[j])
+	}
+}

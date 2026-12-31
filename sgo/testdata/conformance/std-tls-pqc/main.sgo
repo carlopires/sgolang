@@ -1,0 +1,94 @@
+package main
+
+import (
+	"sgo"
+	"std/crypto/tls"
+	"std/crypto/x509"
+	"std/errors"
+	"std/strconv"
+)
+
+func runCase(root *sgo.Context, ent *sgo.Entropy, cert tls.Certificate, pool *x509.CertPool, now int, cliCurves, srvCurves []int) (int, error) {
+	srvCurveCh := make(chan int, 1)
+	certCh := make(chan tls.Certificate, 1)
+	certCh <- sgo.Copy(cert)
+	srvCurvesCh := make(chan []int, 1)
+	srvCurvesCh <- sgo.Copy(srvCurves)
+
+	cliCurve := 0
+	nursery (n) {
+		ln := check n.Listen("127.0.0.1:47946")
+		n.Spawn(func(t *sgo.Context) error {
+			myCert := <-certCh
+			myCurves := <-srvCurvesCh
+			c := check ln.Accept(t)
+			tc := check tls.Server(c, ent, tls.ServerConfig{
+				Certificates:     []tls.Certificate{myCert},
+				NextProtos:       []string{"h2"},
+				CurvePreferences: myCurves,
+			})
+			msg := check tc.Read(64)
+			check tc.Write("ok:" + msg)
+			srvCurveCh <- tc.CurveID()
+			return tc.Close()
+		})
+		raw := check n.Dial("127.0.0.1:47946")
+		tc := check tls.Client(raw, ent, tls.Config{
+			ServerName:       "pqc.lab",
+			RootCAs:          pool,
+			Time:             now,
+			NextProtos:       []string{"h2"},
+			CurvePreferences: cliCurves,
+		})
+		check tc.Write("ping")
+		got := check tc.Read(64)
+		cliCurve = tc.CurveID()
+		_ = tc.Close()
+		if got != "ok:ping" {
+			return 0, errors.New("reply mismatch: " + got)
+		}
+	}
+	srvCurve := <-srvCurveCh
+	if cliCurve != srvCurve {
+		return 0, errors.New("client/server curve mismatch")
+	}
+	return cliCurve, nil
+}
+
+func main(root *sgo.Context) error {
+	ent := root.Entropy()
+	now := 1767323045
+	priv := check x509.GenerateEd25519Key(ent)
+	pub := check priv.Public()
+	der := check x509.CreateCertificate(&x509.Certificate{
+		SerialNumber:          []byte{1},
+		Subject:               x509.Name{CommonName: "pqc.lab"},
+		NotBefore:             now - 3600,
+		NotAfter:              now + 86400,
+		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+		DNSNames:              []string{"pqc.lab"},
+	}, nil, pub, priv)
+	ca := check x509.ParseCertificate(der)
+	pool := x509.NewCertPool()
+	pool.AddCert(ca)
+	cert := tls.Certificate{Certificate: [][]byte{der}, PrivateKey: priv}
+
+	gDef := check runCase(root, ent, cert, pool, now, nil, nil)
+	g384PQ := check runCase(root, ent, cert, pool, now, []int{tls.SecP384r1MLKEM1024}, []int{tls.SecP384r1MLKEM1024})
+	gPure := check runCase(root, ent, cert, pool, now, []int{tls.MLKEM1024}, []int{tls.MLKEM1024})
+	gP384 := check runCase(root, ent, cert, pool, now, []int{tls.CurveP384}, []int{tls.CurveP384})
+	gX := check runCase(root, ent, cert, pool, now, []int{tls.X25519}, []int{tls.X25519})
+	gHRR := check runCase(root, ent, cert, pool, now, nil, []int{tls.SecP384r1MLKEM1024})
+
+	return root.Stdout().WriteString(
+		"default=" + strconv.Itoa(gDef) +
+			" secp384mlkem=" + strconv.Itoa(g384PQ) +
+			" mlkem1024=" + strconv.Itoa(gPure) +
+			" p384=" + strconv.Itoa(gP384) +
+			" x25519=" + strconv.Itoa(gX) +
+			" hrr=" + strconv.Itoa(gHRR) + "\n",
+	)
+}

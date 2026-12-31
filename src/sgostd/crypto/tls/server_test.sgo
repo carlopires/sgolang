@@ -61,10 +61,14 @@ func TestParseClientHelloRoundTrip(t *sgo.T) error {
 		random:     make([]byte, 32),
 		sessionID:  []byte{1, 2, 3, 4},
 		serverName: "api.example.test",
-		keyShare:   make([]byte, 32),
-		alpn:       []string{"http/1.1", "acme-tls/1"},
-		cookie:     []byte{},
-		suites:     []int{0x1301, 0x1303},
+		groups:     []int{X25519MLKEM768, X25519},
+		keyShares: []keyShareEntry{
+			{group: X25519MLKEM768, data: make([]byte, 1216)},
+			{group: X25519, data: make([]byte, 32)},
+		},
+		alpn:   []string{"http/1.1", "acme-tls/1"},
+		cookie: []byte{},
+		suites: []int{0x1301, 0x1303},
 	}
 	raw := ch.marshal()
 	parsed, ok := parseClientHello(raw[4:])
@@ -77,8 +81,9 @@ func TestParseClientHelloRoundTrip(t *sgo.T) error {
 	if !containsInt(parsed.versions, versionTLS13) || !containsInt(parsed.suites, 0x1303) {
 		return errors.New("versions/suites mismatch")
 	}
-	ks, have := findKeyShare(parsed.keyShares, groupX25519)
-	if !have || len(ks) != 32 {
+	ksPQ, havePQ := findKeyShare(parsed.keyShares, X25519MLKEM768)
+	ksX, haveX := findKeyShare(parsed.keyShares, X25519)
+	if !havePQ || len(ksPQ) != 1216 || !haveX || len(ksX) != 32 {
 		return errors.New("key share mismatch")
 	}
 	return nil

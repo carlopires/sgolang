@@ -1796,3 +1796,27 @@ Context: Previously `std/net/http` supported streaming server request/response b
 Context: Profiling `std/crypto/aes`, `std/crypto/cipher` (GCM), `std/crypto/sha256`, and `std/crypto/chacha20poly1305` revealed per-16-byte-block heap allocations (`make([]uint64, 8)`, `make([]byte, 16)`) in AES and GCM and variable-shift `bits.RotateLeft32` call overhead in SHA-256 and ChaCha20 hot loops.
 
 **Decision.** Rewrite AES and GCM block operations to use stack-allocated `[8]uint64` / `[16]byte` arrays and direct slice indexing for full blocks, inline constant-shift overflow-safe `uint64` rotations in SHA-256 and ChaCha20, use 64-bit word XOR in GCM CTR and ChaCha20, and eliminate full-block scratch copies in Poly1305, preserving constant-time behavior, bit-exact results, and zero TCB changes.
+
+## D235 — `std/crypto/sha3`: pure-S-Go FIPS 202 SHA-3 and SHAKE · APPROVED 2026-12-31 (user)
+
+Context: NIST FIPS 203 ML-KEM (and future FIPS 204 ML-DSA) depend directly on SHA3-256, SHA3-512, SHAKE128, and SHAKE256 as their underlying symmetric primitives.
+
+**Decision.** Add `SGO-STD-049` (`std/crypto/sha3`) in pure S-Go with zero TCB changes: 24-round Keccak-f[1600] over `[25]uint64` with inline constant-shift rotations and frozen round constants (`sgo.Freeze`, D136), providing `Sum224`, `Sum256`, `Sum384`, `Sum512`, `SumSHAKE128`, `SumSHAKE256`, `New224`, `New256`, `New384`, `New512`, `NewSHAKE128`, `NewSHAKE256`, `SHA3` (implementing `std/hash.Hash` with SHA3-256 zero value), and `SHAKE` (with SHAKE256 zero value), differentially verified bit-for-bit against Go 1.26's `crypto/sha3`.
+
+## D236 — `std/crypto/mlkem`: pure-S-Go FIPS 203 ML-KEM-768 and ML-KEM-1024 · APPROVED 2026-12-31 (user)
+
+Context: Following the December 30, 2026 USG Follow-Up Joint Statement on Post-Quantum Cryptography (NSA/CISA/NIST/ODNI/ONCD, urging immediate migration off bare X25519/P-256 toward NIST FIPS 203 ML-KEM hybrid key exchange and CNSA 2.0 ML-KEM-1024), S-Go's standard library needs a pure-S-Go, capability-disciplined FIPS 203 ML-KEM implementation.
+
+**Decision.** Add `SGO-STD-050` (`std/crypto/mlkem`) in pure S-Go over `std/crypto/sha3` with explicit `*sgo.Entropy` and zero TCB changes, implementing both `ML-KEM-768` (`k=3`) and `ML-KEM-1024` (`k=4`, CNSA 2.0): overflow-free constant-time field reduction and compression, frozen NTT twiddle tables (`sgo.Freeze`), FIPS 203 Section 7.2 encapsulation key modulus checks, and constant-time implicit rejection on decapsulation (`SHAKE256(z || c)` selected via branchless `bits.Sub32`/`bits.Sub64`). Differentially verified and cross-encapsulated live against Go 1.26's `crypto/mlkem`.
+
+## D237 — Constant-time NIST ECDH and Post-Quantum TLS 1.3 key exchange (`std/crypto/ecdsa`, `std/crypto/tls`) · APPROVED 2026-12-31 (user)
+
+Context: `std/crypto/tls` previously offered only classical X25519 (`0x001d`), exposing TLS 1.3 traffic to harvest-now-decrypt-later quantum adversaries and blocking interop with CNSA 2.0 / P-384 / ML-KEM-1024 peers. `std/crypto/ecdsa` already contained constant-time Montgomery-ladder scalar multiplication (`mulCT`) and complete curve validation on P-256, P-384, and P-521.
+
+**Decision.** Amend `SGO-STD-025` (v3) to export constant-time `ecdsa.ECDH(c *Curve, priv, peerPub []byte) ([]byte, error)` (differentially verified against Go's `crypto/ecdh`), and amend `SGO-STD-031` (v5) to add `CurvePreferences []int` on `tls.Config` and `tls.ServerConfig`, `CurveID() int` on `*tls.Conn` and `*tls.QUICConn`, NamedGroup/suite constants (`X25519MLKEM768` `0x11ec`, `SecP384r1MLKEM1024` `0x11ed`, `SecP256r1MLKEM768` `0x11eb`, `MLKEM1024` `0x0202`, `CurveP384` `0x0018`, `CurveP256` `0x0017`, `X25519` `0x001d`), and full client/server HelloRetryRequest group negotiation. Both client and server default to post-quantum hybrid `X25519MLKEM768` (with client sending both `X25519MLKEM768` and `X25519` key shares for 1-RTT fallback to classical peers, matching Go 1.24+ and `draft-ietf-tls-ecdhe-mlkem`), verified live in both directions against Go 1.26's `crypto/tls`.
+
+## D238 — Post-Quantum QUIC v1 and HTTP/3 multi-packet Initial handshakes (`std/crypto/tls`, `std/net/quic`) · APPROVED 2026-12-31 (user)
+
+Context: Post-quantum `ClientHello` (~1.4 KiB for `X25519MLKEM768`, ~1.85 KiB for `SecP384r1MLKEM1024`) and `ServerHello` (~1.2–1.7 KiB) exceed a single 1,200-byte QUIC Initial UDP datagram and require clean multi-packet Initial `CRYPTO` framing, out-of-order reassembly, and PTO loss recovery without storing `*sgo.Entropy` in `tls.QUICConn` struct fields.
+
+**Decision.** Pre-draw lightweight ephemeral key-exchange seeds in `tls.QUICClient` and `tls.QUICServer` (computing expensive ML-KEM / ECDH operations only for the selected group, including after HelloRetryRequest), amend `SGO-STD-040` (v2) to expose `(quic.Conn).CurveID() int`, and verify multi-packet Initial PQC handshakes (`X25519MLKEM768` and `SecP384r1MLKEM1024`) across deterministic lab replay (`std-quic-pqc`), live IPv4/IPv6 UDP QUIC & HTTP/3, and packet-loss PTO recovery (`test-quic-h3.py`).

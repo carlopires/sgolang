@@ -150,6 +150,7 @@ func Connect(n *sgo.Nursery, c *sgo.Context, pc *sgo.PacketConn, peer string, en
 		protocol:   res.protocol,
 		serverName: res.serverName,
 		remoteAddr: peer,
+		curveID:    res.curveID,
 		ch:         ch,
 	}, nil
 }
@@ -321,6 +322,7 @@ func runServerConn(
 				protocol:   res.protocol,
 				serverName: res.serverName,
 				remoteAddr: peerAddr,
+				curveID:    res.curveID,
 				ch:         ch,
 			}
 			_ = myH.ServeQUIC(ht, conn)

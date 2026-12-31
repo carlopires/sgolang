@@ -45,7 +45,7 @@ This program is the conformance case
 
 ## Status
 
-Spec **0.36.0** (the current version is in [`sgo/spec/VERSION`](sgo/spec/VERSION)). The toolchain
+Spec **0.37.0** (the current version is in [`sgo/spec/VERSION`](sgo/spec/VERSION)). The toolchain
 (`sgo build`, `run`, `check`, `test`, `fmt`, `mod`, `lab`, `version`) works on darwin/arm64,
 linux/amd64, and linux/arm64. Work packages W00–W41 are complete (W11, fixed stacks, was
 investigated and not adopted); W26–W41 added checked `uint32`/`uint64`, pure-S-Go cryptography

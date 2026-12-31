@@ -1,3 +1,3 @@
 module example.com/frozen-value-with-release-ok
 
-sgo 0.36.0
+sgo 0.37.0

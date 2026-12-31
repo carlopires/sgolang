@@ -1,0 +1,283 @@
+// Copyright 2026 The S-Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+// Package sha3 implements the SHA-3 fixed-output-length hash functions
+// (SHA3-224, SHA3-256, SHA3-384, SHA3-512) and the SHAKE extendable-output
+// functions (SHAKE128, SHAKE256) defined in NIST FIPS 202 (SGO-STD-049, D235).
+// No branch or table index depends on the absorbed data.
+package sha3
+
+const (
+	dsbyteSHA3  byte = 0x06
+	dsbyteShake byte = 0x1f
+
+	rateK256  = (1600 - 256) / 8  // 168 (SHAKE128)
+	rateK448  = (1600 - 448) / 8  // 144 (SHA3-224)
+	rateK512  = (1600 - 512) / 8  // 136 (SHA3-256, SHAKE256)
+	rateK768  = (1600 - 768) / 8  // 104 (SHA3-384)
+	rateK1024 = (1600 - 1024) / 8 // 72  (SHA3-512)
+
+	spongeAbsorbing = 0
+	spongeSqueezing = 1
+)
+
+type sponge struct {
+	a         [200]byte
+	n         int
+	rate      int
+	dsbyte    byte
+	outputLen int
+	state     int
+}
+
+func (d *sponge) reset() {
+	for i := 0; i < 200; i++ {
+		d.a[i] = 0
+	}
+	d.n = 0
+	d.state = spongeAbsorbing
+}
+
+func (d *sponge) permute() {
+	keccakF1600(&d.a)
+	d.n = 0
+}
+
+func (d *sponge) padAndPermute() {
+	d.a[d.n] = d.a[d.n] ^ d.dsbyte
+	d.a[d.rate-1] = d.a[d.rate-1] ^ 0x80
+	d.permute()
+	d.state = spongeSqueezing
+}
+
+func (d *sponge) write(p []byte) (int, error) {
+	if d.state != spongeAbsorbing {
+		panic("sha3: Write after Read")
+	}
+	written := len(p)
+	for len(p) > 0 {
+		avail := d.rate - d.n
+		n := len(p)
+		if n > avail {
+			n = avail
+		}
+		for i := 0; i < n; i++ {
+			d.a[d.n+i] = d.a[d.n+i] ^ p[i]
+		}
+		d.n += n
+		p = p[n:]
+		if d.n == d.rate {
+			d.permute()
+		}
+	}
+	return written, nil
+}
+
+func (d *sponge) read(out []byte) (int, error) {
+	if d.state == spongeAbsorbing {
+		d.padAndPermute()
+	}
+	total := len(out)
+	for len(out) > 0 {
+		if d.n == d.rate {
+			d.permute()
+		}
+		avail := d.rate - d.n
+		n := len(out)
+		if n > avail {
+			n = avail
+		}
+		copy(out[:n], d.a[d.n:d.n+n])
+		d.n += n
+		out = out[n:]
+	}
+	return total, nil
+}
+
+func (d *sponge) sum(b []byte) []byte {
+	if d.state != spongeAbsorbing {
+		panic("sha3: Sum after Read")
+	}
+	dup := *d
+	out := make([]byte, dup.outputLen)
+	_, _ = dup.read(out)
+	return append(b, out...)
+}
+
+// SHA3 is an instance of a SHA-3 hash. It implements std/hash.Hash.
+// The zero value is a usable SHA3-256 hash.
+type SHA3 struct {
+	d sponge
+}
+
+func (s *SHA3) init() {
+	if s.d.outputLen == 0 {
+		s.d = sponge{rate: rateK512, outputLen: 32, dsbyte: dsbyteSHA3}
+	}
+}
+
+// New224 creates a new SHA3-224 hash.
+func New224() *SHA3 {
+	return &SHA3{d: sponge{rate: rateK448, outputLen: 28, dsbyte: dsbyteSHA3}}
+}
+
+// New256 creates a new SHA3-256 hash.
+func New256() *SHA3 {
+	return &SHA3{d: sponge{rate: rateK512, outputLen: 32, dsbyte: dsbyteSHA3}}
+}
+
+// New384 creates a new SHA3-384 hash.
+func New384() *SHA3 {
+	return &SHA3{d: sponge{rate: rateK768, outputLen: 48, dsbyte: dsbyteSHA3}}
+}
+
+// New512 creates a new SHA3-512 hash.
+func New512() *SHA3 {
+	return &SHA3{d: sponge{rate: rateK1024, outputLen: 64, dsbyte: dsbyteSHA3}}
+}
+
+// Write absorbs more data into the hash's state.
+func (s *SHA3) Write(p []byte) (int, error) {
+	s.init()
+	return s.d.write(p)
+}
+
+// Sum appends the current hash to b and returns the resulting slice without
+// altering the underlying hash state.
+func (s *SHA3) Sum(b []byte) []byte {
+	s.init()
+	return s.d.sum(b)
+}
+
+// Reset resets the hash to its initial state.
+func (s *SHA3) Reset() {
+	s.init()
+	s.d.reset()
+}
+
+// Size returns the number of bytes Sum will produce.
+func (s *SHA3) Size() int {
+	s.init()
+	return s.d.outputLen
+}
+
+// BlockSize returns the sponge rate in bytes.
+func (s *SHA3) BlockSize() int {
+	s.init()
+	return s.d.rate
+}
+
+// Clone returns an independent copy of the hash state.
+func (s *SHA3) Clone() *SHA3 {
+	s.init()
+	cp := *s
+	return &cp
+}
+
+// Sum224 returns the SHA3-224 digest of data.
+func Sum224(data []byte) [28]byte {
+	out := [28]byte{}
+	h := New224()
+	_, _ = h.Write(data)
+	_ = h.Sum(out[:0])
+	return out
+}
+
+// Sum256 returns the SHA3-256 digest of data.
+func Sum256(data []byte) [32]byte {
+	out := [32]byte{}
+	h := New256()
+	_, _ = h.Write(data)
+	_ = h.Sum(out[:0])
+	return out
+}
+
+// Sum384 returns the SHA3-384 digest of data.
+func Sum384(data []byte) [48]byte {
+	out := [48]byte{}
+	h := New384()
+	_, _ = h.Write(data)
+	_ = h.Sum(out[:0])
+	return out
+}
+
+// Sum512 returns the SHA3-512 digest of data.
+func Sum512(data []byte) [64]byte {
+	out := [64]byte{}
+	h := New512()
+	_, _ = h.Write(data)
+	_ = h.Sum(out[:0])
+	return out
+}
+
+// SHAKE is an instance of a SHAKE extendable-output function (XOF).
+// The zero value is a usable SHAKE256 instance.
+type SHAKE struct {
+	d sponge
+}
+
+func (s *SHAKE) init() {
+	if s.d.rate == 0 {
+		s.d = sponge{rate: rateK512, outputLen: 64, dsbyte: dsbyteShake}
+	}
+}
+
+// NewSHAKE128 creates a new SHAKE128 XOF.
+func NewSHAKE128() *SHAKE {
+	return &SHAKE{d: sponge{rate: rateK256, outputLen: 32, dsbyte: dsbyteShake}}
+}
+
+// NewSHAKE256 creates a new SHAKE256 XOF.
+func NewSHAKE256() *SHAKE {
+	return &SHAKE{d: sponge{rate: rateK512, outputLen: 64, dsbyte: dsbyteShake}}
+}
+
+// Write absorbs more data into the XOF's state. It panics if Read has already been called.
+func (s *SHAKE) Write(p []byte) (int, error) {
+	s.init()
+	return s.d.write(p)
+}
+
+// Read squeezes more output from the XOF. Any subsequent Write panics.
+func (s *SHAKE) Read(p []byte) (int, error) {
+	s.init()
+	return s.d.read(p)
+}
+
+// Reset resets the XOF to its initial absorbing state.
+func (s *SHAKE) Reset() {
+	s.init()
+	s.d.reset()
+}
+
+// BlockSize returns the sponge rate in bytes.
+func (s *SHAKE) BlockSize() int {
+	s.init()
+	return s.d.rate
+}
+
+// Clone returns an independent copy of the XOF state.
+func (s *SHAKE) Clone() *SHAKE {
+	s.init()
+	cp := *s
+	return &cp
+}
+
+// SumSHAKE128 applies SHAKE128 to data and returns length bytes of output.
+func SumSHAKE128(data []byte, length int) []byte {
+	out := make([]byte, length)
+	h := NewSHAKE128()
+	_, _ = h.Write(data)
+	_, _ = h.Read(out)
+	return out
+}
+
+// SumSHAKE256 applies SHAKE256 to data and returns length bytes of output.
+func SumSHAKE256(data []byte, length int) []byte {
+	out := make([]byte, length)
+	h := NewSHAKE256()
+	_, _ = h.Write(data)
+	_, _ = h.Read(out)
+	return out
+}
