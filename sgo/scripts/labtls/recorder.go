@@ -145,7 +145,7 @@ func main() {
 	cfg := &tls.Config{
 		Certificates: []tls.Certificate{leaf}, MinVersion: tls.VersionTLS13,
 		Time: func() time.Time { return now }, Rand: seeded{rand.NewChaCha8([32]byte{7})},
-		SessionTicketsDisabled: true, CurvePreferences: []tls.CurveID{tls.X25519},
+		SessionTicketsDisabled: true, CurvePreferences: []tls.CurveID{tls.CurveP384},
 	}
 	srv := tls.Server(s, cfg)
 	done := make(chan error, 1)

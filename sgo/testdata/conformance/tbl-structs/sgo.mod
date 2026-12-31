@@ -1,3 +1,3 @@
 module example.com/tbl-structs
 
-sgo 0.37.0
+sgo 0.38.0

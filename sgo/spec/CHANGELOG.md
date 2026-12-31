@@ -2,6 +2,16 @@
 
 Amendments of frozen clauses and version changes of the specification (status rules in `README.md`). Each entry names the clauses whose version changed and why.
 
+## 0.38.0 — 2026-12-31
+
+Hardened post-quantum and CNSA 2.0 TLS 1.3 / QUIC defaults (W44; D239), aligned with the December 30, 2026 USG Follow-Up Joint Statement on Post-Quantum Cryptography (NSA Article 4687735): removes classical `X25519` (`0x001d`) and 128-bit `TLS_AES_128_GCM_SHA256` (`0x1301`) from `std/crypto/tls` defaults, promotes `SecP384r1MLKEM1024` (`0x11ed`) and `TLS_AES_256_GCM_SHA384` (`0x1302`) to first preference across client, server, and QUIC-TLS handshakes, and reorders client `signature_algorithms` to prefer ECDSA P-384/P-521 and SHA-384/512 RSA-PSS first. Classical `X25519`, `CurveP256`, `SecP256r1MLKEM768`, and `TLS_AES_128_GCM_SHA256` remain available via explicit `CurvePreferences` / `CipherSuites` opt-in for legacy interoperability. Zero TCB changes.
+
+Amended clauses:
+
+- SGO-STD-031 (v6) — `std/crypto/tls`: default client groups become `[SecP384r1MLKEM1024, X25519MLKEM768, CurveP384]` (sending `SecP384r1MLKEM1024` + `CurveP384` key shares); default server groups become `[SecP384r1MLKEM1024, X25519MLKEM768, MLKEM1024, CurveP384]`; default cipher suites become `[TLS_AES_256_GCM_SHA384, TLS_CHACHA20_POLY1305_SHA256]`; client `signature_algorithms` prefers P-384/P-521 and RSA-PSS-384/512 ahead of P-256/Ed25519/RSA-SHA256.
+
+Checked via `src/sgostd/crypto/tls` unit tests, live Go 1.26 interop (`test-tls.py`, `test-tls-server.py`, `gen-lab-tls.py --check`), live UDP QUIC & HTTP/3 (`test-quic-h3.py`), deterministic lab conformance (`std-tls-pqc`, `std-quic-pqc`, `lab-tls-replay`), and the full 47-step EC2 `linux/amd64` spot gate.
+
 ## 0.37.0 — 2026-12-31
 
 Post-quantum cryptography and TLS 1.3 / QUIC hybrid key exchange (W43; D235–D238): pure-S-Go NIST FIPS 202 `std/crypto/sha3` (`SGO-STD-049`), pure-S-Go NIST FIPS 203 `std/crypto/mlkem` (`ML-KEM-768` and `ML-KEM-1024`, `SGO-STD-050`), constant-time NIST ECDH in `std/crypto/ecdsa` (`SGO-STD-025` v3), and post-quantum hybrid and CNSA 2.0 key exchange in `std/crypto/tls` (`SGO-STD-031` v5) and `std/net/quic` (`SGO-STD-040` v2) supporting `X25519MLKEM768` (`0x11ec`, negotiated by default), `SecP384r1MLKEM1024` (`0x11ed`), `SecP256r1MLKEM768` (`0x11eb`), `MLKEM1024` (`0x0202`), `CurveP384` (`0x0018`), `CurveP256` (`0x0017`), and `X25519` (`0x001d`) with full HelloRetryRequest group negotiation and zero TCB expansion. Every program valid under 0.36.0 keeps its meaning.

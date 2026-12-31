@@ -262,7 +262,7 @@ func runOne(root *sgo.Context, ent *sgo.Entropy, clk *sgo.Clock, pool *x509.Cert
 	now := 1767323045
 	pc := check root.DialUDP(addr)
 	curves := []int{}
-	wantCurve := tls.X25519MLKEM768
+	wantCurve := tls.SecP384r1MLKEM1024
 	if curve != 0 {
 		curves = []int{curve}
 		wantCurve = curve
@@ -527,7 +527,6 @@ func main(root *sgo.Context) error {
 				QUIC: quic.ServerConfig{
 					TLS: tls.ServerConfig{
 						Certificates: []tls.Certificate{cert},
-						CipherSuites: []int{0x1303, 0x1301},
 					},
 				},
 				EnableConnectProtocol: true,
@@ -541,10 +540,9 @@ func main(root *sgo.Context) error {
 		cliCfg := http3.ClientConfig{
 			QUIC: quic.ClientConfig{
 				TLS: tls.Config{
-					ServerName:   "live-h3.test",
-					RootCAs:      pool,
-					Time:         now,
-					CipherSuites: []int{0x1303},
+					ServerName: "live-h3.test",
+					RootCAs:    pool,
+					Time:       now,
 				},
 			},
 			EnableConnectProtocol: true,
@@ -555,8 +553,8 @@ func main(root *sgo.Context) error {
 		if cc.Conn().NegotiatedProtocol() != http3.ALPN {
 			return errors.New("expected h3 ALPN")
 		}
-		if cc.Conn().CurveID() != tls.X25519MLKEM768 {
-			return errors.New("expected default HTTP/3 X25519MLKEM768")
+		if cc.Conn().CurveID() != tls.SecP384r1MLKEM1024 {
+			return errors.New("expected default HTTP/3 SecP384r1MLKEM1024")
 		}
 
 		nursery (work) {
@@ -766,12 +764,12 @@ def main():
             sys.exit(f"test-quic-h3: server failed to start: {ready!r}\n{err}")
         _, a4, a6 = ready.split()
 
-        # 1. All 3 TLS 1.3 cipher suites + ECDSA P-256 / P-384 / Ed25519 + X25519MLKEM768 (default)
-        #    & SecP384r1MLKEM1024 (explicit multi-packet Initial) + 300 KiB flow-controlled stream.
+        # 1. All 3 TLS 1.3 cipher suites + ECDSA P-256 / P-384 / Ed25519 + SecP384r1MLKEM1024 (default)
+        #    & X25519MLKEM768 (explicit multi-packet Initial) + 300 KiB flow-controlled stream.
         cases = [
             (a4, "p256.test", "1301", "300000", ""),
             (a4, "p384.test", "1302", "200000", ""),
-            (a4, "p384.test", "1302", "100000", "4589"),
+            (a4, "p384.test", "1302", "100000", "4588"),
             (a4, "ed25519.test", "1303", "300000", ""),
         ]
         if a6 != "none":

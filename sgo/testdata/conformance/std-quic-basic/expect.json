@@ -4,6 +4,10 @@
   "SGO-STD-031",
   "SGO-STD-040"
  ],
+ "lab_args": [
+  "-quota",
+  "500000000"
+ ],
  "exit": 0,
  "sweep": {
   "seeds": "0..7",

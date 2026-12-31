@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "plan_version": "2.0",
-  "spec_version": "0.37.0",
+  "spec_version": "0.38.0",
   "status": "admitted_0.7.0",
   "warning": "Spec 0.7.0 admits every row marked 'admitted': its clauses are frozen, the toolchain implements and enforces them, and its acceptance cases have executed evidence (constitution §6, D83). Rows marked 'denied' stay rejected. Admission does not widen any row beyond its clauses; everything the clauses do not name is rejected.",
   "default_decision": "reject",
@@ -1855,7 +1855,7 @@
         "SGO-STD-049",
         "SGO-STD-050"
       ],
-      "normative_text_digest": "c9b5b5eefda23005f941018338c0145dc27b0768431472b52cc863a1c883c580",
+      "normative_text_digest": "dfca06bdbfeeb69547fd97592035c3da4f0cdfe26d64ad16adb9753e94d85063",
       "admitted_in": [
         "0.13.0"
       ],
@@ -1895,7 +1895,7 @@
         "SGO-STD-028": "2bd22edc89ff3202692fa681929ea7a8470de7c9c48389cc7c1db5f302900496",
         "SGO-STD-029": "92041bad1a8563febb625bf0ccade7888cc7ff7858acb6c96cd7e0fa11f57a5d",
         "SGO-STD-030": "3784167873154340ada6f03f706c800695edc3e3b90f46eddaed77d3a96542d5",
-        "SGO-STD-031": "32a8e45baec4c0af5d6c1afd4ee75f7c681c531ffbfcfe7445fcdc4e85e0789c",
+        "SGO-STD-031": "6ca7d6f9a806dd6c6ffc1ee2ccf39ea17cad54d24a0ccef81ff16937d5c2bfee",
         "SGO-STD-032": "dba28b68e6078dbd77bb4f83a849e34dfac48b7fefad9e6a5913f90a229ff8a0",
         "SGO-STD-033": "eba048af690d0703a19e4fbcf262c52fc41f950c9d32c389e77d73d1916984d3",
         "SGO-STD-034": "50b343a90797dd93ce5878fdae73f3bec227e0f17e477319c7341eb20ff924ca",
@@ -1999,7 +1999,7 @@
         "SGO-STD-028": 2,
         "SGO-STD-029": 4,
         "SGO-STD-030": 1,
-        "SGO-STD-031": 5,
+        "SGO-STD-031": 6,
         "SGO-STD-032": 1,
         "SGO-STD-033": 1,
         "SGO-STD-034": 3,
@@ -2023,5 +2023,5 @@
     }
   ],
   "subset0_definition": "SGO_DECISIONS.md (D01-D21 approved 2026-10-30) and SGO_SPEC_SUBSET0.md. 'partial' means only the constructs listed in SGO_SPEC_SUBSET0.md are candidates for admission; everything else in the family is denied. The subset0 field records the 0.1.0 scope; admission is the row status (0.7.0).",
-  "rows_digest": "1690b42cd343c8043659c05c322bebd185df77b88ec9fbc632ef8cff7dcdecc3"
+  "rows_digest": "f4bb9a82d3c905896eaf858e5db26dc0fddb3b5307592b41f7731d971f719011"
 }

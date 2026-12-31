@@ -40,11 +40,11 @@ func isSupportedGroup(g int) bool {
 }
 
 func defaultClientGroups() []int {
-	return []int{X25519MLKEM768, X25519, SecP384r1MLKEM1024, CurveP384}
+	return []int{SecP384r1MLKEM1024, X25519MLKEM768, CurveP384}
 }
 
 func defaultServerGroups() []int {
-	return []int{X25519MLKEM768, SecP384r1MLKEM1024, X25519, CurveP384}
+	return []int{SecP384r1MLKEM1024, X25519MLKEM768, MLKEM1024, CurveP384}
 }
 
 func resolveGroups(pref []int, defaults []int) ([]int, error) {

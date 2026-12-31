@@ -9,7 +9,7 @@
   "1"
  ],
  "exit": 0,
- "stdout": "handshake TLS_AES_128_GCM_SHA256, read hello from go\n",
+ "stdout": "handshake TLS_AES_256_GCM_SHA384, read hello from go\n",
  "lab_checks": [
   "repeat",
   "replay"

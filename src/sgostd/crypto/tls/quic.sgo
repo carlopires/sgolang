@@ -104,7 +104,7 @@ func quicClientWithSeeds(seeds kexSeeds, random []byte, cfg Config, transportPar
 		offer = append(offer, cfg.CipherSuites[i])
 	}
 	if len(offer) == 0 {
-		all := suites()
+		all := defaultSuites()
 		for i := 0; i < len(all); i++ {
 			offer = append(offer, all[i].id)
 		}
@@ -157,7 +157,7 @@ func quicServerWithSeeds(seeds kexSeeds, random []byte, cfg ServerConfig, transp
 	}
 	pref := []suite{}
 	if len(cfg.CipherSuites) == 0 {
-		pref = suites()
+		pref = defaultSuites()
 	} else {
 		for i := 0; i < len(cfg.CipherSuites); i++ {
 			s, ok := suiteByID(cfg.CipherSuites[i])

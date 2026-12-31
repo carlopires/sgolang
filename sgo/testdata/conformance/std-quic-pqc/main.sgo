@@ -88,6 +88,6 @@ func main(root *sgo.Context) error {
 	cert := tls.Certificate{Certificate: [][]byte{der}, PrivateKey: priv}
 
 	cDef := check runQUIC(root, ent, clk, cert, pool, now, nil)
-	cCNSA := check runQUIC(root, ent, clk, cert, pool, now, []int{tls.SecP384r1MLKEM1024})
-	return root.Stdout().WriteString("quic_default=" + strconv.Itoa(cDef) + " quic_cnsa=" + strconv.Itoa(cCNSA) + "\n")
+	c768 := check runQUIC(root, ent, clk, cert, pool, now, []int{tls.X25519MLKEM768})
+	return root.Stdout().WriteString("quic_default=" + strconv.Itoa(cDef) + " quic_x25519mlkem=" + strconv.Itoa(c768) + "\n")
 }

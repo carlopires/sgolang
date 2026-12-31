@@ -3,6 +3,10 @@
  "clauses": [
   "SGO-STD-041"
  ],
+ "lab_args": [
+  "-quota",
+  "500000000"
+ ],
  "exit": 0,
  "sweep": {
   "seeds": "0..7",

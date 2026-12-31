@@ -115,9 +115,9 @@ func runQUICHandshakePair(cCfg Config, sCfg ServerConfig, cTP, sTP []byte) (*QUI
 }
 
 func TestQUICHandshake(t *sgo.T) error {
-	d := make([]byte, 32)
-	d[31] = 29
-	priv := x509.PrivateKey{Algorithm: x509.ECDSA, Curve: "P-256", Key: d}
+	d := make([]byte, 48)
+	d[47] = 29
+	priv := x509.PrivateKey{Algorithm: x509.ECDSA, Curve: "P-384", Key: d}
 	pub := check priv.Public()
 	tmpl := &x509.Certificate{
 		SerialNumber: []byte{1},
@@ -136,7 +136,7 @@ func TestQUICHandshake(t *sgo.T) error {
 	cTP := []byte{0x04, 0x02, 0x40, 0x64}
 	sTP := []byte{0x04, 0x02, 0x40, 0xc8}
 
-	// Default negotiation must select X25519MLKEM768.
+	// Default negotiation must select SecP384r1MLKEM1024 and TLS_AES_256_GCM_SHA384.
 	cli, srv := check runQUICHandshakePair(
 		Config{ServerName: "quic.example.test", RootCAs: roots, Time: 1750000000, NextProtos: []string{"h3"}},
 		ServerConfig{Certificates: []Certificate{{Certificate: [][]byte{der}, PrivateKey: priv}}, NextProtos: []string{"h3"}},
@@ -151,12 +151,15 @@ func TestQUICHandshake(t *sgo.T) error {
 	if string(cli.PeerTransportParameters()) != string(sTP) || string(srv.PeerTransportParameters()) != string(cTP) {
 		return errors.New("QUIC transport parameters mismatch")
 	}
-	if cli.CurveID() != X25519MLKEM768 || srv.CurveID() != X25519MLKEM768 {
-		return errors.New("expected default X25519MLKEM768 negotiation")
+	if cli.CurveID() != SecP384r1MLKEM1024 || srv.CurveID() != SecP384r1MLKEM1024 {
+		return errors.New("expected default SecP384r1MLKEM1024 negotiation")
+	}
+	if cli.CipherSuite() != TLS_AES_256_GCM_SHA384 || srv.CipherSuite() != TLS_AES_256_GCM_SHA384 {
+		return errors.New("expected default TLS_AES_256_GCM_SHA384 negotiation")
 	}
 
-	// Verify explicit groups: SecP384r1MLKEM1024, MLKEM1024, CurveP384, X25519.
-	for _, grp := range []int{SecP384r1MLKEM1024, MLKEM1024, CurveP384, X25519} {
+	// Verify explicit groups: X25519MLKEM768, MLKEM1024, CurveP384, X25519.
+	for _, grp := range []int{X25519MLKEM768, MLKEM1024, CurveP384, X25519} {
 		c2, s2 := check runQUICHandshakePair(
 			Config{ServerName: "quic.example.test", RootCAs: roots, Time: 1750000000, NextProtos: []string{"h3"}, CurvePreferences: []int{grp}},
 			ServerConfig{Certificates: []Certificate{{Certificate: [][]byte{der}, PrivateKey: priv}}, NextProtos: []string{"h3"}, CurvePreferences: []int{grp}},
@@ -167,15 +170,24 @@ func TestQUICHandshake(t *sgo.T) error {
 		}
 	}
 
-	// Verify HelloRetryRequest group upgrade: client sends X25519MLKEM768+X25519 key shares,
-	// server requires SecP384r1MLKEM1024 -> HRR -> succeeds with SecP384r1MLKEM1024!
+	// Verify HelloRetryRequest group negotiation: client sends SecP384r1MLKEM1024+CurveP384 key shares,
+	// server requires X25519MLKEM768 -> HRR -> succeeds with X25519MLKEM768.
 	c3, s3 := check runQUICHandshakePair(
 		Config{ServerName: "quic.example.test", RootCAs: roots, Time: 1750000000, NextProtos: []string{"h3"}},
-		ServerConfig{Certificates: []Certificate{{Certificate: [][]byte{der}, PrivateKey: priv}}, NextProtos: []string{"h3"}, CurvePreferences: []int{SecP384r1MLKEM1024}},
+		ServerConfig{Certificates: []Certificate{{Certificate: [][]byte{der}, PrivateKey: priv}}, NextProtos: []string{"h3"}, CurvePreferences: []int{X25519MLKEM768}},
 		cTP, sTP,
 	)
-	if c3.CurveID() != SecP384r1MLKEM1024 || s3.CurveID() != SecP384r1MLKEM1024 {
-		return errors.New("HRR PQ upgrade mismatch")
+	if c3.CurveID() != X25519MLKEM768 || s3.CurveID() != X25519MLKEM768 {
+		return errors.New("HRR PQ negotiation mismatch")
+	}
+
+	// Verify classical-X25519-only client is rejected by default server.
+	if _, _, err := runQUICHandshakePair(
+		Config{ServerName: "quic.example.test", RootCAs: roots, Time: 1750000000, NextProtos: []string{"h3"}, CurvePreferences: []int{X25519}},
+		ServerConfig{Certificates: []Certificate{{Certificate: [][]byte{der}, PrivateKey: priv}}, NextProtos: []string{"h3"}},
+		cTP, sTP,
+	); err == nil {
+		return errors.New("expected default server to reject classical-X25519-only client")
 	}
 	return nil
 }

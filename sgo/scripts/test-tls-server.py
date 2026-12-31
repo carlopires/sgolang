@@ -432,7 +432,7 @@ func main(root *sgo.Context) error {
 			check io.WriteString(cli, "sgo-self")
 			got := check cli.Read(256)
 			_ = cli.Close()
-			if got != "sni=ed25519.test alpn=acme-tls/1 suite=TLS_CHACHA20_POLY1305_SHA256 curve=4588 msg=sgo-self" {
+			if got != "sni=ed25519.test alpn=acme-tls/1 suite=TLS_CHACHA20_POLY1305_SHA256 curve=4589 msg=sgo-self" {
 				return sgo.NewError("sgo-to-sgo tls mismatch: " + got)
 			}
 		}
@@ -503,22 +503,22 @@ func main() {
 	}
 
 	// 1. Dynamic SNI CertSelector: ECDSA P-256, ECDSA P-384, Ed25519 + ALPN.
-	r1, err := dialOnce("p256.test", []string{"http/1.1"}, []tls.CurveID{tls.X25519}, tls.VersionTLS13, tls.VersionTLS13, "m1")
-	if err != nil || !strings.HasPrefix(r1, "sni=p256.test alpn=http/1.1 ") || !strings.HasSuffix(r1, " msg=m1") {
+	r1, err := dialOnce("p256.test", []string{"http/1.1"}, []tls.CurveID{tls.CurveP384}, tls.VersionTLS13, tls.VersionTLS13, "m1")
+	if err != nil || !strings.HasPrefix(r1, "sni=p256.test alpn=http/1.1 suite=TLS_AES_256_GCM_SHA384 ") || !strings.HasSuffix(r1, " msg=m1") {
 		panic(fmt.Sprintf("p256 failed: %q %v", r1, err))
 	}
-	r2, err := dialOnce("p384.test", []string{"acme-tls/1"}, []tls.CurveID{tls.X25519}, tls.VersionTLS13, tls.VersionTLS13, "m2")
-	if err != nil || !strings.HasPrefix(r2, "sni=p384.test alpn=acme-tls/1 ") || !strings.HasSuffix(r2, " msg=m2") {
+	r2, err := dialOnce("p384.test", []string{"acme-tls/1"}, []tls.CurveID{tls.CurveP384}, tls.VersionTLS13, tls.VersionTLS13, "m2")
+	if err != nil || !strings.HasPrefix(r2, "sni=p384.test alpn=acme-tls/1 suite=TLS_AES_256_GCM_SHA384 ") || !strings.HasSuffix(r2, " msg=m2") {
 		panic(fmt.Sprintf("p384 failed: %q %v", r2, err))
 	}
-	r3, err := dialOnce("ed25519.test", []string{"http/1.1"}, []tls.CurveID{tls.X25519}, tls.VersionTLS13, tls.VersionTLS13, "m3")
-	if err != nil || !strings.HasPrefix(r3, "sni=ed25519.test alpn=http/1.1 ") || !strings.HasSuffix(r3, " msg=m3") {
+	r3, err := dialOnce("ed25519.test", []string{"http/1.1"}, []tls.CurveID{tls.CurveP384}, tls.VersionTLS13, tls.VersionTLS13, "m3")
+	if err != nil || !strings.HasPrefix(r3, "sni=ed25519.test alpn=http/1.1 suite=TLS_AES_256_GCM_SHA384 ") || !strings.HasSuffix(r3, " msg=m3") {
 		panic(fmt.Sprintf("ed25519 failed: %q %v", r3, err))
 	}
 
-	// 2. HelloRetryRequest: Go client puts CurveP256 BEFORE X25519 so initial key_share is P-256!
-	r4, err := dialOnce("p256.test", []string{"http/1.1"}, []tls.CurveID{tls.CurveP256, tls.X25519}, tls.VersionTLS13, tls.VersionTLS13, "hrr")
-	if err != nil || !strings.HasSuffix(r4, " curve=29 msg=hrr") {
+	// 2. HelloRetryRequest: Go client puts CurveP256 BEFORE CurveP384 so initial key_share is P-256!
+	r4, err := dialOnce("p256.test", []string{"http/1.1"}, []tls.CurveID{tls.CurveP256, tls.CurveP384}, tls.VersionTLS13, tls.VersionTLS13, "hrr")
+	if err != nil || !strings.HasSuffix(r4, " curve=24 msg=hrr") {
 		panic(fmt.Sprintf("HRR failed: %q %v", r4, err))
 	}
 
@@ -535,13 +535,16 @@ func main() {
 	if err != nil || !strings.HasSuffix(rpq3, " curve=24 msg=p384ecdh") {
 		panic(fmt.Sprintf("CurveP384 failed: %q %v", rpq3, err))
 	}
-	// Default Go 1.26 client must automatically negotiate X25519MLKEM768 with S-Go tls.Server!
+	// Default Go 1.26 client automatically negotiates SecP384r1MLKEM1024 + TLS_AES_256_GCM_SHA384 with S-Go tls.Server!
 	rpqDef, err := dialOnce("p384.test", []string{"http/1.1"}, nil, tls.VersionTLS13, tls.VersionTLS13, "pqdef")
-	if err != nil || !strings.HasSuffix(rpqDef, " curve=4588 msg=pqdef") {
+	if err != nil || !strings.Contains(rpqDef, "suite=TLS_AES_256_GCM_SHA384") || !strings.HasSuffix(rpqDef, " curve=4589 msg=pqdef") {
 		panic(fmt.Sprintf("default PQC failed: %q %v", rpqDef, err))
 	}
 
-	// 3. Rejections: TLS 1.2-only, unsupported ALPN, unknown SNI.
+	// 3. Rejections: classical-X25519-only, TLS 1.2-only, unsupported ALPN, unknown SNI.
+	if _, err := dialOnce("p384.test", []string{"http/1.1"}, []tls.CurveID{tls.X25519}, tls.VersionTLS13, tls.VersionTLS13, "xonly"); err == nil {
+		panic("classical X25519-only client was accepted by default server")
+	}
 	if _, err := dialOnce("p256.test", []string{"http/1.1"}, nil, tls.VersionTLS12, tls.VersionTLS12, "old"); err == nil {
 		panic("TLS 1.2 was accepted")
 	}
@@ -568,8 +571,8 @@ func main() {
 	if err != nil {
 		panic("https get: " + err.Error())
 	}
-	if g1.TLS == nil || g1.TLS.CurveID != tls.X25519MLKEM768 {
-		panic(fmt.Sprintf("https get expected X25519MLKEM768, got %v", g1.TLS))
+	if g1.TLS == nil || g1.TLS.CurveID != tls.SecP384r1MLKEM1024 || g1.TLS.CipherSuite != tls.TLS_AES_256_GCM_SHA384 {
+		panic(fmt.Sprintf("https get expected SecP384r1MLKEM1024 + TLS_AES_256_GCM_SHA384, got %v", g1.TLS))
 	}
 	gb1, _ := io.ReadAll(g1.Body)
 	g1.Body.Close()

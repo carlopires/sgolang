@@ -1486,6 +1486,28 @@
       "blockers": [],
       "commit": "w43",
       "completion_note": "Frozen spec 0.37.0 (D235-D238): added pure-S-Go std/crypto/sha3 (SGO-STD-049) and std/crypto/mlkem (SGO-STD-050, ML-KEM-768 & ML-KEM-1024), constant-time ecdsa.ECDH (SGO-STD-025 v3), and post-quantum hybrid/CNSA 2.0 key exchange (X25519MLKEM768 default, SecP384r1MLKEM1024, MLKEM1024, CurveP384, X25519) across std/crypto/tls (SGO-STD-031 v5) and std/net/quic (SGO-STD-040 v2) with zero TCB expansion. Verified via full EC2 linux/amd64 spot gate and live Go 1.26 interop."
+    },
+    {
+      "id": "W44",
+      "title": "Hardened CNSA 2.0 / USG Dec 30 2026 TLS 1.3 & QUIC defaults",
+      "depends_on": [
+        "W43"
+      ],
+      "risk": "low",
+      "status": "passed",
+      "plan_section": "sgo/docs/w44-plan.md (D239)",
+      "deliverables": [
+        "std/crypto/tls (SGO-STD-031 v6, D239): default client groups [SecP384r1MLKEM1024, X25519MLKEM768, CurveP384], default server groups [SecP384r1MLKEM1024, X25519MLKEM768, MLKEM1024, CurveP384] (classical X25519 & P-256 opt-in only)",
+        "std/crypto/tls default cipher suites [TLS_AES_256_GCM_SHA384, TLS_CHACHA20_POLY1305_SHA256] (128-bit TLS_AES_128_GCM_SHA256 opt-in only) and P-384/P-521/RSA-PSS-384/512 first in signature_algorithms",
+        "Updated Go 1.26 interop, QUIC/HTTP/3, and deterministic lab replay tests, spec 0.38.0 freeze, and full EC2 linux/amd64 spot gate"
+      ],
+      "acceptance_case_ids": [],
+      "evidence": [
+        "sgo/evidence/w44/README.md"
+      ],
+      "blockers": [],
+      "commit": "w44",
+      "completion_note": "Frozen spec 0.38.0 (D239): tightened std/crypto/tls (SGO-STD-031 v6) defaults across TCP TLS 1.3, QUIC v1, and HTTP/3 to remove classical X25519 and 128-bit TLS_AES_128_GCM_SHA256 from defaults, promote SecP384r1MLKEM1024 and TLS_AES_256_GCM_SHA384 to first preference, and prioritize P-384/P-521/RSA-PSS-384/512 signature schemes with zero TCB expansion. Verified via full 47-step EC2 linux/amd64 spot gate."
     }
   ],
   "language_policy": "One specification-defined S-Go language; no Go compatibility path. Bare go rejected; explicit nursery capabilities; missing contracts rejected transitively. Host/reference tools are external build dependencies.",

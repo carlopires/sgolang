@@ -47,10 +47,10 @@ type ServerConfig struct {
 	// NextProtos lists the ALPN protocols supported by the server, in preference order.
 	NextProtos []string
 	// CipherSuites lists the TLS 1.3 cipher suite IDs supported, in preference order; empty
-	// offers TLS_AES_128_GCM_SHA256, TLS_CHACHA20_POLY1305_SHA256, TLS_AES_256_GCM_SHA384.
+	// offers TLS_AES_256_GCM_SHA384, TLS_CHACHA20_POLY1305_SHA256.
 	CipherSuites []int
 	// CurvePreferences lists the TLS 1.3 key exchange group IDs accepted, in preference order;
-	// empty accepts X25519MLKEM768, SecP384r1MLKEM1024, X25519, CurveP384.
+	// empty accepts SecP384r1MLKEM1024, X25519MLKEM768, MLKEM1024, CurveP384.
 	CurvePreferences []int
 }
 
@@ -420,7 +420,7 @@ func Server(c *sgo.Conn, ent *sgo.Entropy, cfg ServerConfig) (*Conn, error) {
 	}
 	pref := []suite{}
 	if len(cfg.CipherSuites) == 0 {
-		pref = suites()
+		pref = defaultSuites()
 	} else {
 		for i := 0; i < len(cfg.CipherSuites); i++ {
 			s, ok := suiteByID(cfg.CipherSuites[i])

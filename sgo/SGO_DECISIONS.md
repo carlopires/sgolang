@@ -1820,3 +1820,14 @@ Context: `std/crypto/tls` previously offered only classical X25519 (`0x001d`), e
 Context: Post-quantum `ClientHello` (~1.4 KiB for `X25519MLKEM768`, ~1.85 KiB for `SecP384r1MLKEM1024`) and `ServerHello` (~1.2–1.7 KiB) exceed a single 1,200-byte QUIC Initial UDP datagram and require clean multi-packet Initial `CRYPTO` framing, out-of-order reassembly, and PTO loss recovery without storing `*sgo.Entropy` in `tls.QUICConn` struct fields.
 
 **Decision.** Pre-draw lightweight ephemeral key-exchange seeds in `tls.QUICClient` and `tls.QUICServer` (computing expensive ML-KEM / ECDH operations only for the selected group, including after HelloRetryRequest), amend `SGO-STD-040` (v2) to expose `(quic.Conn).CurveID() int`, and verify multi-packet Initial PQC handshakes (`X25519MLKEM768` and `SecP384r1MLKEM1024`) across deterministic lab replay (`std-quic-pqc`), live IPv4/IPv6 UDP QUIC & HTTP/3, and packet-loss PTO recovery (`test-quic-h3.py`).
+
+## D239 — Hardened CNSA 2.0 / USG Dec 30 2026 TLS 1.3 & QUIC defaults (`std/crypto/tls`) · APPROVED 2026-12-31 (user)
+
+Context: The December 30, 2026 USG Follow-Up Joint Statement on Post-Quantum Cryptography (NSA/CISA/NIST/ODNI/ONCD, Article 4687735) specifically calls for accelerated migration off prime-field elliptic curves other than P-384 and P-521 (explicitly including P-256, X25519, and Ed25519), while CNSA 2.0 requires 256-bit symmetric ciphers with SHA-384 (`TLS_AES_256_GCM_SHA384`). In spec `0.37.0`, `std/crypto/tls` still included classical `X25519` and 128-bit `TLS_AES_128_GCM_SHA256` in its defaults and placed `X25519MLKEM768` ahead of `SecP384r1MLKEM1024`.
+
+**Decision.** Amend `SGO-STD-031` (v6, spec `0.38.0`, zero TCB changes) so `std/crypto/tls` enforces CNSA-aligned post-quantum defaults out of the box:
+1. Default client `CurvePreferences`: `[SecP384r1MLKEM1024, X25519MLKEM768, CurveP384]` (emits `SecP384r1MLKEM1024` + `CurveP384` initial key shares — 1-RTT `SecP384r1MLKEM1024` against S-Go/CNSA peers, HRR `X25519MLKEM768` against browser-ecosystem servers, 1-RTT `CurveP384` against classical servers, zero classical `X25519` or `P-256`).
+2. Default server `CurvePreferences`: `[SecP384r1MLKEM1024, X25519MLKEM768, MLKEM1024, CurveP384]` (rejects classical `X25519`-only and `P-256`-only clients by default while preserving 1-RTT `X25519MLKEM768` for browsers/Go 1.26 and HRR `CurveP384` for classical clients).
+3. Default `CipherSuites`: `[TLS_AES_256_GCM_SHA384, TLS_CHACHA20_POLY1305_SHA256]` (omits 128-bit `TLS_AES_128_GCM_SHA256` unless explicitly opted in).
+4. Client `signature_algorithms` prefers ECDSA P-384/P-521 and SHA-384/512 RSA-PSS ahead of P-256/Ed25519/RSA-SHA256 while retaining public WebPKI verification compatibility.
+Legacy curves (`X25519`, `CurveP256`, `SecP256r1MLKEM768`) and `TLS_AES_128_GCM_SHA256` remain explicitly opt-in via `Config`/`ServerConfig`.

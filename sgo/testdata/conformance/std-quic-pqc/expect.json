@@ -12,10 +12,10 @@
   "500000000"
  ],
  "exit": 0,
- "stdout": "quic_default=4588 quic_cnsa=4589\n",
+ "stdout": "quic_default=4589 quic_x25519mlkem=4588\n",
  "lab_checks": [
   "repeat",
   "replay"
  ],
- "note": "D238: deterministic lab QUIC v1 multi-packet Initial handshakes over X25519MLKEM768 (default) and SecP384r1MLKEM1024."
+ "note": "D238/D239: deterministic lab QUIC v1 multi-packet Initial handshakes over SecP384r1MLKEM1024 (default) and X25519MLKEM768."
 }

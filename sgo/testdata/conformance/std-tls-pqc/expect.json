@@ -13,10 +13,10 @@
   "500000000"
  ],
  "exit": 0,
- "stdout": "default=4588 secp384mlkem=4589 mlkem1024=514 p384=24 x25519=29 hrr=4589\n",
+ "stdout": "default=4589 x25519mlkem=4588 mlkem1024=514 p384=24 x25519=29 hrr=4588\n",
  "lab_checks": [
   "repeat",
   "replay"
  ],
- "note": "D237/D238: deterministic lab TLS 1.3 handshake verification across X25519MLKEM768 (default), SecP384r1MLKEM1024, MLKEM1024, CurveP384, X25519, and HelloRetryRequest upgrade to SecP384r1MLKEM1024."
+ "note": "D237/D238/D239: deterministic lab TLS 1.3 handshake verification across SecP384r1MLKEM1024 (default), X25519MLKEM768, MLKEM1024, CurveP384, X25519, and HelloRetryRequest negotiation to X25519MLKEM768."
 }

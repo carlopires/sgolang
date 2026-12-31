@@ -1,4 +1,4 @@
 module example.com/net-udp-undeclared-send
 
-sgo 0.37.0
+sgo 0.38.0
 grant listen udp:127.0.0.1:*

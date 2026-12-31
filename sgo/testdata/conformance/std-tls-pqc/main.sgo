@@ -77,15 +77,15 @@ func main(root *sgo.Context) error {
 	cert := tls.Certificate{Certificate: [][]byte{der}, PrivateKey: priv}
 
 	gDef := check runCase(root, ent, cert, pool, now, nil, nil)
-	g384PQ := check runCase(root, ent, cert, pool, now, []int{tls.SecP384r1MLKEM1024}, []int{tls.SecP384r1MLKEM1024})
+	g768PQ := check runCase(root, ent, cert, pool, now, []int{tls.X25519MLKEM768}, []int{tls.X25519MLKEM768})
 	gPure := check runCase(root, ent, cert, pool, now, []int{tls.MLKEM1024}, []int{tls.MLKEM1024})
 	gP384 := check runCase(root, ent, cert, pool, now, []int{tls.CurveP384}, []int{tls.CurveP384})
 	gX := check runCase(root, ent, cert, pool, now, []int{tls.X25519}, []int{tls.X25519})
-	gHRR := check runCase(root, ent, cert, pool, now, nil, []int{tls.SecP384r1MLKEM1024})
+	gHRR := check runCase(root, ent, cert, pool, now, nil, []int{tls.X25519MLKEM768})
 
 	return root.Stdout().WriteString(
 		"default=" + strconv.Itoa(gDef) +
-			" secp384mlkem=" + strconv.Itoa(g384PQ) +
+			" x25519mlkem=" + strconv.Itoa(g768PQ) +
 			" mlkem1024=" + strconv.Itoa(gPure) +
 			" p384=" + strconv.Itoa(gP384) +
 			" x25519=" + strconv.Itoa(gX) +

@@ -108,7 +108,7 @@ def main():
             sys.exit("gen-lab-tls: the Go server's flight is not deterministic")
         src = fill(ca, ch, sf, fin, app)
         r = lab_run(a.sgo, src, work)
-        want = "handshake TLS_AES_128_GCM_SHA256, read hello from go\n"
+        want = "handshake TLS_AES_256_GCM_SHA384, read hello from go\n"
         if r.returncode != 0 or r.stdout != want:
             sys.exit(f"gen-lab-tls: replay: exit {r.returncode}, stdout {r.stdout!r}, stderr {r.stderr[-600:]!r}")
         mod = SGOMOD % VERSION

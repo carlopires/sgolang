@@ -1,6 +1,6 @@
 module example.com/net-grant-host-wildcard
 
-sgo 0.37.0
+sgo 0.38.0
 grant connect *.example.com:443
 grant connect *:8443
 grant connect api.other.test:*

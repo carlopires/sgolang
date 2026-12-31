@@ -32,9 +32,16 @@ type suite struct {
 
 func suites() []suite {
 	return []suite{
-		suite{id: 0x1301, keyLen: 16, hash: hashSHA256, name: "TLS_AES_128_GCM_SHA256"},
-		suite{id: 0x1303, keyLen: 32, hash: hashSHA256, name: "TLS_CHACHA20_POLY1305_SHA256"},
 		suite{id: 0x1302, keyLen: 32, hash: hashSHA384, name: "TLS_AES_256_GCM_SHA384"},
+		suite{id: 0x1303, keyLen: 32, hash: hashSHA256, name: "TLS_CHACHA20_POLY1305_SHA256"},
+		suite{id: 0x1301, keyLen: 16, hash: hashSHA256, name: "TLS_AES_128_GCM_SHA256"},
+	}
+}
+
+func defaultSuites() []suite {
+	return []suite{
+		suite{id: 0x1302, keyLen: 32, hash: hashSHA384, name: "TLS_AES_256_GCM_SHA384"},
+		suite{id: 0x1303, keyLen: 32, hash: hashSHA256, name: "TLS_CHACHA20_POLY1305_SHA256"},
 	}
 }
 

@@ -204,33 +204,33 @@ func main(root *sgo.Context) error {
 # client suites, expected client line (prefix), expected server line (prefix) [, client curves]
 CASES = [
     ("ecdsa-p256", "ecdsa256", "", "", [], "tls.test", 0, "",
-     "client: TLS_AES_128_GCM_SHA256 alpn= got=HELLO TLS", 'server: TLS_AES_128_GCM_SHA256 alpn="" got="hello tls\\n"'),
+     "client: TLS_AES_256_GCM_SHA384 alpn= got=HELLO TLS", 'server: TLS_AES_256_GCM_SHA384 alpn="" got="hello tls\\n"'),
     ("ecdsa-p384", "ecdsa384", "", "", [], "tls.test", 0, "",
-     "client: TLS_AES_128_GCM_SHA256 alpn= got=HELLO TLS", "server: TLS_AES_128_GCM_SHA256"),
+     "client: TLS_AES_256_GCM_SHA384 alpn= got=HELLO TLS", "server: TLS_AES_256_GCM_SHA384"),
     ("ed25519", "ed25519", "", "", [], "tls.test", 0, "",
-     "client: TLS_AES_128_GCM_SHA256 alpn= got=HELLO TLS", "server: TLS_AES_128_GCM_SHA256"),
+     "client: TLS_AES_256_GCM_SHA384 alpn= got=HELLO TLS", "server: TLS_AES_256_GCM_SHA384"),
     ("rsa-pss", "rsa", "", "", [], "tls.test", 0, "",
-     "client: TLS_AES_128_GCM_SHA256 alpn= got=HELLO TLS", "server: TLS_AES_128_GCM_SHA256"),
+     "client: TLS_AES_256_GCM_SHA384 alpn= got=HELLO TLS", "server: TLS_AES_256_GCM_SHA384"),
     ("chacha20", "ecdsa256", "", "", [], "tls.test", 0, "0x1303",
      "client: TLS_CHACHA20_POLY1305_SHA256 alpn= got=HELLO TLS", "server: TLS_CHACHA20_POLY1305_SHA256"),
+    ("aes128", "rsa", "", "", [], "tls.test", 0, "0x1301",
+     "client: TLS_AES_128_GCM_SHA256 alpn= got=HELLO TLS", "server: TLS_AES_128_GCM_SHA256"),
     ("aes256", "rsa", "", "", [], "tls.test", 0, "0x1302",
      "client: TLS_AES_256_GCM_SHA384 alpn= got=HELLO TLS", "server: TLS_AES_256_GCM_SHA384"),
     ("alpn", "ecdsa256", "h2,http/1.1", "http/1.1,h2", [], "tls.test", 0, "",
-     "client: TLS_AES_128_GCM_SHA256 alpn=h2 got=HELLO TLS", 'server: TLS_AES_128_GCM_SHA256 alpn="h2"'),
+     "client: TLS_AES_256_GCM_SHA384 alpn=h2 got=HELLO TLS", 'server: TLS_AES_256_GCM_SHA384 alpn="h2"'),
     ("clientauth", "ecdsa256", "", "", ["-clientauth"], "tls.test", 0, "",
-     "client: TLS_AES_128_GCM_SHA256 alpn= got=HELLO TLS", "server: TLS_AES_128_GCM_SHA256"),
+     "client: TLS_AES_256_GCM_SHA384 alpn= got=HELLO TLS", "server: TLS_AES_256_GCM_SHA384"),
     ("big-reply", "ed25519", "", "", ["-big"], "tls.test", 0, "",
-     "client: TLS_AES_128_GCM_SHA256 alpn= got=<102401 bytes>", "server: TLS_AES_128_GCM_SHA256"),
-    ("pqc-x25519mlkem768", "ecdsa384", "", "", ["-curve", "4588"], "tls.test", 0, "",
-     "client: TLS_AES_128_GCM_SHA256 curve=4588 alpn= got=HELLO TLS", "server: TLS_AES_128_GCM_SHA256 curve=0x11ec", ""),
-    ("pqc-secp256mlkem768", "ecdsa256", "", "", ["-curve", "4587"], "tls.test", 0, "",
-     "client: TLS_AES_128_GCM_SHA256 curve=4587 alpn= got=HELLO TLS", "server: TLS_AES_128_GCM_SHA256 curve=0x11eb", "tls.SecP256r1MLKEM768"),
+     "client: TLS_AES_256_GCM_SHA384 alpn= got=<102401 bytes>", "server: TLS_AES_256_GCM_SHA384"),
     ("pqc-secp384mlkem1024", "ecdsa384", "", "", ["-curve", "4589"], "tls.test", 0, "",
-     "client: TLS_AES_128_GCM_SHA256 curve=4589 alpn= got=HELLO TLS", "server: TLS_AES_128_GCM_SHA256 curve=0x11ed", "tls.SecP384r1MLKEM1024"),
-    ("pqc-hrr-secp384mlkem1024", "ecdsa384", "", "", ["-curve", "4589"], "tls.test", 0, "",
-     "client: TLS_AES_128_GCM_SHA256 curve=4589 alpn= got=HELLO TLS", "server: TLS_AES_128_GCM_SHA256 curve=0x11ed", ""),
+     "client: TLS_AES_256_GCM_SHA384 curve=4589 alpn= got=HELLO TLS", "server: TLS_AES_256_GCM_SHA384 curve=0x11ed", ""),
+    ("pqc-hrr-x25519mlkem768", "ecdsa384", "", "", ["-curve", "4588"], "tls.test", 0, "",
+     "client: TLS_AES_256_GCM_SHA384 curve=4588 alpn= got=HELLO TLS", "server: TLS_AES_256_GCM_SHA384 curve=0x11ec", ""),
+    ("pqc-secp256mlkem768", "ecdsa256", "", "", ["-curve", "4587"], "tls.test", 0, "",
+     "client: TLS_AES_256_GCM_SHA384 curve=4587 alpn= got=HELLO TLS", "server: TLS_AES_256_GCM_SHA384 curve=0x11eb", "tls.SecP256r1MLKEM768"),
     ("ecdh-p384", "ecdsa384", "", "", ["-curve", "24"], "tls.test", 0, "",
-     "client: TLS_AES_128_GCM_SHA256 curve=24 alpn= got=HELLO TLS", "server: TLS_AES_128_GCM_SHA256 curve=0x0018", "tls.CurveP384"),
+     "client: TLS_AES_256_GCM_SHA384 curve=24 alpn= got=HELLO TLS", "server: TLS_AES_256_GCM_SHA384 curve=0x0018", ""),
     ("wrong-name", "ecdsa256", "", "", [], "other.test", 0, "",
      "client error: tls: failed to verify certificate: x509: certificate is valid for tls.test, not other.test",
      "server error: remote error: tls: bad certificate"),
@@ -327,7 +327,14 @@ func main(root *sgo.Context) error {
 	if err != nil {
 		return err
 	}
-	cfg := tls.Config{ServerName: "tls.test", RootCAs: x509.NewCertPool(), Time: 0, NextProtos: []string{}, CipherSuites: []int{}}
+	cfg := tls.Config{
+		ServerName:       "tls.test",
+		RootCAs:          x509.NewCertPool(),
+		Time:             0,
+		NextProtos:       []string{},
+		CipherSuites:     []int{tls.TLS_AES_128_GCM_SHA256, tls.TLS_CHACHA20_POLY1305_SHA256, tls.TLS_AES_256_GCM_SHA384},
+		CurvePreferences: []int{tls.X25519},
+	}
 	t, herr := tls.Client(c, root.Entropy(), cfg)
 	_ = t.Close()
 	if herr != nil {
@@ -922,7 +929,11 @@ def sgo_client(cd):
     now = int(open(os.path.join(cd, "now")).read())
     m = os.path.join(cd, "client")
     os.makedirs(m)
-    open(os.path.join(m, "main.sgo"), "w").write(CLIENT % dict(ca=ca, port=PORT, name="tls.test", now=now, alpn="", suites="", curves="", showcurve="false"))
+    open(os.path.join(m, "main.sgo"), "w").write(CLIENT % dict(
+        ca=ca, port=PORT, name="tls.test", now=now, alpn="",
+        suites="tls.TLS_AES_128_GCM_SHA256, tls.TLS_CHACHA20_POLY1305_SHA256, tls.TLS_AES_256_GCM_SHA384",
+        curves="tls.X25519", showcurve="false",
+    ))
     open(os.path.join(m, "sgo.mod"), "w").write(
         "module example.com/tlsclient\n\nsgo %s\ngrant connect 127.0.0.1:%d\ngrant entropy\n" % (VERSION, PORT))
     return [SGO, "run", "."], m
