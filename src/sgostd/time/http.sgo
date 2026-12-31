@@ -1,0 +1,252 @@
+// Copyright 2026 The S-Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+// RFC 9110 section 5.6.7 HTTP-date formatting (IMF-fixdate) and parsing
+// (IMF-fixdate, obsolete RFC 850, and ANSI C asctime) in UTC (SGO-STD-010 v3, D240).
+
+package time
+
+import (
+	"std/errors"
+	"std/strconv"
+)
+
+func httpWeekdayShort(wday int) string {
+	switch wday {
+	case 0:
+		return "Sun"
+	case 1:
+		return "Mon"
+	case 2:
+		return "Tue"
+	case 3:
+		return "Wed"
+	case 4:
+		return "Thu"
+	case 5:
+		return "Fri"
+	case 6:
+		return "Sat"
+	}
+	return "Sun"
+}
+
+func httpMonthShort(month int) string {
+	switch month {
+	case 1:
+		return "Jan"
+	case 2:
+		return "Feb"
+	case 3:
+		return "Mar"
+	case 4:
+		return "Apr"
+	case 5:
+		return "May"
+	case 6:
+		return "Jun"
+	case 7:
+		return "Jul"
+	case 8:
+		return "Aug"
+	case 9:
+		return "Sep"
+	case 10:
+		return "Oct"
+	case 11:
+		return "Nov"
+	case 12:
+		return "Dec"
+	}
+	return "Jan"
+}
+
+func parseHTTPWeekdayShort(s string) (int, bool) {
+	switch s {
+	case "Sun":
+		return 0, true
+	case "Mon":
+		return 1, true
+	case "Tue":
+		return 2, true
+	case "Wed":
+		return 3, true
+	case "Thu":
+		return 4, true
+	case "Fri":
+		return 5, true
+	case "Sat":
+		return 6, true
+	}
+	return 0, false
+}
+
+func parseHTTPWeekdayLong(s string) (int, bool) {
+	switch s {
+	case "Sunday":
+		return 0, true
+	case "Monday":
+		return 1, true
+	case "Tuesday":
+		return 2, true
+	case "Wednesday":
+		return 3, true
+	case "Thursday":
+		return 4, true
+	case "Friday":
+		return 5, true
+	case "Saturday":
+		return 6, true
+	}
+	return 0, false
+}
+
+func parseHTTPMonthShort(s string) (int, bool) {
+	switch s {
+	case "Jan":
+		return 1, true
+	case "Feb":
+		return 2, true
+	case "Mar":
+		return 3, true
+	case "Apr":
+		return 4, true
+	case "May":
+		return 5, true
+	case "Jun":
+		return 6, true
+	case "Jul":
+		return 7, true
+	case "Aug":
+		return 8, true
+	case "Sep":
+		return 9, true
+	case "Oct":
+		return 10, true
+	case "Nov":
+		return 11, true
+	case "Dec":
+		return 12, true
+	}
+	return 0, false
+}
+
+// FormatHTTP formats unixSec as an RFC 9110 section 5.6.7 IMF-fixdate in GMT
+// (for example, "Thu, 31 Dec 2026 10:17:01 GMT"), matching Go's http.TimeFormat.
+func FormatHTTP(unixSec int) string {
+	year, month, day, hour, minute, sec, wday := UnixDate(unixSec)
+	b := make([]byte, 0, 32)
+	b = append(b, httpWeekdayShort(wday)...)
+	b = append(b, ',', ' ')
+	b = appendZeroPad(b, day, 2)
+	b = append(b, ' ')
+	b = append(b, httpMonthShort(month)...)
+	b = append(b, ' ')
+	b = appendZeroPad(b, year, 4)
+	b = append(b, ' ')
+	b = appendZeroPad(b, hour, 2)
+	b = append(b, ':')
+	b = appendZeroPad(b, minute, 2)
+	b = append(b, ':')
+	b = appendZeroPad(b, sec, 2)
+	b = append(b, " GMT"...)
+	return string(b)
+}
+
+func invalidHTTPDate(orig string) error {
+	return errors.New("time: invalid HTTP-date " + strconv.QuoteToASCII(orig))
+}
+
+func parseHTTPHMS(s string) (int, int, int, bool) {
+	if len(s) != 8 || s[2] != ':' || s[5] != ':' {
+		return 0, 0, 0, false
+	}
+	h, ok1 := parseFixedDigits(s[0:2], 0, 23)
+	m, ok2 := parseFixedDigits(s[3:5], 0, 59)
+	sec, ok3 := parseFixedDigits(s[6:8], 0, 59)
+	if !ok1 || !ok2 || !ok3 {
+		return 0, 0, 0, false
+	}
+	return h, m, sec, true
+}
+
+func validateHTTPDate(year, month, day, hour, minute, sec, wday int) (int, bool) {
+	if day < 1 || day > daysInMonth(month, year) {
+		return 0, false
+	}
+	u := DateUnix(year, month, day, hour, minute, sec)
+	_, _, _, _, _, _, actualWday := UnixDate(u)
+	if actualWday != wday {
+		return 0, false
+	}
+	return u, true
+}
+
+// ParseHTTP parses an RFC 9110 section 5.6.7 HTTP-date in any of the three standard formats
+// (IMF-fixdate "Sun, 06 Nov 1994 08:49:37 GMT", RFC 850 "Sunday, 06-Nov-94 08:49:37 GMT",
+// or ANSI C asctime "Sun Nov  6 08:49:37 1994") and returns UTC Unix seconds.
+func ParseHTTP(s string) (int, error) {
+	// 1. IMF-fixdate: "Sun, 06 Nov 1994 08:49:37 GMT" (29 bytes).
+	if len(s) == 29 && s[3] == ',' && s[4] == ' ' && s[7] == ' ' && s[11] == ' ' && s[16] == ' ' && s[25:] == " GMT" {
+		wday, okW := parseHTTPWeekdayShort(s[0:3])
+		day, okD := parseFixedDigits(s[5:7], 1, 31)
+		month, okM := parseHTTPMonthShort(s[8:11])
+		year, okY := parseFixedDigits(s[12:16], 0, 9999)
+		h, mi, sec, okT := parseHTTPHMS(s[17:25])
+		if okW && okD && okM && okY && okT {
+			if u, ok := validateHTTPDate(year, month, day, h, mi, sec, wday); ok {
+				return u, nil
+			}
+		}
+		return 0, invalidHTTPDate(s)
+	}
+
+	// 2. ANSI C asctime: "Sun Nov  6 08:49:37 1994" (24 bytes).
+	if len(s) == 24 && s[3] == ' ' && s[7] == ' ' && s[10] == ' ' && s[19] == ' ' {
+		wday, okW := parseHTTPWeekdayShort(s[0:3])
+		month, okM := parseHTTPMonthShort(s[4:7])
+		dayStr := s[8:10]
+		if dayStr[0] == ' ' {
+			dayStr = dayStr[1:2]
+		}
+		day, okD := parseFixedDigits(dayStr, 1, 31)
+		h, mi, sec, okT := parseHTTPHMS(s[11:19])
+		year, okY := parseFixedDigits(s[20:24], 0, 9999)
+		if okW && okM && okD && okT && okY {
+			if u, ok := validateHTTPDate(year, month, day, h, mi, sec, wday); ok {
+				return u, nil
+			}
+		}
+		return 0, invalidHTTPDate(s)
+	}
+
+	// 3. Obsolete RFC 850: "Sunday, 06-Nov-94 08:49:37 GMT".
+	comma := -1
+	for i := 0; i < len(s); i++ {
+		if s[i] == ',' {
+			comma = i
+			break
+		}
+	}
+	if comma > 0 && len(s) == comma+24 && s[comma+1] == ' ' {
+		rest := s[comma+2:]
+		if rest[2] == '-' && rest[6] == '-' && rest[9] == ' ' && rest[18:] == " GMT" {
+			wday, okW := parseHTTPWeekdayLong(s[:comma])
+			day, okD := parseFixedDigits(rest[0:2], 1, 31)
+			month, okM := parseHTTPMonthShort(rest[3:6])
+			yy, okY := parseFixedDigits(rest[7:9], 0, 99)
+			h, mi, sec, okT := parseHTTPHMS(rest[10:18])
+			if okW && okD && okM && okY && okT {
+				year := 1900 + yy
+				if yy < 69 {
+					year = 2000 + yy
+				}
+				if u, ok := validateHTTPDate(year, month, day, h, mi, sec, wday); ok {
+					return u, nil
+				}
+			}
+		}
+	}
+	return 0, invalidHTTPDate(s)
+}

@@ -1,0 +1,9 @@
+{
+ "kind": "run",
+ "clauses": [
+  "SGO-STD-052"
+ ],
+ "exit": 0,
+ "stdout": "levels_ok=true concat_ok=true reject_ok=true\n",
+ "note": "D242: std/compress/gzip RFC 1951/1952 compression across all levels, concatenated members, DecompressLimit enforcement, and corrupt-input rejection."
+}

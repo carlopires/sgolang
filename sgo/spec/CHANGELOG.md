@@ -2,6 +2,24 @@
 
 Amendments of frozen clauses and version changes of the specification (status rules in `README.md`). Each entry names the clauses whose version changed and why.
 
+## 0.39.0 — 2026-12-31
+
+Pure-S-Go stdlib foundations for production HTTP services and complete CNSA 2.0 post-quantum cryptography (W45; D240–D242) with zero TCB expansion: adds `std/crypto/mldsa` (NIST FIPS 204 ML-DSA-44, ML-DSA-65, and ML-DSA-87), `std/compress/gzip` (RFC 1951/1952 DEFLATE & gzip), `std/io` streaming combinators (`Copy`, `CopyN`, `ReadAll`, `LimitReader`, `TeeReader`), `std/time` RFC 9110 HTTP-date formatting and parsing (`FormatHTTP`, `ParseHTTP`), `std/cli` repeating argument indices (`(*Call).ArgIndices`), and `std/net/http` keep-alive idle timeouts and request caps (`Limits.IdleTimeoutMs`, `Limits.MaxRequests`). Every program valid under 0.38.0 keeps its meaning.
+
+New clauses:
+
+- SGO-STD-051 (v1) — `std/crypto/mldsa`: pure-S-Go NIST FIPS 204 ML-DSA-44, ML-DSA-65, and ML-DSA-87 (`GenerateKey44/65/87`, `NewPrivateKey44/65/87`, `NewPublicKey44/65/87`, `Sign`, `SignDeterministic`, `SignExternalMu`, `SignExternalMuDeterministic`, `Verify`, `VerifyExternalMu`) over `std/crypto/sha3` with explicit `*sgo.Entropy` and constant-time field arithmetic.
+- SGO-STD-052 (v1) — `std/compress/gzip`: pure-S-Go RFC 1952 gzip and RFC 1951 DEFLATE (`Compress`, `CompressLevel`, `Decompress`, `DecompressLimit`, `NoCompression`/`BestSpeed`/`DefaultCompression`/`BestCompression`) with stored, fixed Huffman, and length-limited package-merge dynamic Huffman blocks, LZ77 hash-chain matching, concatenated member support, and bounded decompression limits.
+
+Amended clauses:
+
+- SGO-STD-008 (v3) — `std/io`: adds `Copy`, `CopyN`, `ReadAll(r, max)`, `LimitReader` (`*LimitedReader`), and `TeeReader` (`*Tee`).
+- SGO-STD-010 (v3) — `std/time`: adds RFC 9110 §5.6.7 `FormatHTTP(unixSec int) string` and `ParseHTTP(s string) (int, error)` (IMF-fixdate, obsolete RFC 850, and ANSI C `asctime`).
+- SGO-STD-034 (v4) — `std/net/http`: adds `Limits.IdleTimeoutMs` and `Limits.MaxRequests` to keep-alive connection loops in `ServeConn` and `ServeConnStream`.
+- SGO-STD-044 (v2) — `std/cli`: adds `(*Call).ArgIndices(name string) []int` returning standalone arg indices for repeating `Strings`/`Ints` flags and positional arguments.
+
+Checked via `src/sgostd` package tests (including NIST FIPS 204 CAST and 100-iteration accumulated SHAKE128 vectors for ML-DSA-44/65/87), C2SP Wycheproof ML-DSA verify and deterministic sign-seed suites (`test-std-crypto.py`), bidirectional Go 1.26 `compress/gzip` interop and `net/http` HTTP-date differential checks (`test-std-diff.py`), 6 new conformance fixtures (`std-mldsa-basic`, `std-gzip-basic`, `std-io-copy`, `std-time-http`, `std-cli-argindices`, `std-http-limits`), and the full 47-step EC2 `linux/amd64` spot gate.
+
 ## 0.38.0 — 2026-12-31
 
 Hardened post-quantum and CNSA 2.0 TLS 1.3 / QUIC defaults (W44; D239), aligned with the December 30, 2026 USG Follow-Up Joint Statement on Post-Quantum Cryptography (NSA Article 4687735): removes classical `X25519` (`0x001d`) and 128-bit `TLS_AES_128_GCM_SHA256` (`0x1301`) from `std/crypto/tls` defaults, promotes `SecP384r1MLKEM1024` (`0x11ed`) and `TLS_AES_256_GCM_SHA384` (`0x1302`) to first preference across client, server, and QUIC-TLS handshakes, and reorders client `signature_algorithms` to prefer ECDSA P-384/P-521 and SHA-384/512 RSA-PSS first. Classical `X25519`, `CurveP256`, `SecP256r1MLKEM768`, and `TLS_AES_128_GCM_SHA256` remain available via explicit `CurvePreferences` / `CipherSuites` opt-in for legacy interoperability. Zero TCB changes.

@@ -1,0 +1,541 @@
+// Copyright 2026 The S-Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+// Pure-S-Go RFC 1951 DEFLATE compressor (stored, fixed Huffman, and optimal
+// length-limited dynamic Huffman with LZ77 hash-chain matching).
+
+package gzip
+
+const (
+	windowSize  = 32768
+	minMatchLen = 3
+	maxMatchLen = 258
+	hashBits    = 15
+	hashSize    = 1 << hashBits
+	hashMask    = hashSize - 1
+	maxTokens   = 32768
+)
+
+type bitWriter struct {
+	out   []byte
+	bits  uint64
+	nbits int
+}
+
+func (bw *bitWriter) writeBits(val uint32, n int) {
+	if n == 0 {
+		return
+	}
+	var one uint64 = 1
+	mask := (one << n) - 1
+	bw.bits |= (uint64(val) & mask) << bw.nbits
+	bw.nbits += n
+	for bw.nbits >= 8 {
+		bw.out = append(bw.out, byte(bw.bits&0xff))
+		bw.bits >>= 8
+		bw.nbits -= 8
+	}
+}
+
+func (bw *bitWriter) flushAlign() {
+	if bw.nbits > 0 {
+		bw.out = append(bw.out, byte(bw.bits&0xff))
+		bw.bits = 0
+		bw.nbits = 0
+	}
+}
+
+func (bw *bitWriter) writeStoredBlock(data []byte, final bool) {
+	if final {
+		bw.writeBits(1, 1)
+	} else {
+		bw.writeBits(0, 1)
+	}
+	bw.writeBits(0, 2) // BTYPE = 00
+	bw.flushAlign()
+	n := len(data)
+	nlen := n ^ 0xffff
+	bw.out = append(bw.out,
+		byte(n&0xff), byte((n>>8)&0xff),
+		byte(nlen&0xff), byte((nlen>>8)&0xff),
+	)
+	bw.out = append(bw.out, data...)
+}
+
+type token struct {
+	litOrLen int // 0..255 literal, or 257..285 length symbol
+	lenExtra int // extra value for length symbol
+	distSym  int // 0..29 distance symbol (when litOrLen >= 257)
+	distExt  int // extra value for distance symbol
+}
+
+func lengthCode(length int) (int, int) {
+	lenBase := lenBaseFrozen.Get()
+	for i := 28; i >= 0; i-- {
+		if length >= lenBase[i] {
+			return 257 + i, length - lenBase[i]
+		}
+	}
+	return 257, 0
+}
+
+func distCode(dist int) (int, int) {
+	distBase := distBaseFrozen.Get()
+	for i := 29; i >= 0; i-- {
+		if dist >= distBase[i] {
+			return i, dist - distBase[i]
+		}
+	}
+	return 0, 0
+}
+
+// buildCanonicalCodes computes bit-reversed LSB-first canonical Huffman codes from bit lengths.
+func buildCanonicalCodes(lengths []int) []uint32 {
+	blCount := [maxCodeBits + 1]int{}
+	maxLen := 0
+	for i := 0; i < len(lengths); i++ {
+		l := lengths[i]
+		if l > 0 {
+			blCount[l]++
+			if l > maxLen {
+				maxLen = l
+			}
+		}
+	}
+	nextCode := [maxCodeBits + 1]uint32{}
+	var code uint32 = 0
+	for bits := 1; bits <= maxLen; bits++ {
+		code = (code + uint32(blCount[bits-1])) << 1
+		nextCode[bits] = code
+	}
+	codes := make([]uint32, len(lengths))
+	for i := 0; i < len(lengths); i++ {
+		l := lengths[i]
+		if l > 0 {
+			codes[i] = reverseBits(nextCode[l], l)
+			nextCode[l]++
+		}
+	}
+	return codes
+}
+
+type pmPkg struct {
+	weight int
+	syms   []int
+}
+
+// buildBitLengths computes optimal length-limited Huffman bit lengths (<= maxBits) for freqs
+// using the package-merge algorithm. Zero-frequency symbols receive length 0.
+func buildBitLengths(freqs []int, maxBits int) []int {
+	lens := make([]int, len(freqs))
+	active := []int{}
+	for i := 0; i < len(freqs); i++ {
+		if freqs[i] > 0 {
+			active = append(active, i)
+		}
+	}
+	if len(active) == 0 {
+		return lens
+	}
+	if len(active) == 1 {
+		lens[active[0]] = 1
+		return lens
+	}
+
+	// Sort active symbols by (freq asc, symbol asc).
+	for i := 1; i < len(active); i++ {
+		key := active[i]
+		kf := freqs[key]
+		j := i - 1
+		for j >= 0 && (freqs[active[j]] > kf || (freqs[active[j]] == kf && active[j] > key)) {
+			active[j+1] = active[j]
+			j--
+		}
+		active[j+1] = key
+	}
+
+	leaves := make([]pmPkg, len(active))
+	for i := 0; i < len(active); i++ {
+		s := active[i]
+		leaves[i] = pmPkg{weight: freqs[s], syms: []int{s}}
+	}
+
+	prev := []pmPkg{}
+	for level := 0; level < maxBits; level++ {
+		// Merge leaves and packaged pairs from prev (both already sorted by weight).
+		merged := make([]pmPkg, 0, len(leaves)+len(prev)/2)
+		li := 0
+		pi := 0
+		pairs := len(prev) / 2
+		for li < len(leaves) && pi < pairs {
+			pw := prev[2*pi].weight + prev[2*pi+1].weight
+			if leaves[li].weight <= pw {
+				merged = append(merged, leaves[li])
+				li++
+			} else {
+				combined := make([]int, 0, len(prev[2*pi].syms)+len(prev[2*pi+1].syms))
+				combined = append(combined, prev[2*pi].syms...)
+				combined = append(combined, prev[2*pi+1].syms...)
+				merged = append(merged, pmPkg{weight: pw, syms: combined})
+				pi++
+			}
+		}
+		for li < len(leaves) {
+			merged = append(merged, leaves[li])
+			li++
+		}
+		for pi < pairs {
+			pw := prev[2*pi].weight + prev[2*pi+1].weight
+			combined := make([]int, 0, len(prev[2*pi].syms)+len(prev[2*pi+1].syms))
+			combined = append(combined, prev[2*pi].syms...)
+			combined = append(combined, prev[2*pi+1].syms...)
+			merged = append(merged, pmPkg{weight: pw, syms: combined})
+			pi++
+		}
+		prev = merged
+	}
+
+	take := 2*len(active) - 2
+	if take > len(prev) {
+		take = len(prev)
+	}
+	for i := 0; i < take; i++ {
+		syms := prev[i].syms
+		for j := 0; j < len(syms); j++ {
+			lens[syms[j]]++
+		}
+	}
+	return lens
+}
+
+type clToken struct {
+	sym   int
+	extra int
+	ebits int
+}
+
+func encodeCodeLengths(lengths []int) ([]clToken, []int) {
+	out := []clToken{}
+	freqs := make([]int, 19)
+	i := 0
+	for i < len(lengths) {
+		v := lengths[i]
+		run := 1
+		for i+run < len(lengths) && lengths[i+run] == v {
+			run++
+		}
+		origRun := run
+		if v == 0 {
+			for run >= 11 {
+				cnt := run
+				if cnt > 138 {
+					cnt = 138
+				}
+				out = append(out, clToken{sym: 18, extra: cnt - 11, ebits: 7})
+				freqs[18]++
+				run -= cnt
+			}
+			for run >= 3 {
+				cnt := run
+				if cnt > 10 {
+					cnt = 10
+				}
+				out = append(out, clToken{sym: 17, extra: cnt - 3, ebits: 3})
+				freqs[17]++
+				run -= cnt
+			}
+			for run > 0 {
+				out = append(out, clToken{sym: 0})
+				freqs[0]++
+				run--
+			}
+		} else {
+			out = append(out, clToken{sym: v})
+			freqs[v]++
+			run--
+			for run >= 3 {
+				cnt := run
+				if cnt > 6 {
+					cnt = 6
+				}
+				out = append(out, clToken{sym: 16, extra: cnt - 3, ebits: 2})
+				freqs[16]++
+				run -= cnt
+			}
+			for run > 0 {
+				out = append(out, clToken{sym: v})
+				freqs[v]++
+				run--
+			}
+		}
+		i += origRun
+	}
+	return out, freqs
+}
+
+func tokenBitCost(litFreqs, distFreqs, litLens, distLens []int) int {
+	lenExtra := lenExtraFrozen.Get()
+	distExtra := distExtraFrozen.Get()
+	bits := 0
+	for i := 0; i < len(litFreqs); i++ {
+		if litFreqs[i] > 0 {
+			eb := 0
+			if i >= 257 && i <= 285 {
+				eb = lenExtra[i-257]
+			}
+			bits += litFreqs[i] * (litLens[i] + eb)
+		}
+	}
+	for i := 0; i < len(distFreqs); i++ {
+		if distFreqs[i] > 0 {
+			bits += distFreqs[i] * (distLens[i] + distExtra[i])
+		}
+	}
+	return bits
+}
+
+func writeHuffmanTokens(bw *bitWriter, toks []token, litCodes, distCodes []uint32, litLens, distLens []int) {
+	lenExtra := lenExtraFrozen.Get()
+	distExtra := distExtraFrozen.Get()
+	for i := 0; i < len(toks); i++ {
+		tk := toks[i]
+		bw.writeBits(litCodes[tk.litOrLen], litLens[tk.litOrLen])
+		if tk.litOrLen >= 257 {
+			lIdx := tk.litOrLen - 257
+			if lenExtra[lIdx] > 0 {
+				bw.writeBits(uint32(tk.lenExtra), lenExtra[lIdx])
+			}
+			bw.writeBits(distCodes[tk.distSym], distLens[tk.distSym])
+			if distExtra[tk.distSym] > 0 {
+				bw.writeBits(uint32(tk.distExt), distExtra[tk.distSym])
+			}
+		}
+	}
+	bw.writeBits(litCodes[256], litLens[256])
+}
+
+func emitBestBlock(bw *bitWriter, raw []byte, toks []token, litFreqs, distFreqs []int, final bool) {
+	litFreqs[256] = 1
+
+	// 1. Stored block bit cost (upper-bound worst-case alignment padding = 7 bits).
+	storedBits := 3 + 7 + 32 + len(raw)*8
+
+	// 2. Fixed Huffman bit cost.
+	fixLitLens := fixedLitLens()
+	fixDistLens := fixedDistLens()
+	fixedBits := 3 + tokenBitCost(litFreqs, distFreqs, fixLitLens, fixDistLens)
+
+	// 3. Dynamic Huffman bit cost.
+	dynLitLens := buildBitLengths(litFreqs, maxCodeBits)
+	dynDistLens := buildBitLengths(distFreqs, maxCodeBits)
+
+	hlit := 286
+	for hlit > 257 && dynLitLens[hlit-1] == 0 {
+		hlit--
+	}
+	hdist := 30
+	for hdist > 1 && dynDistLens[hdist-1] == 0 {
+		hdist--
+	}
+	combined := make([]int, 0, hlit+hdist)
+	combined = append(combined, dynLitLens[:hlit]...)
+	combined = append(combined, dynDistLens[:hdist]...)
+	clToks, clFreqs := encodeCodeLengths(combined)
+	clLens := buildBitLengths(clFreqs, 7)
+
+	clOrder := clOrderFrozen.Get()
+	hclen := 19
+	for hclen > 4 && clLens[clOrder[hclen-1]] == 0 {
+		hclen--
+	}
+	dynHdrBits := 3 + 5 + 5 + 4 + hclen*3
+	for i := 0; i < len(clToks); i++ {
+		dynHdrBits += clLens[clToks[i].sym] + clToks[i].ebits
+	}
+	dynBits := dynHdrBits + tokenBitCost(litFreqs, distFreqs, dynLitLens, dynDistLens)
+
+	// Pick smallest representation (note: stored block only supports up to 65535 raw bytes).
+	if len(raw) <= 65535 && storedBits <= fixedBits && storedBits <= dynBits {
+		bw.writeStoredBlock(raw, final)
+		return
+	}
+
+	var bf uint32 = 0
+	if final {
+		bf = 1
+	}
+	if fixedBits <= dynBits {
+		bw.writeBits(bf, 1)
+		bw.writeBits(1, 2) // BTYPE = 01 (fixed)
+		writeHuffmanTokens(bw, toks, buildCanonicalCodes(fixLitLens), buildCanonicalCodes(fixDistLens), fixLitLens, fixDistLens)
+		return
+	}
+
+	bw.writeBits(bf, 1)
+	bw.writeBits(2, 2) // BTYPE = 10 (dynamic)
+	bw.writeBits(uint32(hlit-257), 5)
+	bw.writeBits(uint32(hdist-1), 5)
+	bw.writeBits(uint32(hclen-4), 4)
+	for i := 0; i < hclen; i++ {
+		bw.writeBits(uint32(clLens[clOrder[i]]), 3)
+	}
+	clCodes := buildCanonicalCodes(clLens)
+	for i := 0; i < len(clToks); i++ {
+		ct := clToks[i]
+		bw.writeBits(clCodes[ct.sym], clLens[ct.sym])
+		if ct.ebits > 0 {
+			bw.writeBits(uint32(ct.extra), ct.ebits)
+		}
+	}
+	writeHuffmanTokens(bw, toks, buildCanonicalCodes(dynLitLens), buildCanonicalCodes(dynDistLens), dynLitLens, dynDistLens)
+}
+
+func hash3(src []byte, pos int) int {
+	v := (uint32(src[pos]) << 16) | (uint32(src[pos+1]) << 8) | uint32(src[pos+2])
+	// Knuth multiplicative hash on 24-bit trigram.
+	h := ((uint64(v) * 2654435761) >> (32 - hashBits)) & hashMask
+	return int(h)
+}
+
+func findBestMatch(src []byte, pos int, head, prev []int, maxChain int) (int, int) {
+	rem := len(src) - pos
+	if rem < minMatchLen {
+		return 0, 0
+	}
+	maxLen := rem
+	if maxLen > maxMatchLen {
+		maxLen = maxMatchLen
+	}
+	h := hash3(src, pos)
+	cand := head[h]
+	bestLen := 0
+	bestDist := 0
+	steps := 0
+	for cand >= 0 && steps < maxChain {
+		dist := pos - cand
+		if dist > windowSize {
+			break
+		}
+		if dist > 0 && src[cand+bestLen] == src[pos+bestLen] {
+			l := 0
+			for l < maxLen && src[cand+l] == src[pos+l] {
+				l++
+			}
+			if l >= minMatchLen && l > bestLen {
+				bestLen = l
+				bestDist = dist
+				if bestLen == maxLen {
+					break
+				}
+			}
+		}
+		cand = prev[cand&(windowSize-1)]
+		steps++
+	}
+	return bestLen, bestDist
+}
+
+func deflateBytes(src []byte, level int) []byte {
+	bw := &bitWriter{out: make([]byte, 0, len(src)/2+32)}
+	if level == NoCompression || len(src) == 0 {
+		if len(src) == 0 {
+			bw.writeStoredBlock(nil, true)
+			bw.flushAlign()
+			return bw.out
+		}
+		for off := 0; off < len(src); off += 65535 {
+			end := off + 65535
+			if end > len(src) {
+				end = len(src)
+			}
+			bw.writeStoredBlock(src[off:end], end == len(src))
+		}
+		bw.flushAlign()
+		return bw.out
+	}
+
+	maxChain := 16
+	lazy := true
+	if level <= 2 {
+		maxChain = 4
+		lazy = false
+	} else if level <= 4 {
+		maxChain = 8
+		lazy = false
+	} else if level >= 8 {
+		maxChain = 64
+		lazy = true
+	}
+
+	head := make([]int, hashSize)
+	for i := 0; i < len(head); i++ {
+		head[i] = -1
+	}
+	prev := make([]int, windowSize)
+	for i := 0; i < len(prev); i++ {
+		prev[i] = -1
+	}
+
+	insertHash := func(p int) {
+		if p+minMatchLen <= len(src) {
+			h := hash3(src, p)
+			prev[p&(windowSize-1)] = head[h]
+			head[h] = p
+		}
+	}
+
+	toks := make([]token, 0, 1024)
+	litFreqs := make([]int, 286)
+	distFreqs := make([]int, 30)
+	blockStart := 0
+
+	pos := 0
+	for pos < len(src) {
+		bestLen, bestDist := findBestMatch(src, pos, head, prev, maxChain)
+		insertHash(pos)
+
+		// Optional lazy evaluation: check if pos+1 gives a strictly longer match.
+		if lazy && bestLen >= minMatchLen && bestLen < 64 && pos+1+minMatchLen <= len(src) {
+			nextLen, _ := findBestMatch(src, pos+1, head, prev, maxChain/2)
+			if nextLen > bestLen {
+				bestLen = 0
+			}
+		}
+
+		if bestLen >= minMatchLen {
+			lSym, lExt := lengthCode(bestLen)
+			dSym, dExt := distCode(bestDist)
+			toks = append(toks, token{litOrLen: lSym, lenExtra: lExt, distSym: dSym, distExt: dExt})
+			litFreqs[lSym]++
+			distFreqs[dSym]++
+			for k := 1; k < bestLen; k++ {
+				insertHash(pos + k)
+			}
+			pos += bestLen
+		} else {
+			lit := int(src[pos])
+			toks = append(toks, token{litOrLen: lit})
+			litFreqs[lit]++
+			pos++
+		}
+
+		if len(toks) >= maxTokens || pos-blockStart >= 65000 {
+			emitBestBlock(bw, src[blockStart:pos], toks, litFreqs, distFreqs, pos >= len(src))
+			toks = toks[:0]
+			for i := 0; i < len(litFreqs); i++ {
+				litFreqs[i] = 0
+			}
+			for i := 0; i < len(distFreqs); i++ {
+				distFreqs[i] = 0
+			}
+			blockStart = pos
+		}
+	}
+
+	if len(toks) > 0 || blockStart == 0 {
+		emitBestBlock(bw, src[blockStart:], toks, litFreqs, distFreqs, true)
+	}
+	bw.flushAlign()
+	return bw.out
+}

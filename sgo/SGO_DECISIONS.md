@@ -1831,3 +1831,25 @@ Context: The December 30, 2026 USG Follow-Up Joint Statement on Post-Quantum Cry
 3. Default `CipherSuites`: `[TLS_AES_256_GCM_SHA384, TLS_CHACHA20_POLY1305_SHA256]` (omits 128-bit `TLS_AES_128_GCM_SHA256` unless explicitly opted in).
 4. Client `signature_algorithms` prefers ECDSA P-384/P-521 and SHA-384/512 RSA-PSS ahead of P-256/Ed25519/RSA-SHA256 while retaining public WebPKI verification compatibility.
 Legacy curves (`X25519`, `CurveP256`, `SecP256r1MLKEM768`) and `TLS_AES_128_GCM_SHA256` remain explicitly opt-in via `Config`/`ServerConfig`.
+
+## D240 — HTTP server & streaming stdlib ergonomics (`std/cli`, `std/net/http`, `std/io`, `std/time`) · APPROVED 2026-12-31 (user)
+
+Context: Real-world HTTP services and storage servers (such as `unweb-sgo` and `ustore-http`) repeatedly need four small pure-S-Go stdlib capabilities: (1) retrieving all standalone argv indices for repeating path flags (`--data-dir a --data-dir b`) to pair with `root.ArgDir`/`root.OpenArg`, (2) distinguishing keep-alive idle timeouts and max requests per connection from first-request head timeouts on HTTP/1.1 servers, (3) composable `std/io` stream combinators (`Copy`, `CopyN`, `ReadAll` with explicit byte cap, `LimitReader`, `TeeReader`) instead of hand-written read loops, and (4) RFC 9110 §5.6.7 HTTP-date formatting and parsing (`Date`, `Last-Modified`, `If-Modified-Since`, `If-Unmodified-Since`).
+
+**Decision.** With zero TCB expansion (spec `0.39.0`), amend four frozen stdlib clauses:
+1. `SGO-STD-044` (v2, `std/cli`): add `(*Call).ArgIndices(name string) []int` returning the 0-based `args` index of every supplied value in order (`-1` for inline `--flag=value` or comma-split entries; empty slice if unset).
+2. `SGO-STD-034` (v4, `std/net/http`): add `Limits.IdleTimeoutMs` (applied between keep-alive requests when `> 0`, falling back to `ReadTimeoutMs`) and `Limits.MaxRequests` (sending `Connection: close` on the `MaxRequests`-th response when `> 0`) in both `ServeConn` and `ServeConnStream`.
+3. `SGO-STD-008` (v3, `std/io`): add `Copy`, `CopyN`, `ReadAll(r, max)`, `LimitReader` (`*LimitedReader`), and `TeeReader` (`*Tee`), respecting `SGO-RES-006` resource ties.
+4. `SGO-STD-010` (v3, `std/time`): add `FormatHTTP(unixSec int) string` (IMF-fixdate) and `ParseHTTP(s string) (int, error)` (IMF-fixdate, RFC 850 with deterministic `1969..2068` pivot, and ANSI C `asctime`), differentially verified against Go 1.26 `net/http.TimeFormat` / `ParseTime`.
+
+## D241 — `std/crypto/mldsa`: pure-S-Go NIST FIPS 204 ML-DSA-44, ML-DSA-65, and ML-DSA-87 · APPROVED 2026-12-31 (user)
+
+Context: With `std/crypto/sha3` (FIPS 202) and `std/crypto/mlkem` (FIPS 203) in place from W43, adding NIST FIPS 204 ML-DSA completes S-Go's CNSA 2.0 post-quantum cryptographic suite (providing ML-DSA-87 for NIST Category 5 / CNSA 2.0 digital signatures alongside ML-DSA-44 and ML-DSA-65 for ecosystem interop).
+
+**Decision.** Add `SGO-STD-051` (`std/crypto/mldsa`, spec `0.39.0`, zero TCB changes) in pure S-Go over `std/crypto/sha3` with explicit `*sgo.Entropy`, frozen NTT twiddle roots (`sgo.Freeze`), and branchless constant-time field arithmetic (`std/bits`), exporting `GenerateKey44/65/87`, `NewPrivateKey44/65/87`, `NewPublicKey44/65/87`, `Sign`, `SignDeterministic`, `SignExternalMu`, `SignExternalMuDeterministic`, `Verify`, and `VerifyExternalMu`. Verified against NIST ACVP FIPS 204 CAST vectors, 100-iteration accumulated SHAKE128 test vectors for all three parameter sets matching Go 1.27's `crypto/mldsa`, and the official C2SP Wycheproof ML-DSA-44/65/87 verify and deterministic sign-seed suites.
+
+## D242 — `std/compress/gzip`: pure-S-Go RFC 1952 gzip and RFC 1951 DEFLATE · APPROVED 2026-12-31 (user)
+
+Context: HTTP servers (`Content-Encoding: gzip`), object stores, backup tools, and archives universally require standard RFC 1952 gzip / RFC 1951 DEFLATE compression and bounded decompression without adding C dependencies or expanding the TCB.
+
+**Decision.** Add `SGO-STD-052` (`std/compress/gzip`, spec `0.39.0`, zero TCB changes) in pure S-Go over `std/hash/crc32` with frozen lookup tables (`sgo.Freeze`), exporting `Compress`, `CompressLevel`, `Decompress`, `DecompressLimit`, and level constants `NoCompression` (`0`), `BestSpeed` (`1`), `DefaultCompression` (`-1`), and `BestCompression` (`9`). Compression uses 64 KiB blocks with LZ77 hash-chain + lazy matching and optimal length-limited package-merge dynamic Huffman trees (choosing the smallest of stored, fixed Huffman, and dynamic Huffman per block); decompression supports all RFC 1951 block types, optional RFC 1952 header flags (`FEXTRA`, `FNAME`, `FCOMMENT`, `FHCRC`), concatenated multi-member streams, strict CRC32/ISIZE verification, and bounded `DecompressLimit` protection against decompression bombs. Verified bidirectionally against Go 1.26's `compress/gzip`.

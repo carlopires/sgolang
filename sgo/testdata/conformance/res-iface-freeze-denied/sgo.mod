@@ -1,3 +1,3 @@
 module example.com/res-iface-freeze-denied
 
-sgo 0.38.0
+sgo 0.39.0

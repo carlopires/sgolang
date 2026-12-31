@@ -217,3 +217,41 @@ func TestClientDoStreamRequest(t *sgo.T) error {
 	}
 	return nil
 }
+
+type maxReqStreamHandler struct{}
+
+func (maxReqStreamHandler) ServeHTTPStream(task *sgo.Context, w *ResponseWriter, req *StreamRequest) error {
+	w.Header().Set("Content-Length", "2")
+	check w.WriteHeader(StatusOK)
+	return io.WriteString(w, "ok")
+}
+
+type maxReqHandler struct{}
+
+func (maxReqHandler) ServeHTTP(task *sgo.Context, req *Request) (*Response, error) {
+	return TextResponse(StatusOK, "ok"), nil
+}
+
+func TestMaxRequestsAndIdleTimeout(t *sgo.T) error {
+	raw3 := "GET /1 HTTP/1.1\r\nHost: a\r\n\r\n" +
+		"GET /2 HTTP/1.1\r\nHost: a\r\n\r\n" +
+		"GET /3 HTTP/1.1\r\nHost: a\r\n\r\n"
+	lim := DefaultLimits()
+	lim.IdleTimeoutMs = 5000
+	lim.MaxRequests = 2
+
+	// ServeConnStream stops after 2 requests and emits Connection: close on the 2nd.
+	m1 := &memRW{in: raw3, out: ""}
+	check ServeConnStream(t.Context(), m1, maxReqStreamHandler{}, lim)
+	if strings.Count(m1.out, "HTTP/1.1 200 OK") != 2 || strings.Count(m1.out, "Connection: close\r\n") != 1 {
+		return errors.New("ServeConnStream MaxRequests mismatch: " + m1.out)
+	}
+
+	// ServeConn stops after 2 requests and emits Connection: close on the 2nd.
+	m2 := &memRW{in: raw3, out: ""}
+	check ServeConn(t.Context(), m2, maxReqHandler{}, lim)
+	if strings.Count(m2.out, "HTTP/1.1 200 OK") != 2 || strings.Count(m2.out, "Connection: close\r\n") != 1 {
+		return errors.New("ServeConn MaxRequests mismatch: " + m2.out)
+	}
+	return nil
+}

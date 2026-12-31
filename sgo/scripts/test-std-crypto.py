@@ -2054,6 +2054,204 @@ func main(root *sgo.Context) error {
     return True, "mlkem-interop: ML-KEM-768 and ML-KEM-1024 Go<->S-Go round-trips identical"
 
 
+def wyche_mldsa(WP):
+    """Official C2SP Wycheproof ML-DSA-44, ML-DSA-65, and ML-DSA-87 verify and deterministic sign-seed vectors (D241)."""
+    lines = []
+    for lvl in ("44", "65", "87"):
+        vf = os.path.join(WP, f"mldsa_{lvl}_verify_test.json")
+        if not os.path.exists(vf):
+            return False, f"wycheproof mldsa: missing {vf}"
+        data = json.load(open(vf))
+        for g in data["testGroups"]:
+            pk = g["publicKey"]
+            for tv in g["tests"]:
+                valid = "1" if tv["result"] == "valid" else "0"
+                ctx = tv.get("ctx") or ""
+                lines.append(f"verify\t{lvl}\t{tv['tcId']}\t{valid}\t{pk}\t{tv['msg']}\t{tv['sig']}\t{ctx}")
+        sf = os.path.join(WP, f"mldsa_{lvl}_sign_seed_test.json")
+        if not os.path.exists(sf):
+            return False, f"wycheproof mldsa: missing {sf}"
+        data = json.load(open(sf))
+        for g in data["testGroups"]:
+            seed = g["privateSeed"]
+            exp_pk = g["publicKey"] if isinstance(g.get("publicKey"), str) else ""
+            for tv in g["tests"]:
+                if "Randomized" in tv.get("flags", []):
+                    continue
+                valid = "1" if tv["result"] == "valid" else "0"
+                has_msg = "1" if tv.get("msg") is not None else "0"
+                msg = tv.get("msg") or ""
+                ctx = tv.get("ctx") or ""
+                has_mu = "1" if (tv.get("mu") is not None and tv.get("mu") != "") else "0"
+                mu = tv.get("mu") or ""
+                sig = tv.get("sig") or ""
+                lines.append(f"sign\t{lvl}\t{tv['tcId']}\t{valid}\t{seed}\t{exp_pk}\t{has_msg}\t{msg}\t{ctx}\t{has_mu}\t{mu}\t{sig}")
+    sgo_src = r'''package main
+
+import (
+	"sgo"
+	"std/bytes"
+	"std/crypto/mldsa"
+	"std/encoding/hex"
+	"std/strconv"
+	"std/strings"
+)
+
+func unhex(s string) []byte {
+	if s == "" {
+		return []byte{}
+	}
+	b, _ := hex.DecodeString(s)
+	return b
+}
+
+func newPub(lvl string, raw []byte) (*mldsa.PublicKey, error) {
+	switch lvl {
+	case "44":
+		return mldsa.NewPublicKey44(raw)
+	case "65":
+		return mldsa.NewPublicKey65(raw)
+	default:
+		return mldsa.NewPublicKey87(raw)
+	}
+}
+
+func newPriv(lvl string, seed []byte) (*mldsa.PrivateKey, error) {
+	switch lvl {
+	case "44":
+		return mldsa.NewPrivateKey44(seed)
+	case "65":
+		return mldsa.NewPrivateKey65(seed)
+	default:
+		return mldsa.NewPrivateKey87(seed)
+	}
+}
+
+func checkVerify(f []string) bool {
+	lvl := f[1]
+	valid := f[3] == "1"
+	pkBytes := unhex(f[4])
+	pub, err := newPub(lvl, pkBytes)
+	if err != nil {
+		return !valid
+	}
+	if !bytes.Equal(pub.Bytes(), pkBytes) {
+		return false
+	}
+	msg := unhex(f[5])
+	sig := unhex(f[6])
+	ctx := string(unhex(f[7]))
+	verr := mldsa.Verify(pub, msg, sig, ctx)
+	return (verr == nil) == valid
+}
+
+func checkSign(f []string) bool {
+	lvl := f[1]
+	valid := f[3] == "1"
+	seed := unhex(f[4])
+	expPK := f[5]
+	hasMsg := f[6] == "1"
+	msg := unhex(f[7])
+	ctx := string(unhex(f[8]))
+	hasMu := f[9] == "1"
+	mu := unhex(f[10])
+	expSig := unhex(f[11])
+
+	priv, err := newPriv(lvl, seed)
+	if err != nil {
+		return !valid
+	}
+	if expPK != "" && !bytes.Equal(priv.PublicKey().Bytes(), unhex(expPK)) {
+		return false
+	}
+	var sigMsg []byte = nil
+	var sigMu []byte = nil
+	var errMsg error = nil
+	var errMu error = nil
+	if hasMsg {
+		sigMsg, errMsg = priv.SignDeterministic(msg, ctx)
+	}
+	if hasMu {
+		sigMu, errMu = priv.SignExternalMuDeterministic(mu)
+	}
+	if errMsg != nil || errMu != nil {
+		return !valid
+	}
+	if !valid {
+		return false
+	}
+	sig := sigMsg
+	if sig == nil {
+		sig = sigMu
+	}
+	if sigMsg != nil && sigMu != nil && !bytes.Equal(sigMsg, sigMu) {
+		return false
+	}
+	if !bytes.Equal(sig, expSig) {
+		return false
+	}
+	pub := priv.PublicKey()
+	if hasMsg {
+		if verr := mldsa.Verify(pub, msg, sig, ctx); verr != nil {
+			return false
+		}
+	}
+	if hasMu {
+		if verr := mldsa.VerifyExternalMu(pub, mu, sig); verr != nil {
+			return false
+		}
+	}
+	return true
+}
+
+func main(root *sgo.Context) error {
+	in := root.Stdin()
+	total := 0
+	pass := 0
+	bad := ""
+	for {
+		line, err := in.ReadLine(1 << 20)
+		if err != nil {
+			if sgo.IsEOF(err) {
+				break
+			}
+			return err
+		}
+		if line == "" {
+			continue
+		}
+		f := strings.Split(line, "\t")
+		total++
+		ok := false
+		if f[0] == "verify" {
+			ok = checkVerify(f)
+		} else {
+			ok = checkSign(f)
+		}
+		if ok {
+			pass++
+		} else if len(bad) < 200 {
+			bad = bad + " " + f[0] + "-" + f[1] + "#" + f[2]
+		}
+	}
+	return root.Stdout().WriteString("wycheproof mldsa: " + strconv.Itoa(pass) + " of " + strconv.Itoa(total) + " agree" + bad + "\n")
+}
+'''
+    with tempfile.TemporaryDirectory() as d:
+        open(os.path.join(d, "main.sgo"), "w").write(sgo_src)
+        open(os.path.join(d, "sgo.mod"), "w").write(f"module example.com/wpmldsa\n\nsgo {VERSION}\n")
+        exe = os.path.join(d, "wpmldsa")
+        b = subprocess.run([SGO, "build", "-o", exe, "."], cwd=d, capture_output=True, text=True, timeout=600)
+        if b.returncode:
+            return False, "wycheproof mldsa: sgo build failed:\n" + b.stderr[-1500:]
+        r = subprocess.run([exe], input="\n".join(lines) + "\n", capture_output=True, text=True, timeout=900)
+        line = r.stdout.strip()
+        m = re.search(r": (\d+) of (\d+) agree", line)
+        if r.returncode or not m or m.group(1) != m.group(2) or int(m.group(2)) == 0:
+            return False, (line or f"wycheproof mldsa: exit {r.returncode}\n{r.stderr[-1500:]}")
+        return True, line
+
+
 def main():
     seed = 1
     if "--seed" in sys.argv:
@@ -2082,7 +2280,7 @@ def main():
         tail = line.split(" agree", 1)[1] if " agree" in line else ""
         if r.returncode or not m or m.group(1) != m.group(2) or "#" in tail or "base: false" in tail or "test 1: false" in tail:
             failed = True
-    for stage in (mlkem_interop, x509_limbo, x509_roots):
+    for stage in (lambda: wyche_mldsa(WP), mlkem_interop, x509_limbo, x509_roots):
         ok, msg = stage()
         print("test-std-crypto: " + msg)
         if not ok:

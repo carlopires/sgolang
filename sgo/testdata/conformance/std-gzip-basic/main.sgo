@@ -1,0 +1,56 @@
+package main
+
+import (
+	"sgo"
+	"std/bytes"
+	"std/compress/gzip"
+	"std/errors"
+	"std/strings"
+)
+
+func main(root *sgo.Context) error {
+	payload := []byte(strings.Repeat("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n{\"id\":12345,\"ok\":true}\n", 400))
+
+	levels := []int{gzip.NoCompression, gzip.BestSpeed, gzip.DefaultCompression, gzip.BestCompression}
+	for _, lvl := range levels {
+		gz := check gzip.CompressLevel(payload, lvl)
+		if lvl != gzip.NoCompression && len(gz) >= len(payload)/10 {
+			return errors.New("gzip did not compress repetitive payload")
+		}
+		out := check gzip.Decompress(gz)
+		if !bytes.Equal(out, payload) {
+			return errors.New("gzip round-trip mismatch")
+		}
+	}
+
+	// Concatenated two-member gzip stream + DecompressLimit exact boundary.
+	m1 := check gzip.Compress([]byte("first-member;"))
+	m2 := check gzip.CompressLevel([]byte("second-member!"), gzip.BestCompression)
+	combined := append(append([]byte{}, m1...), m2...)
+	joined := check gzip.DecompressLimit(combined, 27)
+	if string(joined) != "first-member;second-member!" {
+		return errors.New("concatenated gzip mismatch")
+	}
+
+	// Rejections: bad level, DecompressLimit overflow, bad magic, flipped CRC32.
+	rejectOK := true
+	if _, err := gzip.CompressLevel(payload, 42); err == nil {
+		rejectOK = false
+	}
+	if _, err := gzip.DecompressLimit(combined, 26); err == nil {
+		rejectOK = false
+	}
+	if _, err := gzip.Decompress([]byte{0x00, 0x00}); err == nil {
+		rejectOK = false
+	}
+	badCRC := append([]byte{}, m1...)
+	badCRC[len(badCRC)-6] = badCRC[len(badCRC)-6] ^ 0x01
+	if _, err := gzip.Decompress(badCRC); err == nil {
+		rejectOK = false
+	}
+	if !rejectOK {
+		return errors.New("expected gzip rejection failed")
+	}
+
+	return root.Stdout().WriteString("levels_ok=true concat_ok=true reject_ok=true\n")
+}

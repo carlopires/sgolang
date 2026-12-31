@@ -1,0 +1,87 @@
+package main
+
+import (
+	"sgo"
+	"std/errors"
+	"std/io"
+	"std/strings"
+)
+
+type chunkReader struct {
+	data  string
+	pos   int
+	chunk int
+}
+
+func (r *chunkReader) Read(limit int) (string, error) {
+	if r.pos >= len(r.data) {
+		return "", io.EOF()
+	}
+	n := r.chunk
+	if n > limit {
+		n = limit
+	}
+	if n > len(r.data)-r.pos {
+		n = len(r.data) - r.pos
+	}
+	s := r.data[r.pos : r.pos+n]
+	r.pos += n
+	return s, nil
+}
+
+type bufWriter struct {
+	b strings.Builder
+}
+
+func (w *bufWriter) Write(s string) (int, error) {
+	return w.b.WriteString(s)
+}
+
+func main(root *sgo.Context) error {
+	srcText := "0123456789abcdefghijklmnopqrstuvwxyz"
+
+	dst1 := &bufWriter{}
+	n1 := check io.Copy(dst1, &chunkReader{data: srcText, chunk: 5})
+	if n1 != len(srcText) || dst1.b.String() != srcText {
+		return errors.New("Copy mismatch")
+	}
+
+	dst2 := &bufWriter{}
+	n2 := check io.CopyN(dst2, &chunkReader{data: srcText, chunk: 4}, 10)
+	if n2 != 10 || dst2.b.String() != "0123456789" {
+		return errors.New("CopyN mismatch")
+	}
+
+	lr := io.LimitReader(&chunkReader{data: srcText, chunk: 7}, 12)
+	all := check io.ReadAll(lr, 12)
+	if all != "0123456789ab" || lr.N != 0 {
+		return errors.New("LimitReader/ReadAll mismatch")
+	}
+
+	mirror := &bufWriter{}
+	dst3 := &bufWriter{}
+	tee := io.TeeReader(&chunkReader{data: srcText, chunk: 6}, mirror)
+	n3 := check io.Copy(dst3, tee)
+	if n3 != len(srcText) || dst3.b.String() != srcText || mirror.b.String() != srcText {
+		return errors.New("TeeReader mismatch")
+	}
+
+	errOK := true
+	if _, err := io.CopyN(&bufWriter{}, &chunkReader{data: "short", chunk: 2}, 10); !io.IsEOF(err) {
+		errOK = false
+	}
+	if _, err := io.CopyN(&bufWriter{}, &chunkReader{data: "x", chunk: 1}, -1); err == nil {
+		errOK = false
+	}
+	if _, err := io.ReadAll(&chunkReader{data: "abcdef", chunk: 2}, 5); err == nil {
+		errOK = false
+	}
+	if _, err := io.ReadAll(&chunkReader{data: "a", chunk: 1}, -1); err == nil {
+		errOK = false
+	}
+	if !errOK {
+		return errors.New("expected error check failed")
+	}
+
+	return root.Stdout().WriteString("copy_ok=true copyn_ok=true readall_ok=true tee_ok=true err_ok=true\n")
+}

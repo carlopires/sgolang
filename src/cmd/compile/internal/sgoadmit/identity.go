@@ -5,7 +5,7 @@ package sgoadmit
 // S-Go identity recorded in every compiled package and verified by importers and the linker
 // (SGO-IMP-002).
 const (
-	SpecVersion     = "0.38.0"
-	AdmissionDigest = "c6f92918af03d0e4"
+	SpecVersion     = "0.39.0"
+	AdmissionDigest = "00c61955b7b3511f"
 	ABI             = "sgo-abi-1" // S-Go ABI identity: lowering of nurseries, failures, checked arithmetic
 )

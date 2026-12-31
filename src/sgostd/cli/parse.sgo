@@ -181,21 +181,34 @@ func (call *Call) setFlag(f Flag, val string, argIdx int) error {
 	if isList(f.Kind) {
 		if !v.set {
 			v.list = []string{}
+			v.argIdxs = []int{}
 		}
-		for _, e := range strings.Split(val, ",") {
+		parts := strings.Split(val, ",")
+		for _, e := range parts {
 			if err := validate(f.Kind, e); err != nil {
 				return fmt.Wrapf(err, "--%s", []any{f.Name})
 			}
 			v.list = append(v.list, e)
+			if len(parts) == 1 {
+				v.argIdxs = append(v.argIdxs, argIdx)
+			} else {
+				v.argIdxs = append(v.argIdxs, -1)
+			}
+		}
+		if len(parts) == 1 {
+			v.argIdx = argIdx
+		} else {
+			v.argIdx = -1
 		}
 	} else {
 		if err := validate(f.Kind, val); err != nil {
 			return fmt.Wrapf(err, "--%s", []any{f.Name})
 		}
 		v.text = val
+		v.argIdx = argIdx
+		v.argIdxs = []int{argIdx}
 	}
 	v.set = true
-	v.argIdx = argIdx
 	call.values[k] = v
 	return nil
 }
@@ -208,12 +221,14 @@ func (cmd *Command) assign(call *Call, pos []posWord) error {
 		v := call.values[k]
 		if isList(a.Kind) {
 			v.list = []string{}
+			v.argIdxs = []int{}
 			for next < len(pos) {
 				if err := validate(a.Kind, pos[next].text); err != nil {
 					return fmt.Wrapf(err, "<%s>", []any{a.Name})
 				}
 				v.list = append(v.list, pos[next].text)
 				v.argIdx = pos[next].argIdx
+				v.argIdxs = append(v.argIdxs, pos[next].argIdx)
 				next++
 				v.set = true
 			}
@@ -223,6 +238,7 @@ func (cmd *Command) assign(call *Call, pos []posWord) error {
 			}
 			v.text = pos[next].text
 			v.argIdx = pos[next].argIdx
+			v.argIdxs = []int{pos[next].argIdx}
 			next++
 			v.set = true
 		}

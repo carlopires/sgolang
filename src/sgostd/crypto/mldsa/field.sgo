@@ -1,0 +1,569 @@
+// Copyright 2026 The S-Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+// Field arithmetic, NTT, polynomial sampling, rounding, decomposition, hints, and
+// bit-packing for NIST FIPS 204 ML-DSA (SGO-STD-051, D241).
+
+package mldsa
+
+import (
+	"sgo"
+	"std/bits"
+	"std/crypto/sha3"
+	"std/errors"
+)
+
+const (
+	q        uint32 = 8380417    // 2^23 - 2^13 + 1
+	rr       uint32 = 2365951    // R^2 mod q, R = 2^32
+	qNegInv  uint32 = 4236238847 // -q^-1 mod 2^32
+	one      uint32 = 4193792    // R mod q (1 in Montgomery domain)
+	minusOne uint32 = 4186625    // (q - 1) * R mod q (-1 in Montgomery domain)
+	inv256   uint32 = 16382      // 256^-1 * R mod q
+
+	n = 256
+)
+
+// fieldElement is an element of Z_q in Montgomery form: x in [0, q) with x ≡ n * 2^32 (mod q).
+type fieldElement uint32
+
+type ringElement [n]fieldElement
+type nttElement [n]fieldElement
+
+// zetasFrozen holds zeta^BitRev8(k) mod q in Montgomery form (frozen, immutable).
+var zetasFrozen = sgo.Freeze([256]fieldElement{
+	4193792, 25847, 5771523, 7861508, 237124, 7602457, 7504169, 466468,
+	1826347, 2353451, 8021166, 6288512, 3119733, 5495562, 3111497, 2680103,
+	2725464, 1024112, 7300517, 3585928, 7830929, 7260833, 2619752, 6271868,
+	6262231, 4520680, 6980856, 5102745, 1757237, 8360995, 4010497, 280005,
+	2706023, 95776, 3077325, 3530437, 6718724, 4788269, 5842901, 3915439,
+	4519302, 5336701, 3574422, 5512770, 3539968, 8079950, 2348700, 7841118,
+	6681150, 6736599, 3505694, 4558682, 3507263, 6239768, 6779997, 3699596,
+	811944, 531354, 954230, 3881043, 3900724, 5823537, 2071892, 5582638,
+	4450022, 6851714, 4702672, 5339162, 6927966, 3475950, 2176455, 6795196,
+	7122806, 1939314, 4296819, 7380215, 5190273, 5223087, 4747489, 126922,
+	3412210, 7396998, 2147896, 2715295, 5412772, 4686924, 7969390, 5903370,
+	7709315, 7151892, 8357436, 7072248, 7998430, 1349076, 1852771, 6949987,
+	5037034, 264944, 508951, 3097992, 44288, 7280319, 904516, 3958618,
+	4656075, 8371839, 1653064, 5130689, 2389356, 8169440, 759969, 7063561,
+	189548, 4827145, 3159746, 6529015, 5971092, 8202977, 1315589, 1341330,
+	1285669, 6795489, 7567685, 6940675, 5361315, 4499357, 4751448, 3839961,
+	2091667, 3407706, 2316500, 3817976, 5037939, 2244091, 5933984, 4817955,
+	266997, 2434439, 7144689, 3513181, 4860065, 4621053, 7183191, 5187039,
+	900702, 1859098, 909542, 819034, 495491, 6767243, 8337157, 7857917,
+	7725090, 5257975, 2031748, 3207046, 4823422, 7855319, 7611795, 4784579,
+	342297, 286988, 5942594, 4108315, 3437287, 5038140, 1735879, 203044,
+	2842341, 2691481, 5790267, 1265009, 4055324, 1247620, 2486353, 1595974,
+	4613401, 1250494, 2635921, 4832145, 5386378, 1869119, 1903435, 7329447,
+	7047359, 1237275, 5062207, 6950192, 7929317, 1312455, 3306115, 6417775,
+	7100756, 1917081, 5834105, 7005614, 1500165, 777191, 2235880, 3406031,
+	7838005, 5548557, 6709241, 6533464, 5796124, 4656147, 594136, 4603424,
+	6366809, 2432395, 2454455, 8215696, 1957272, 3369112, 185531, 7173032,
+	5196991, 162844, 1616392, 3014001, 810149, 1652634, 4686184, 6581310,
+	5341501, 3523897, 3866901, 269760, 2213111, 7404533, 1717735, 472078,
+	7953734, 1723600, 6577327, 1910376, 6712985, 7276084, 8119771, 4546524,
+	5441381, 6144432, 7959518, 6094090, 183443, 7403526, 1612842, 4834730,
+	7826001, 3919660, 8332111, 7018208, 3937738, 1400424, 7534263, 1976782,
+})
+
+// ctLessOrEqU32 returns 1 if a <= b, else 0, in constant time.
+func ctLessOrEqU32(a, b uint32) uint32 {
+	_, borrow := bits.Sub32(b, a, 0)
+	return 1 - borrow
+}
+
+// ctEqualU32 returns 1 if a == b, else 0, in constant time.
+func ctEqualU32(a, b uint32) uint32 {
+	_, borrow := bits.Sub32(0, a^b, 0)
+	return 1 - borrow
+}
+
+// ctSelectU32 returns yes if cond == 1, no if cond == 0, in constant time.
+func ctSelectU32(cond, yes, no uint32) uint32 {
+	mask, _ := bits.Sub32(0, cond, 0)
+	return (yes & mask) | (no & (mask ^ 0xffffffff))
+}
+
+// ctAbsInt returns |x| for x in [-q, q], in constant time.
+func ctAbsInt(x int) uint32 {
+	neg := 1 - ctLessOrEqU32(q, uint32(x+int(q)))
+	sign := 1 - 2*int(neg)
+	return uint32(x * sign)
+}
+
+// fieldReduceOnce reduces a < 2q modulo q in constant time.
+func fieldReduceOnce(a uint32) fieldElement {
+	diff, borrow := bits.Sub32(a, q, 0)
+	res, _ := bits.Add32(diff, borrow*q, 0)
+	return fieldElement(res)
+}
+
+func fieldAdd(a, b fieldElement) fieldElement {
+	return fieldReduceOnce(uint32(a) + uint32(b))
+}
+
+func fieldSub(a, b fieldElement) fieldElement {
+	return fieldReduceOnce(uint32(a) + q - uint32(b))
+}
+
+// fieldMontgomeryReduce returns x * 2^-32 mod q for x < q * 2^32.
+func fieldMontgomeryReduce(x uint64) fieldElement {
+	t := ((x & 0xffffffff) * uint64(qNegInv)) & 0xffffffff
+	u := (x + t*uint64(q)) >> 32
+	return fieldReduceOnce(uint32(u))
+}
+
+func fieldMontgomeryMul(a, b fieldElement) fieldElement {
+	return fieldMontgomeryReduce(uint64(a) * uint64(b))
+}
+
+func fieldMontgomeryMulSub(a, b, c fieldElement) fieldElement {
+	return fieldMontgomeryReduce(uint64(a) * uint64(uint32(b)+q-uint32(c)))
+}
+
+func fieldToMontgomery(a uint32) (fieldElement, error) {
+	if a >= q {
+		return 0, errors.New("mldsa: unreduced field element")
+	}
+	return fieldMontgomeryMul(fieldElement(a), fieldElement(rr)), nil
+}
+
+func fieldSubToMontgomery(a, b uint32) fieldElement {
+	return fieldMontgomeryMul(fieldElement(a+q-b), fieldElement(rr))
+}
+
+func fieldFromMontgomery(a fieldElement) uint32 {
+	return uint32(fieldMontgomeryReduce(uint64(a)))
+}
+
+// fieldCenteredMod returns r mod± q in [-(q-1)/2, (q-1)/2].
+func fieldCenteredMod(r fieldElement) int {
+	x := fieldFromMontgomery(r)
+	le := ctLessOrEqU32(x, q/2)
+	return int(x) - int(1-le)*int(q)
+}
+
+// fieldInfinityNorm returns |r mod± q| in [0, (q-1)/2].
+func fieldInfinityNorm(r fieldElement) uint32 {
+	x := fieldFromMontgomery(r)
+	le := ctLessOrEqU32(x, q/2)
+	return ctSelectU32(le, x, q-x)
+}
+
+func polyAdd(a, b ringElement) ringElement {
+	s := ringElement{}
+	for i := 0; i < n; i++ {
+		s[i] = fieldAdd(a[i], b[i])
+	}
+	return s
+}
+
+func polySub(a, b ringElement) ringElement {
+	s := ringElement{}
+	for i := 0; i < n; i++ {
+		s[i] = fieldSub(a[i], b[i])
+	}
+	return s
+}
+
+func nttAdd(a, b nttElement) nttElement {
+	s := nttElement{}
+	for i := 0; i < n; i++ {
+		s[i] = fieldAdd(a[i], b[i])
+	}
+	return s
+}
+
+func nttSub(a, b nttElement) nttElement {
+	s := nttElement{}
+	for i := 0; i < n; i++ {
+		s[i] = fieldSub(a[i], b[i])
+	}
+	return s
+}
+
+func nttMul(a, b nttElement) nttElement {
+	p := nttElement{}
+	for i := 0; i < n; i++ {
+		p[i] = fieldMontgomeryMul(a[i], b[i])
+	}
+	return p
+}
+
+// ntt implements FIPS 204 Algorithm 41 (NTT).
+func ntt(f ringElement) nttElement {
+	z := zetasFrozen.Get()
+	m := 0
+	for length := 128; length >= 1; length /= 2 {
+		for start := 0; start < n; start += 2 * length {
+			m++
+			zeta := z[m]
+			for j := start; j < start+length; j++ {
+				t := fieldMontgomeryMul(zeta, f[j+length])
+				f[j+length] = fieldSub(f[j], t)
+				f[j] = fieldAdd(f[j], t)
+			}
+		}
+	}
+	return nttElement(f)
+}
+
+// inverseNTT implements FIPS 204 Algorithm 42 (NTT^-1).
+func inverseNTT(f nttElement) ringElement {
+	z := zetasFrozen.Get()
+	m := 255
+	for length := 1; length < n; length *= 2 {
+		for start := 0; start < n; start += 2 * length {
+			zeta := z[m]
+			m--
+			for j := start; j < start+length; j++ {
+				t := f[j]
+				f[j] = fieldAdd(t, f[j+length])
+				f[j+length] = fieldMontgomeryMulSub(zeta, f[j+length], t)
+			}
+		}
+	}
+	for i := 0; i < n; i++ {
+		f[i] = fieldMontgomeryMul(f[i], fieldElement(inv256))
+	}
+	return ringElement(f)
+}
+
+// sampleNTT implements RejNTTPoly / CoeffFromThreeBytes (FIPS 204 Algorithms 14 & 30).
+func sampleNTT(rho []byte, s, r byte) nttElement {
+	g := sha3.NewSHAKE128()
+	_, _ = g.Write(rho)
+	_, _ = g.Write([]byte{s, r})
+
+	a := nttElement{}
+	j := 0
+	buf := [168]byte{}
+	off := len(buf)
+	for j < n {
+		if off >= len(buf) {
+			_, _ = g.Read(buf[:])
+			off = 0
+		}
+		v := uint32(buf[off]) | (uint32(buf[off+1]) << 8) | (uint32(buf[off+2]&0x7f) << 16)
+		off += 3
+		f, err := fieldToMontgomery(v)
+		if err != nil {
+			continue
+		}
+		a[j] = f
+		j++
+	}
+	return a
+}
+
+// coeffFromHalfByte maps b in [0, 15] to [-eta, eta] (FIPS 204 Algorithm 15).
+func coeffFromHalfByte(b byte, eta int) (fieldElement, bool) {
+	if eta == 2 {
+		if b > 14 {
+			return 0, false
+		}
+		// Barrett reduction for b % 5: ceil(2^16 / 5) = 0x3334.
+		quotient := (uint32(b) * 0x3334) >> 16
+		rem := uint32(b) - quotient*5
+		return fieldSubToMontgomery(2, rem), true
+	}
+	if eta == 4 {
+		if b > 8 {
+			return 0, false
+		}
+		return fieldSubToMontgomery(4, uint32(b)), true
+	}
+	panic("mldsa: unsupported eta")
+}
+
+// sampleBoundedPoly implements RejBoundedPoly (FIPS 204 Algorithm 31).
+func sampleBoundedPoly(rho []byte, r byte, p parameters) ringElement {
+	h := sha3.NewSHAKE256()
+	_, _ = h.Write(rho)
+	_, _ = h.Write([]byte{r, 0})
+
+	a := ringElement{}
+	j := 0
+	buf := [136]byte{}
+	off := len(buf)
+	for j < n {
+		if off >= len(buf) {
+			_, _ = h.Read(buf[:])
+			off = 0
+		}
+		z0 := buf[off] & 0x0f
+		z1 := buf[off] >> 4
+		off++
+		if coeff, ok := coeffFromHalfByte(z0, p.eta); ok {
+			a[j] = coeff
+			j++
+		}
+		if j >= n {
+			break
+		}
+		if coeff, ok := coeffFromHalfByte(z1, p.eta); ok {
+			a[j] = coeff
+			j++
+		}
+	}
+	return a
+}
+
+// sampleInBall implements SampleInBall (FIPS 204 Algorithm 29).
+func sampleInBall(rho []byte, p parameters) ringElement {
+	h := sha3.NewSHAKE256()
+	_, _ = h.Write(rho)
+	signs := [8]byte{}
+	_, _ = h.Read(signs[:])
+
+	c := ringElement{}
+	jb := [1]byte{}
+	for i := n - p.tau; i < n; i++ {
+		for {
+			_, _ = h.Read(jb[:])
+			if int(jb[0]) <= i {
+				break
+			}
+		}
+		j := int(jb[0])
+		c[i] = c[j]
+		bitIdx := i + p.tau - n
+		bit := (signs[bitIdx/8] >> (bitIdx % 8)) & 1
+		if bit == 0 {
+			c[j] = fieldElement(one)
+		} else {
+			c[j] = fieldElement(minusOne)
+		}
+	}
+	return c
+}
+
+// power2Round implements Power2Round (FIPS 204 Algorithm 35).
+func power2Round(r fieldElement) (uint32, fieldElement) {
+	rrVal := fieldFromMontgomery(r)
+	r1 := (rrVal + (1 << 12) - 1) >> 13
+	r0 := fieldSubToMontgomery(rrVal, r1<<13)
+	return r1, r0
+}
+
+func highBits32(x uint32) byte {
+	r1 := (x + 127) >> 7
+	r1 = (r1*1025 + (1 << 21)) >> 22
+	r1 &= 0x0f
+	return byte(r1)
+}
+
+func decompose32(r fieldElement) (byte, int) {
+	x := fieldFromMontgomery(r)
+	r1 := highBits32(x)
+	r0 := int(x) - int(r1)*2*(int(q-1)/32)
+	gt := 1 - ctLessOrEqU32(uint32(r0+int(q)), q+q/2)
+	r0 = r0 - int(gt)*int(q)
+	return r1, r0
+}
+
+func useHint32(r fieldElement, hint byte) byte {
+	r1, r0 := decompose32(r)
+	if hint == 1 {
+		if r0 > 0 {
+			if r1 == 15 {
+				r1 = 0
+			} else {
+				r1++
+			}
+		} else {
+			if r1 == 0 {
+				r1 = 15
+			} else {
+				r1--
+			}
+		}
+	}
+	return r1
+}
+
+func makeHint32(ct0, w, cs2 fieldElement) byte {
+	rPlusZ := fieldSub(w, cs2)
+	v1 := highBits32(fieldFromMontgomery(rPlusZ))
+	r1 := highBits32(fieldFromMontgomery(fieldAdd(rPlusZ, ct0)))
+	return byte(ctEqualU32(uint32(v1), uint32(r1)) ^ 1)
+}
+
+func highBits88(x uint32) byte {
+	r1 := (x + 127) >> 7
+	r1 = (r1*11275 + (1 << 23)) >> 24
+	r1 = ctSelectU32(ctEqualU32(r1, 44), 0, r1)
+	return byte(r1)
+}
+
+func decompose88(r fieldElement) (byte, int) {
+	x := fieldFromMontgomery(r)
+	r1 := highBits88(x)
+	r0 := int(x) - int(r1)*2*(int(q-1)/88)
+	gt := 1 - ctLessOrEqU32(uint32(r0+int(q)), q+q/2)
+	r0 = r0 - int(gt)*int(q)
+	return r1, r0
+}
+
+func useHint88(r fieldElement, hint byte) byte {
+	r1, r0 := decompose88(r)
+	if hint == 1 {
+		if r0 > 0 {
+			if r1 == 43 {
+				r1 = 0
+			} else {
+				r1++
+			}
+		} else {
+			if r1 == 0 {
+				r1 = 43
+			} else {
+				r1--
+			}
+		}
+	}
+	return r1
+}
+
+func makeHint88(ct0, w, cs2 fieldElement) byte {
+	rPlusZ := fieldSub(w, cs2)
+	v1 := highBits88(fieldFromMontgomery(rPlusZ))
+	r1 := highBits88(fieldFromMontgomery(fieldAdd(rPlusZ, ct0)))
+	return byte(ctEqualU32(uint32(v1), uint32(r1)) ^ 1)
+}
+
+func highBits(r ringElement, p parameters) [n]byte {
+	w := [n]byte{}
+	if p.gamma2 == 32 {
+		for i := 0; i < n; i++ {
+			w[i] = highBits32(fieldFromMontgomery(r[i]))
+		}
+	} else {
+		for i := 0; i < n; i++ {
+			w[i] = highBits88(fieldFromMontgomery(r[i]))
+		}
+	}
+	return w
+}
+
+func useHint(r ringElement, h [n]byte, p parameters) [n]byte {
+	w := [n]byte{}
+	if p.gamma2 == 32 {
+		for i := 0; i < n; i++ {
+			w[i] = useHint32(r[i], h[i])
+		}
+	} else {
+		for i := 0; i < n; i++ {
+			w[i] = useHint88(r[i], h[i])
+		}
+	}
+	return w
+}
+
+func makeHint(ct0, w, cs2 ringElement, p parameters) ([n]byte, int) {
+	h := [n]byte{}
+	count := 0
+	if p.gamma2 == 32 {
+		for i := 0; i < n; i++ {
+			h[i] = makeHint32(ct0[i], w[i], cs2[i])
+			count += int(h[i])
+		}
+	} else {
+		for i := 0; i < n; i++ {
+			h[i] = makeHint88(ct0[i], w[i], cs2[i])
+			count += int(h[i])
+		}
+	}
+	return h, count
+}
+
+func bitPack(buf []byte, r ringElement, p parameters) []byte {
+	if p.gamma1 == 17 {
+		return bitPack18(buf, r)
+	}
+	return bitPack20(buf, r)
+}
+
+func bitPack18(buf []byte, r ringElement) []byte {
+	start := len(buf)
+	out := make([]byte, start+18*n/8)
+	copy(out, buf)
+	v := out[start:]
+	const b = 1 << 17
+	for i := 0; i < n; i += 4 {
+		w0 := uint32(b - fieldCenteredMod(r[i]))
+		w1 := uint32(b - fieldCenteredMod(r[i+1]))
+		w2 := uint32(b - fieldCenteredMod(r[i+2]))
+		w3 := uint32(b - fieldCenteredMod(r[i+3]))
+		v[0] = byte(w0 & 0xff)
+		v[1] = byte((w0 >> 8) & 0xff)
+		v[2] = byte((w0>>16)&0x03) | byte((w1&0x3f)<<2)
+		v[3] = byte((w1 >> 6) & 0xff)
+		v[4] = byte((w1>>14)&0x0f) | byte((w2&0x0f)<<4)
+		v[5] = byte((w2 >> 4) & 0xff)
+		v[6] = byte((w2>>12)&0x3f) | byte((w3&0x03)<<6)
+		v[7] = byte((w3 >> 2) & 0xff)
+		v[8] = byte((w3 >> 10) & 0xff)
+		v = v[9:]
+	}
+	return out
+}
+
+func bitPack20(buf []byte, r ringElement) []byte {
+	start := len(buf)
+	out := make([]byte, start+20*n/8)
+	copy(out, buf)
+	v := out[start:]
+	const b = 1 << 19
+	for i := 0; i < n; i += 2 {
+		w0 := uint32(b - fieldCenteredMod(r[i]))
+		w1 := uint32(b - fieldCenteredMod(r[i+1]))
+		v[0] = byte(w0 & 0xff)
+		v[1] = byte((w0 >> 8) & 0xff)
+		v[2] = byte((w0>>16)&0x0f) | byte((w1&0x0f)<<4)
+		v[3] = byte((w1 >> 4) & 0xff)
+		v[4] = byte((w1 >> 12) & 0xff)
+		v = v[5:]
+	}
+	return out
+}
+
+func bitUnpack(v []byte, p parameters) ringElement {
+	if p.gamma1 == 17 {
+		return bitUnpack18(v)
+	}
+	return bitUnpack20(v)
+}
+
+func bitUnpack18(v []byte) ringElement {
+	const b uint32 = 1 << 17
+	const mask18 uint32 = (1 << 18) - 1
+	r := ringElement{}
+	for i := 0; i < n; i += 4 {
+		w0 := uint32(v[0]) | (uint32(v[1]) << 8) | (uint32(v[2]&0x03) << 16)
+		r[i] = fieldSubToMontgomery(b, w0&mask18)
+		w1 := (uint32(v[2]) >> 2) | (uint32(v[3]) << 6) | (uint32(v[4]&0x0f) << 14)
+		r[i+1] = fieldSubToMontgomery(b, w1&mask18)
+		w2 := (uint32(v[4]) >> 4) | (uint32(v[5]) << 4) | (uint32(v[6]&0x3f) << 12)
+		r[i+2] = fieldSubToMontgomery(b, w2&mask18)
+		w3 := (uint32(v[6]) >> 6) | (uint32(v[7]) << 2) | (uint32(v[8]) << 10)
+		r[i+3] = fieldSubToMontgomery(b, w3&mask18)
+		v = v[9:]
+	}
+	return r
+}
+
+func bitUnpack20(v []byte) ringElement {
+	const b uint32 = 1 << 19
+	const mask20 uint32 = (1 << 20) - 1
+	r := ringElement{}
+	for i := 0; i < n; i += 2 {
+		w0 := uint32(v[0]) | (uint32(v[1]) << 8) | (uint32(v[2]&0x0f) << 16)
+		r[i] = fieldSubToMontgomery(b, w0&mask20)
+		w1 := (uint32(v[2]) >> 4) | (uint32(v[3]) << 4) | (uint32(v[4]) << 12)
+		r[i+1] = fieldSubToMontgomery(b, w1&mask20)
+		v = v[5:]
+	}
+	return r
+}

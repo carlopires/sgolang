@@ -1,0 +1,94 @@
+package main
+
+import (
+	"sgo"
+	"std/bytes"
+	"std/crypto/mldsa"
+	"std/errors"
+	"std/strings"
+)
+
+func checkLevel(ent *sgo.Entropy, priv *mldsa.PrivateKey, wantName string, wantPKSize, wantSigSize int) error {
+	if priv.Parameters() != wantName {
+		return errors.New("wrong private key parameter set")
+	}
+	pub := priv.PublicKey()
+	if pub.Parameters() != wantName || len(pub.Bytes()) != wantPKSize {
+		return errors.New("wrong public key size or parameter set")
+	}
+	msg := []byte("CNSA 2.0 FIPS 204 conformance payload")
+	ctx := "sgo-conformance"
+
+	sig1 := check priv.Sign(ent, msg, ctx)
+	if len(sig1) != wantSigSize {
+		return errors.New("wrong hedged signature size")
+	}
+	check mldsa.Verify(pub, msg, sig1, ctx)
+
+	sig2 := check priv.SignDeterministic(msg, ctx)
+	sig3 := check priv.SignDeterministic(msg, ctx)
+	if !bytes.Equal(sig2, sig3) {
+		return errors.New("deterministic signing is not deterministic")
+	}
+	check mldsa.Verify(pub, msg, sig2, ctx)
+
+	mu := make([]byte, 64)
+	for i := 0; i < 64; i++ {
+		mu[i] = byte(i * 3)
+	}
+	sigMu := check priv.SignExternalMu(ent, mu)
+	check mldsa.VerifyExternalMu(pub, mu, sigMu)
+	sigMuDet := check priv.SignExternalMuDeterministic(mu)
+	check mldsa.VerifyExternalMu(pub, mu, sigMuDet)
+	return nil
+}
+
+func main(root *sgo.Context) error {
+	ent := root.Entropy()
+
+	k44 := check mldsa.GenerateKey44(ent)
+	check checkLevel(ent, k44, "ML-DSA-44", mldsa.PublicKeySize44, mldsa.SignatureSize44)
+	k44Copy := check mldsa.NewPrivateKey44(k44.Bytes())
+	if !k44.Equal(k44Copy) || !k44.PublicKey().Equal(k44Copy.PublicKey()) {
+		return errors.New("ML-DSA-44 seed round-trip mismatch")
+	}
+
+	k65 := check mldsa.GenerateKey65(ent)
+	check checkLevel(ent, k65, "ML-DSA-65", mldsa.PublicKeySize65, mldsa.SignatureSize65)
+	pub65 := check mldsa.NewPublicKey65(k65.PublicKey().Bytes())
+	if !pub65.Equal(k65.PublicKey()) {
+		return errors.New("ML-DSA-65 public key round-trip mismatch")
+	}
+
+	k87 := check mldsa.GenerateKey87(ent)
+	check checkLevel(ent, k87, "ML-DSA-87", mldsa.PublicKeySize87, mldsa.SignatureSize87)
+	pub87 := check mldsa.NewPublicKey87(k87.PublicKey().Bytes())
+	if !pub87.Equal(k87.PublicKey()) {
+		return errors.New("ML-DSA-87 public key round-trip mismatch")
+	}
+
+	// Negative checks: tampered signature, wrong context, >255-byte context, wrong lengths.
+	msg := []byte("reject-test")
+	sig := check k87.SignDeterministic(msg, "ctx-a")
+	badSig := append([]byte{}, sig...)
+	badSig[0] = badSig[0] ^ 1
+	rejectOK := mldsa.Verify(pub87, msg, badSig, "ctx-a") != nil &&
+		mldsa.Verify(pub87, msg, sig, "ctx-b") != nil &&
+		mldsa.Verify(pub87, []byte("other"), sig, "ctx-a") != nil
+	if _, err := k87.SignDeterministic(msg, strings.Repeat("x", 256)); err == nil {
+		rejectOK = false
+	}
+	if _, err := mldsa.NewPrivateKey87(make([]byte, 16)); err == nil {
+		rejectOK = false
+	}
+	if _, err := mldsa.NewPublicKey87(make([]byte, 100)); err == nil {
+		rejectOK = false
+	}
+	if _, err := k87.SignExternalMuDeterministic(make([]byte, 32)); err == nil {
+		rejectOK = false
+	}
+	if !rejectOK {
+		return errors.New("expected rejection failed")
+	}
+	return root.Stdout().WriteString("mldsa44_ok=true mldsa65_ok=true mldsa87_ok=true reject_ok=true\n")
+}

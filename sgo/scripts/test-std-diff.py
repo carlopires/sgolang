@@ -316,6 +316,58 @@ def snippets(rng, strs):
             f"t, err := time.Parse(time.RFC3339Nano, {q}); if err != nil {{ ln(\"err\") }} else {{ ln(I(int(t.Unix())) + I(int(t.UnixMilli()))) }}",
             f"s1, err1 := time.ParseRFC3339({q}); s2, err2 := time.ParseRFC3339Millis({q}); if err1 != nil || err2 != nil {{ if (err1 == nil) != (err2 == nil) {{ ln(\"mismatch\") }} else {{ ln(\"err\") }} }} else {{ ln(I(s1) + I(s2)) }}",
         ))
+    # std/time HTTP-date (SGO-STD-010 v3, D240): FormatHTTP and ParseHTTP vs Go net/http.
+    for ep in epochs:
+        if -62167219200 <= ep <= 253402300799:
+            T.append((
+                f"ln(Q(time.Unix({ep}, 0).UTC().Format(http.TimeFormat)))",
+                f"ln(Q(time.FormatHTTP({ep})))",
+            ))
+    http_valid = [
+        "Sun, 06 Nov 1994 08:49:37 GMT",
+        "Thu, 01 Jan 1970 00:00:00 GMT",
+        "Wed, 31 Dec 1969 23:59:59 GMT",
+        "Tue, 29 Feb 2000 12:34:56 GMT",
+        "Thu, 31 Dec 2026 10:17:01 GMT",
+        "Fri, 31 Dec 9999 23:59:59 GMT",
+        "Sat, 01 Jan 0000 00:00:00 GMT",
+        "Sunday, 06-Nov-94 08:49:37 GMT",
+        "Thursday, 01-Jan-70 00:00:00 GMT",
+        "Wednesday, 31-Dec-69 23:59:59 GMT",
+        "Saturday, 01-Jan-00 00:00:00 GMT",
+        "Tuesday, 29-Feb-00 12:34:56 GMT",
+        "Thursday, 31-Dec-26 10:17:01 GMT",
+        "Monday, 31-Dec-68 23:59:59 GMT",
+        "Sun Nov  6 08:49:37 1994",
+        "Thu Jan  1 00:00:00 1970",
+        "Thu Dec 31 10:17:01 2026",
+        "Tue Feb 29 12:34:56 2000",
+    ]
+    http_invalid = [
+        "",
+        "Sun, 06 Nov 1994 08:49:37 UTC",
+        "Sun, 06 Nov 1994 08:49:37 gmt",
+        "Sun, 06 Nov 1994 24:00:00 GMT",
+        "Sun, 06 Nov 1994 08:60:00 GMT",
+        "Sun, 06 Nov 1994 08:49:60 GMT",
+        "Mon, 29 Feb 2026 00:00:00 GMT",
+        "Tue, 31 Apr 2026 00:00:00 GMT",
+        "Sun, 00 Nov 1994 08:49:37 GMT",
+        "Sun, 32 Nov 1994 08:49:37 GMT",
+        "Xyz, 06 Nov 1994 08:49:37 GMT",
+        "Sun, 06 Foo 1994 08:49:37 GMT",
+        "Sun, 06 Nov 1994 08:49:37 GMT ",
+        "Funday, 06-Nov-94 08:49:37 GMT",
+        "Sun Nov 06 08:49:37 1994",
+        "Sun Nov  6 24:00:00 1994",
+        "Sun Nov 32 08:49:37 1994",
+    ]
+    for s in http_valid + http_invalid:
+        q = lit(s.encode())
+        T.append((
+            f"t, err := http.ParseTime({q}); if err != nil {{ ln(\"err\") }} else {{ ln(I(int(t.Unix()))) }}",
+            f"sec, err := time.ParseHTTP({q}); if err != nil {{ ln(\"err\") }} else {{ ln(I(sec)) }}",
+        ))
     return T
 
 
@@ -329,6 +381,7 @@ import (
 	"hash/crc32"
 	"hash/fnv"
 	"math"
+	"net/http"
 	"os"
 	"sort"
 	"strconv"
@@ -409,6 +462,7 @@ func goPerm(n, k int) []int {
 
 var _ = utf8.RuneError
 var _ = bytes.Equal
+var _ = http.TimeFormat
 '''
 
 SGO_PRELUDE = r'''package main
@@ -486,6 +540,287 @@ def build_programs(T, chunk=150):
     return go, sgo
 
 
+def gzip_interop(sgo, go, seed):
+    """Bidirectional RFC 1951/1952 gzip interop between Go 1.26 compress/gzip and std/compress/gzip (D242)."""
+    rng = random.Random(seed + 1952)
+    payloads = [
+        ("empty", b""),
+        ("one", b"x"),
+        ("short", b"hello gzip world!"),
+        ("json4k", (b'{"key":"value","count":42,"tags":["alpha","beta","gamma"]}\n' * 72)),
+        ("rle50k", b"A" * 50000),
+        ("pat48k", b"abcdef123456" * 4000),
+        ("logs24k", b"".join(
+            f'2026-12-31T10:17:{i%60:02d}Z level=INFO req_id={i:06d} path="/v1/blobs/{i%37}" status=200 bytes={1000+(i*13)%9000}\n'.encode()
+            for i in range(240)
+        )),
+        ("allbytes10k", bytes(range(256)) * 40),
+        ("rand8k", bytes(rng.randrange(256) for _ in range(8192))),
+        ("rand40k", bytes(rng.randrange(256) for _ in range(40960))),
+        ("mixed96k", (b"header-repeat-0123456789-" * 1200)
+         + bytes(rng.randrange(256) for _ in range(36000))
+         + (b"tail-block-zzzzzzzzzz" * 1500)),
+    ]
+    go_tool = r'''package main
+
+import (
+	"bytes"
+	"compress/gzip"
+	"encoding/hex"
+	"fmt"
+	"hash/crc32"
+	"io"
+	"os"
+	"strconv"
+	"strings"
+)
+
+func main() {
+	in, err := io.ReadAll(os.Stdin)
+	if err != nil {
+		panic(err)
+	}
+	for _, line := range strings.Split(strings.TrimSpace(string(in)), "\n") {
+		if line == "" {
+			continue
+		}
+		f := strings.Split(line, "\t")
+		switch f[0] {
+		case "enc":
+			lvl, _ := strconv.Atoi(f[1])
+			raw, _ := hex.DecodeString(f[2])
+			var buf bytes.Buffer
+			w, err := gzip.NewWriterLevel(&buf, lvl)
+			if err != nil {
+				panic(err)
+			}
+			if _, err := w.Write(raw); err != nil {
+				panic(err)
+			}
+			if err := w.Close(); err != nil {
+				panic(err)
+			}
+			fmt.Println(hex.EncodeToString(buf.Bytes()))
+		case "enc_flags":
+			raw, _ := hex.DecodeString(f[1])
+			var buf bytes.Buffer
+			w := gzip.NewWriter(&buf)
+			w.Extra = []byte{0x01, 0x02, 0x03, 0x04}
+			w.Name = "payload.bin"
+			w.Comment = "sgo-gzip-interop"
+			if _, err := w.Write(raw); err != nil {
+				panic(err)
+			}
+			if err := w.Close(); err != nil {
+				panic(err)
+			}
+			// Also prepend FHCRC onto a copy to verify RFC 1952 FHCRC skipping.
+			gz := buf.Bytes()
+			// Locate start of DEFLATE body right after Extra, Name, Comment.
+			pos := 10
+			xlen := int(gz[pos]) | (int(gz[pos+1]) << 8)
+			pos += 2 + xlen
+			for gz[pos] != 0 {
+				pos++
+			}
+			pos++
+			for gz[pos] != 0 {
+				pos++
+			}
+			pos++
+			hdr := append([]byte{}, gz[:pos]...)
+			hdr[3] |= 0x02 // FHCRC
+			hcrc := crc32.ChecksumIEEE(hdr)
+			var out []byte
+			out = append(out, hdr...)
+			out = append(out, byte(hcrc), byte(hcrc>>8))
+			out = append(out, gz[pos:]...)
+			fmt.Println(hex.EncodeToString(out))
+		case "dec":
+			gz, _ := hex.DecodeString(f[1])
+			r, err := gzip.NewReader(bytes.NewReader(gz))
+			if err != nil {
+				fmt.Println("ERR " + err.Error())
+				continue
+			}
+			out, err := io.ReadAll(r)
+			cerr := r.Close()
+			if err != nil {
+				fmt.Println("ERR " + err.Error())
+				continue
+			}
+			if cerr != nil {
+				fmt.Println("ERR " + cerr.Error())
+				continue
+			}
+			fmt.Println("OK " + hex.EncodeToString(out))
+		}
+	}
+}
+'''
+    sgo_tool = r'''package main
+
+import (
+	"sgo"
+	"std/compress/gzip"
+	"std/encoding/hex"
+	"std/strconv"
+	"std/strings"
+)
+
+func main(root *sgo.Context) error {
+	in := root.Stdin()
+	out := root.Stdout()
+	for {
+		line, err := in.ReadLine(2 << 20)
+		if err != nil {
+			if sgo.IsEOF(err) {
+				return nil
+			}
+			return err
+		}
+		if line == "" {
+			continue
+		}
+		f := strings.Split(line, "\t")
+		switch f[0] {
+		case "enc":
+			lvl := check strconv.Atoi(f[1])
+			raw := check hex.DecodeString(f[2])
+			gz, e := gzip.CompressLevel(raw, lvl)
+			if e != nil {
+				check out.WriteString("ERR " + e.Error() + "\n")
+			} else {
+				check out.WriteString("OK " + hex.EncodeToString(gz) + "\n")
+			}
+		case "dec":
+			gz := check hex.DecodeString(f[1])
+			raw, e := gzip.Decompress(gz)
+			if e != nil {
+				check out.WriteString("ERR " + e.Error() + "\n")
+			} else {
+				check out.WriteString("OK " + hex.EncodeToString(raw) + "\n")
+			}
+		case "declim":
+			lim := check strconv.Atoi(f[1])
+			gz := check hex.DecodeString(f[2])
+			raw, e := gzip.DecompressLimit(gz, lim)
+			if e != nil {
+				check out.WriteString("ERR " + e.Error() + "\n")
+			} else {
+				check out.WriteString("OK " + hex.EncodeToString(raw) + "\n")
+			}
+		}
+	}
+}
+'''
+    tmp = tempfile.mkdtemp(prefix="sgo-gzip-interop-")
+    try:
+        gdir, sdir = os.path.join(tmp, "go"), os.path.join(tmp, "sgo")
+        os.makedirs(gdir)
+        os.makedirs(sdir)
+        open(os.path.join(gdir, "main.go"), "w").write(go_tool)
+        open(os.path.join(gdir, "go.mod"), "w").write("module gzipgo\n\ngo 1.26\n")
+        open(os.path.join(sdir, "main.sgo"), "w").write(sgo_tool)
+        open(os.path.join(sdir, "sgo.mod"), "w").write(f"module example.com/gzipsgo\n\nsgo {VERSION}\n")
+        env = dict(os.environ, GOTOOLCHAIN="local", GOFLAGS="", GO111MODULE="on")
+        gexe = os.path.join(tmp, "gzipgo")
+        sexe = os.path.join(tmp, "gzipsgo")
+        r = subprocess.run([go, "build", "-o", gexe, "."], cwd=gdir, env=env, capture_output=True, text=True, timeout=600)
+        if r.returncode:
+            sys.exit("test-std-diff: gzip go build failed:\n" + r.stderr)
+        r = subprocess.run([sgo, "build", "-o", sexe, "."], cwd=sdir, capture_output=True, text=True, timeout=600)
+        if r.returncode:
+            sys.exit("test-std-diff: gzip sgo build failed:\n" + r.stderr)
+
+        # 1. Go compresses across levels (0, 1, -1, 9, -2) + rich header flags + concatenated stream.
+        go_enc_reqs = []
+        go_enc_meta = []
+        for name, data in payloads:
+            hx = data.hex()
+            for lvl in (0, 1, -1, 9, -2):
+                go_enc_reqs.append(f"enc\t{lvl}\t{hx}")
+                go_enc_meta.append((f"{name}/go-lvl{lvl}", data))
+        go_enc_reqs.append("enc_flags\t" + payloads[3][1].hex())
+        go_enc_meta.append(("json4k/go-all-flags+fhcrc", payloads[3][1]))
+        r = subprocess.run([gexe], input="\n".join(go_enc_reqs) + "\n", capture_output=True, text=True, timeout=300)
+        if r.returncode:
+            sys.exit("test-std-diff: gzip go enc failed:\n" + r.stderr)
+        go_gzs = r.stdout.splitlines()
+        assert len(go_gzs) == len(go_enc_meta)
+        # Concatenate 3 Go members (stored + default + empty) to test multi-member S-Go decode.
+        concat_gz = bytes.fromhex(go_gzs[0]) + bytes.fromhex(go_gzs[12]) + bytes.fromhex(go_gzs[17])
+        concat_want = payloads[0][1] + payloads[2][1] + payloads[3][1]
+
+        sgo_dec_reqs = [f"dec\t{gz}" for gz in go_gzs]
+        sgo_dec_meta = list(go_enc_meta)
+        sgo_dec_reqs.append("dec\t" + concat_gz.hex())
+        sgo_dec_meta.append(("concat-3-members", concat_want))
+        # DecompressLimit checks: exact limit passes, limit-1 fails.
+        sgo_dec_reqs.append(f"declim\t{len(payloads[3][1])}\t{go_gzs[17]}")
+        sgo_dec_meta.append(("limit-exact", payloads[3][1]))
+        sgo_dec_reqs.append(f"declim\t{len(payloads[3][1]) - 1}\t{go_gzs[17]}")
+        sgo_dec_meta.append(("limit-exceeded", None))
+        # Corrupt gzip checks: bad magic, flipped CRC32 byte, flipped ISIZE byte, truncated.
+        sample_gz = bytearray(bytes.fromhex(go_gzs[17]))
+        bad_magic = bytearray(sample_gz); bad_magic[0] ^= 0xff
+        bad_crc = bytearray(sample_gz); bad_crc[-6] ^= 0x01
+        bad_isize = bytearray(sample_gz); bad_isize[-1] ^= 0x01
+        trunc_gz = sample_gz[:-5]
+        for label, bad in (("bad-magic", bad_magic), ("bad-crc", bad_crc), ("bad-isize", bad_isize), ("truncated", trunc_gz)):
+            sgo_dec_reqs.append("dec\t" + bytes(bad).hex())
+            sgo_dec_meta.append((label, None))
+
+        r = subprocess.run([sexe], input="\n".join(sgo_dec_reqs) + "\n", capture_output=True, text=True, timeout=300)
+        if r.returncode:
+            sys.exit("test-std-diff: gzip sgo dec failed:\n" + r.stderr)
+        sgo_decs = r.stdout.splitlines()
+        assert len(sgo_decs) == len(sgo_dec_meta)
+        for (label, want), got in zip(sgo_dec_meta, sgo_decs):
+            if want is None:
+                if not got.startswith("ERR "):
+                    sys.exit(f"test-std-diff: gzip {label}: expected error, got {got[:80]}")
+            else:
+                if got != "OK " + want.hex():
+                    sys.exit(f"test-std-diff: gzip Go->S-Go mismatch on {label}: {got[:120]}")
+
+        # 2. S-Go compresses across levels (0, 1, -1, 9) -> Go 1.26 compress/gzip decodes all.
+        sgo_enc_reqs = []
+        sgo_enc_meta = []
+        for name, data in payloads:
+            hx = data.hex()
+            for lvl in (0, 1, -1, 9):
+                sgo_enc_reqs.append(f"enc\t{lvl}\t{hx}")
+                sgo_enc_meta.append((name, lvl, data))
+        r = subprocess.run([sexe], input="\n".join(sgo_enc_reqs) + "\n", capture_output=True, text=True, timeout=300)
+        if r.returncode:
+            sys.exit("test-std-diff: gzip sgo enc failed:\n" + r.stderr)
+        sgo_gz_lines = r.stdout.splitlines()
+        assert len(sgo_gz_lines) == len(sgo_enc_meta)
+        go_dec_reqs = []
+        for (name, lvl, data), line in zip(sgo_enc_meta, sgo_gz_lines):
+            if not line.startswith("OK "):
+                sys.exit(f"test-std-diff: gzip S-Go enc failed on {name}/lvl{lvl}: {line}")
+            gz_hex = line[3:]
+            gz_len = len(gz_hex) // 2
+            if lvl != 0 and name in ("rle50k", "pat48k", "json4k", "logs24k") and gz_len >= len(data) // 2:
+                sys.exit(f"test-std-diff: gzip S-Go lvl{lvl} did not compress {name}: {gz_len} >= {len(data)//2}")
+            go_dec_reqs.append("dec\t" + gz_hex)
+        r = subprocess.run([gexe], input="\n".join(go_dec_reqs) + "\n", capture_output=True, text=True, timeout=300)
+        if r.returncode:
+            sys.exit("test-std-diff: gzip go dec failed:\n" + r.stderr)
+        go_decs = r.stdout.splitlines()
+        assert len(go_decs) == len(sgo_enc_meta)
+        for (name, lvl, data), got in zip(sgo_enc_meta, go_decs):
+            if got != "OK " + data.hex():
+                sys.exit(f"test-std-diff: gzip S-Go->Go mismatch on {name}/lvl{lvl}: {got[:120]}")
+
+        total = len(sgo_dec_meta) + len(sgo_enc_meta)
+        print(f"test-std-diff: gzip-interop: ok: {total} bidirectional Go<->S-Go cases (seed {seed})")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def main():
     seed, nstr = 1, 120
     args = sys.argv[1:]
@@ -536,6 +871,7 @@ def main():
         print(f"test-std-diff: ok: {len(T)} checks identical to Go's packages (seed {seed}, {len(strs)} strings)")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+    gzip_interop(sgo, go, seed)
 
 
 if __name__ == "__main__":

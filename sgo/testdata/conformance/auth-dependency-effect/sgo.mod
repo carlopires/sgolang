@@ -1,4 +1,4 @@
 module example.com/auth-dependency-effect
 
-sgo 0.38.0
+sgo 0.39.0
 grant clock

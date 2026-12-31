@@ -1,4 +1,4 @@
 module example.com/file-read-lines
 
-sgo 0.38.0
+sgo 0.39.0
 grant dir data data ro

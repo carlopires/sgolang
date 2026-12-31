@@ -1508,6 +1508,32 @@
       "blockers": [],
       "commit": "w44",
       "completion_note": "Frozen spec 0.38.0 (D239): tightened std/crypto/tls (SGO-STD-031 v6) defaults across TCP TLS 1.3, QUIC v1, and HTTP/3 to remove classical X25519 and 128-bit TLS_AES_128_GCM_SHA256 from defaults, promote SecP384r1MLKEM1024 and TLS_AES_256_GCM_SHA384 to first preference, and prioritize P-384/P-521/RSA-PSS-384/512 signature schemes with zero TCB expansion. Verified via full 47-step EC2 linux/amd64 spot gate."
+    },
+    {
+      "id": "W45",
+      "title": "Stdlib foundations for HTTP services & CNSA 2.0 signatures: std/crypto/mldsa, std/compress/gzip, std/io combinators, std/time HTTP-date, std/cli ArgIndices, and http IdleTimeoutMs/MaxRequests",
+      "depends_on": [
+        "W44"
+      ],
+      "risk": "medium",
+      "status": "passed",
+      "plan_section": "sgo/docs/w45-plan.md (D240-D242)",
+      "deliverables": [
+        "std/cli (SGO-STD-044 v2, D240): (*Call).ArgIndices for repeating Strings/Ints flags and positional arguments paired with root.ArgDir/OpenArg/CreateArg",
+        "std/net/http (SGO-STD-034 v4, D240): Limits.IdleTimeoutMs and Limits.MaxRequests enforced across ServeConn and ServeConnStream",
+        "std/io (SGO-STD-008 v3, D240): Copy, CopyN, ReadAll(r, max), LimitReader (*LimitedReader), and TeeReader (*Tee)",
+        "std/time (SGO-STD-010 v3, D240): RFC 9110 FormatHTTP and ParseHTTP (IMF-fixdate, RFC 850, ANSI C asctime), differentially verified against Go 1.26 net/http",
+        "std/crypto/mldsa (SGO-STD-051, D241): pure-S-Go NIST FIPS 204 ML-DSA-44, ML-DSA-65, and ML-DSA-87 with explicit *sgo.Entropy, verified against NIST CAST, 100-iteration accumulated SHAKE128 vectors, and C2SP Wycheproof",
+        "std/compress/gzip (SGO-STD-052, D242): pure-S-Go RFC 1951/1952 DEFLATE & gzip (stored, fixed, package-merge dynamic Huffman, LZ77, concatenated members, DecompressLimit), verified bidirectionally against Go 1.26 compress/gzip",
+        "6 new conformance fixtures (std-mldsa-basic, std-gzip-basic, std-io-copy, std-time-http, std-cli-argindices, std-http-limits), spec 0.39.0 freeze, and full 47-step EC2 linux/amd64 spot gate"
+      ],
+      "acceptance_case_ids": [],
+      "evidence": [
+        "sgo/evidence/w45/README.md"
+      ],
+      "blockers": [],
+      "commit": "w45",
+      "completion_note": "Frozen spec 0.39.0 (D240-D242) with zero TCB expansion: added pure-S-Go std/crypto/mldsa (FIPS 204 ML-DSA-44/65/87, SGO-STD-051) and std/compress/gzip (RFC 1951/1952, SGO-STD-052), plus std/io streaming combinators (SGO-STD-008 v3), std/time HTTP-date formatting/parsing (SGO-STD-010 v3), std/cli ArgIndices (SGO-STD-044 v2), and std/net/http Limits.IdleTimeoutMs/MaxRequests (SGO-STD-034 v4). Verified via Wycheproof ML-DSA, bidirectional Go 1.26 gzip & HTTP-date interop, 6 new conformance fixtures, and full 47-step EC2 linux/amd64 spot gate."
     }
   ],
   "language_policy": "One specification-defined S-Go language; no Go compatibility path. Bare go rejected; explicit nursery capabilities; missing contracts rejected transitively. Host/reference tools are external build dependencies.",

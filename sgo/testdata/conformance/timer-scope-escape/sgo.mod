@@ -1,3 +1,3 @@
 module example.com/timer-scope-escape
 
-sgo 0.38.0
+sgo 0.39.0

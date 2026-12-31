@@ -1,0 +1,54 @@
+package main
+
+import (
+	"sgo"
+	"std/cli"
+	"std/errors"
+	"std/strconv"
+	"std/strings"
+)
+
+type mergeCmd struct{}
+
+func (mergeCmd) Run(ctx *sgo.Context, c *cli.Call) error {
+	idxs := c.ArgIndices("in")
+	if len(idxs) != 2 {
+		return errors.New("expected 2 --in indices")
+	}
+	parts := make([]string, 0, len(idxs))
+	nursery (n) {
+		for _, idx := range idxs {
+			if idx < 0 {
+				return errors.New("expected standalone --in arg index")
+			}
+			f := check ctx.OpenArg(n, idx)
+			raw := check f.ReadAll(1024)
+			parts = append(parts, strings.TrimSpace(raw))
+		}
+	}
+	tagIdxs := c.ArgIndices("tag")
+	tagStrs := make([]string, 0, len(tagIdxs))
+	for _, ti := range tagIdxs {
+		tagStrs = append(tagStrs, strconv.Itoa(ti))
+	}
+	c.Printf("files=%s tag_idxs=%s", []any{
+		strings.Join(parts, "+"),
+		strings.Join(tagStrs, ","),
+	})
+	return nil
+}
+
+func main(root *sgo.Context) error {
+	app := cli.New("demo", "Demo multi-arg CLI.")
+	app.Add(&cli.Command{
+		Name:    "merge",
+		Summary: "Merge input files",
+		Flags: []cli.Flag{
+			{Name: "in", Kind: cli.Strings, Required: true, Help: "input file paths"},
+			{Name: "tag", Kind: cli.Strings, Help: "tags"},
+		},
+		Run: mergeCmd{},
+	})
+	out := check app.Execute(root, root.Args())
+	return root.Stdout().WriteString(out + "\n")
+}

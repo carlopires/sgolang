@@ -39,7 +39,9 @@ type Response struct {
 type Limits struct {
 	HeaderBytes      int // the start line and header fields together
 	BodyBytes        int // the body, after chunked decoding
-	ReadTimeoutMs    int // server: reading one request
+	ReadTimeoutMs    int // server: reading one request (or first request head)
+	IdleTimeoutMs    int // server: waiting for the next keep-alive request (0 uses ReadTimeoutMs)
+	MaxRequests      int // server: max requests per connection (<= 0 means unlimited)
 	HandlerTimeoutMs int // server: one handler call
 	TimeoutMs        int // client: one exchange
 }

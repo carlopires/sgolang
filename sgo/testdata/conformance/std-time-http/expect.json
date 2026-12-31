@@ -1,0 +1,9 @@
+{
+ "kind": "run",
+ "clauses": [
+  "SGO-STD-010"
+ ],
+ "exit": 0,
+ "stdout": "fmt=Thu, 31 Dec 2026 10:17:01 GMT\nformats_ok=true pivot_ok=true err_ok=true\n",
+ "note": "D240: std/time FormatHTTP and ParseHTTP covering IMF-fixdate, obsolete RFC 850 (1969/2000 pivot), ANSI C asctime, and strict error rejection."
+}

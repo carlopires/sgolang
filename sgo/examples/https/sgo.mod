@@ -1,6 +1,6 @@
 module example.com/https
 
-sgo 0.38.0
+sgo 0.39.0
 
 grant connect example.com:443
 grant entropy

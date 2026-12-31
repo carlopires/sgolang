@@ -71,3 +71,130 @@ func IsEOF(err error) bool {
 	_, ok := err.(eofError)
 	return ok
 }
+
+const copyChunkSize = 32 * 1024
+
+// Copy copies from src to dst until either EOF is reached on src or an error occurs.
+// It returns the number of bytes copied and the first error encountered, if any (never EOF).
+func Copy(dst Writer, src Reader) (int, error) {
+	total := 0
+	for {
+		chunk, rerr := src.Read(copyChunkSize)
+		if len(chunk) > 0 {
+			if werr := WriteString(dst, chunk); werr != nil {
+				return total, werr
+			}
+			total += len(chunk)
+		}
+		if rerr != nil {
+			if IsEOF(rerr) {
+				return total, nil
+			}
+			return total, rerr
+		}
+	}
+}
+
+// CopyN copies n bytes (or until an error) from src to dst. It returns the number of bytes
+// copied and the earliest error encountered. On return, err == nil if and only if written == n.
+// If src reaches EOF before n bytes have been copied, err is io.EOF().
+func CopyN(dst Writer, src Reader, n int) (int, error) {
+	if n < 0 {
+		return 0, sgo.NewError("io.CopyN: negative count")
+	}
+	if n == 0 {
+		return 0, nil
+	}
+	lr := LimitReader(src, n)
+	written, err := Copy(dst, lr)
+	if written == n {
+		return n, nil
+	}
+	if err == nil {
+		return written, EOF()
+	}
+	return written, err
+}
+
+// ReadAll reads from r until EOF and returns the data read, failing if the stream exceeds limit
+// bytes (or if limit < 0).
+func ReadAll(r Reader, limit int) (string, error) {
+	if limit < 0 {
+		return "", sgo.NewError("io.ReadAll: negative limit")
+	}
+	out := make([]byte, 0, 512)
+	for {
+		want := copyChunkSize
+		rem := limit - len(out)
+		if want > rem+1 {
+			want = rem + 1
+		}
+		chunk, rerr := r.Read(want)
+		if len(chunk) > 0 {
+			if len(out)+len(chunk) > limit {
+				return "", sgo.NewError("io.ReadAll: input exceeds limit")
+			}
+			out = append(out, chunk...)
+		}
+		if rerr != nil {
+			if IsEOF(rerr) {
+				return string(out), nil
+			}
+			return "", rerr
+		}
+	}
+}
+
+// LimitedReader reads from R but limits the amount of data returned to just N bytes.
+// Each call to Read updates N to reflect the new amount remaining.
+type LimitedReader struct {
+	R Reader
+	N int
+}
+
+// LimitReader returns a *LimitedReader that reads from r but stops with EOF after n bytes.
+func LimitReader(r Reader, n int) *LimitedReader {
+	if n < 0 {
+		n = 0
+	}
+	return &LimitedReader{R: r, N: n}
+}
+
+// Read reads up to min(limit, l.N) bytes from l.R, returning io.EOF() when l.N <= 0.
+func (l *LimitedReader) Read(limit int) (string, error) {
+	if limit < 1 {
+		return "", sgo.NewError("io.LimitedReader.Read: limit must be positive")
+	}
+	if l.N <= 0 {
+		return "", EOF()
+	}
+	if limit > l.N {
+		limit = l.N
+	}
+	s, err := l.R.Read(limit)
+	l.N -= len(s)
+	return s, err
+}
+
+// Tee reads from R and writes every byte read to W before returning it.
+type Tee struct {
+	R Reader
+	W Writer
+}
+
+// TeeReader returns a *Tee (implementing Reader) that writes to w what it reads from r.
+// All reads from r performed through it are matched with corresponding writes to w.
+func TeeReader(r Reader, w Writer) *Tee {
+	return &Tee{R: r, W: w}
+}
+
+// Read reads up to limit bytes from t.R and writes them to t.W.
+func (t *Tee) Read(limit int) (string, error) {
+	s, err := t.R.Read(limit)
+	if len(s) > 0 {
+		if werr := WriteString(t.W, s); werr != nil {
+			return s, werr
+		}
+	}
+	return s, err
+}

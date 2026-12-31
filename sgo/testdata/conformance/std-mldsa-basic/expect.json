@@ -1,0 +1,9 @@
+{
+ "kind": "run",
+ "clauses": [
+  "SGO-STD-051"
+ ],
+ "exit": 0,
+ "stdout": "mldsa44_ok=true mldsa65_ok=true mldsa87_ok=true reject_ok=true\n",
+ "note": "D241: std/crypto/mldsa FIPS 204 ML-DSA-44, ML-DSA-65, and ML-DSA-87 key generation, hedged and deterministic signing, external-mu signing/verification, context separation, and malformed input rejection."
+}

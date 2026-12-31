@@ -1,0 +1,14 @@
+{
+ "kind": "lab",
+ "clauses": [
+  "SGO-STD-034"
+ ],
+ "exit": 0,
+ "sweep": {
+  "seeds": "0..7",
+  "outcomes": [
+   "maxreq_ok=true idle_ok=true stream_maxreq_ok=true stream_idle_ok=true\n"
+  ]
+ },
+ "note": "D240: deterministic 8-seed lab sweep verifying Limits.MaxRequests and Limits.IdleTimeoutMs on both http.Serve (ServeConn) and http.ServeStream (ServeConnStream)."
+}

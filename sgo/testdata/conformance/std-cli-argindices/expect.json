@@ -1,0 +1,19 @@
+{
+ "kind": "run",
+ "clauses": [
+  "SGO-STD-044"
+ ],
+ "run_args": [
+  "merge",
+  "--in",
+  "work/a.txt",
+  "--in",
+  "work/b.txt",
+  "--tag=v1",
+  "--tag",
+  "v2"
+ ],
+ "exit": 0,
+ "stdout": "files=alpha+beta tag_idxs=-1,7\n",
+ "note": "D240: std/cli (*Call).ArgIndices for repeating Strings flags paired with root.OpenArg, including -1 sentinel for inline --flag=value."
+}

@@ -1,5 +1,5 @@
 module example.com/file-arg-paths
 
-sgo 0.38.0
+sgo 0.39.0
 
 grant path args rw

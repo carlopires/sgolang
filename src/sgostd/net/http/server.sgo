@@ -44,24 +44,32 @@ func Serve(task *sgo.Context, l *sgo.Listener, h Handler, lim Limits) error {
 }
 
 // ServeConn serves the requests of one stream in turn (keep-alive) until the client closes it,
-// asks to close it, sends a request that is refused, or stays idle past Limits.ReadTimeoutMs.
+// asks to close it, reaches Limits.MaxRequests, sends a request that is refused, or stays idle
+// past Limits.IdleTimeoutMs (or Limits.ReadTimeoutMs when IdleTimeoutMs <= 0).
 // These end the connection, not the server: ServeConn returns nil for them. The caller closes
 // the stream.
 func ServeConn(task *sgo.Context, rw io.ReadWriter, h Handler, lim Limits) error {
 	r := bufio.NewReader(rw)
+	reqCount := 0
 	for {
-		req, err := readWithin(r, rw, lim)
+		readMs := lim.ReadTimeoutMs
+		if reqCount > 0 && lim.IdleTimeoutMs > 0 {
+			readMs = lim.IdleTimeoutMs
+		}
+		req, err := readWithin(r, rw, lim, readMs)
 		if err != nil {
 			refuse(rw, err)
 			return nil
 		}
+		reqCount++
 		resp, herr := handle(task, h, req, lim)
 		if herr != nil {
 			resp = failed(herr)
 		}
 		out := *resp
 		out.Proto = "HTTP/1.1"
-		out.Close = out.Close || req.Close || req.Proto != "HTTP/1.1" || herr != nil
+		atMax := lim.MaxRequests > 0 && reqCount >= lim.MaxRequests
+		out.Close = out.Close || req.Close || req.Proto != "HTTP/1.1" || herr != nil || atMax
 		if werr := out.write(rw, req.Method == "HEAD"); werr != nil {
 			return nil
 		}
@@ -71,24 +79,31 @@ func ServeConn(task *sgo.Context, rw io.ReadWriter, h Handler, lim Limits) error
 	}
 }
 
-// readWithin reads one request in a scope of Limits.ReadTimeoutMs. A request that expects
+// readWithin reads one request in a scope of readMs milliseconds. A request that expects
 // "100-continue" gets it before its body is read, as the server of Go does; another expectation
 // is refused (417).
-func readWithin(r *bufio.Reader, w io.Writer, lim Limits) (*Request, error) {
-	nursery (s) {
-		s.CancelAfter(lim.ReadTimeoutMs)
-		req, f := check readRequestHead(r, lim)
-		if e := req.Header.Get("Expect"); e != "" {
-			if !strings.EqualFoldASCII(e, "100-continue") {
-				return nil, ProtocolError{StatusCode: StatusExpectationFailed, Text: "http: unsupported Expect " + quote(e)}
-			}
-			if req.Proto == "HTTP/1.1" && (f.chunked || f.length > 0) {
-				check io.WriteString(w, "HTTP/1.1 100 Continue\r\n\r\n")
-			}
-		}
-		req.Body = check readBody(r, f, lim.BodyBytes, "http: request body too large")
-		return req, nil
+func readWithin(r *bufio.Reader, w io.Writer, lim Limits, readMs int) (*Request, error) {
+	if readMs <= 0 {
+		return readRequestFull(r, w, lim)
 	}
+	nursery (s) {
+		s.CancelAfter(readMs)
+		return readRequestFull(r, w, lim)
+	}
+}
+
+func readRequestFull(r *bufio.Reader, w io.Writer, lim Limits) (*Request, error) {
+	req, f := check readRequestHead(r, lim)
+	if e := req.Header.Get("Expect"); e != "" {
+		if !strings.EqualFoldASCII(e, "100-continue") {
+			return nil, ProtocolError{StatusCode: StatusExpectationFailed, Text: "http: unsupported Expect " + quote(e)}
+		}
+		if req.Proto == "HTTP/1.1" && (f.chunked || f.length > 0) {
+			check io.WriteString(w, "HTTP/1.1 100 Continue\r\n\r\n")
+		}
+	}
+	req.Body = check readBody(r, f, lim.BodyBytes, "http: request body too large")
+	return req, nil
 }
 
 // handle calls the handler in a scope of Limits.HandlerTimeoutMs.

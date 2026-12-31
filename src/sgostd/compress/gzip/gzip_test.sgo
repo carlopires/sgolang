@@ -1,0 +1,71 @@
+// Copyright 2026 The S-Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package gzip
+
+import (
+	"sgo"
+	"std/bytes"
+	"std/errors"
+	"std/strings"
+)
+
+func TestRoundTripLevels(t *sgo.T) error {
+	inputs := [][]byte{
+		{},
+		[]byte("a"),
+		[]byte("hello gzip world"),
+		[]byte(strings.Repeat("The quick brown fox jumps over the lazy dog. ", 200)),
+		[]byte(strings.Repeat("aaaaaaaaaabbbbbbbbbbcccccccccc", 500)),
+	}
+	// Add pseudo-random incompressible input.
+	randIn := make([]byte, 4096)
+	var x uint32 = 0x12345678
+	for i := 0; i < len(randIn); i++ {
+		x = ((x & 0x7fffffff) << 1) ^ (x >> 31) ^ 0x9e3779b9
+		randIn[i] = byte(x & 0xff)
+	}
+	inputs = append(inputs, randIn)
+
+	for _, lvl := range []int{NoCompression, BestSpeed, DefaultCompression, BestCompression} {
+		for _, in := range inputs {
+			gz := check CompressLevel(in, lvl)
+			got := check Decompress(gz)
+			if !bytes.Equal(got, in) {
+				return errors.New("gzip round-trip mismatch")
+			}
+		}
+	}
+	return nil
+}
+
+func TestConcatenatedAndLimit(t *sgo.T) error {
+	p1 := check Compress([]byte("first-member-"))
+	p2 := check Compress([]byte("second-member"))
+	joined := append(append([]byte{}, p1...), p2...)
+	got := check Decompress(joined)
+	if string(got) != "first-member-second-member" {
+		return errors.New("concatenated gzip mismatch: " + string(got))
+	}
+
+	// Exact limit passes; limit-1 fails.
+	gotLim := check DecompressLimit(joined, len(got))
+	if !bytes.Equal(gotLim, got) {
+		return errors.New("DecompressLimit exact mismatch")
+	}
+	if _, err := DecompressLimit(joined, len(got)-1); err == nil {
+		return errors.New("DecompressLimit did not reject oversized payload")
+	}
+
+	// Corrupted checksum and invalid level must fail.
+	bad := append([]byte{}, p1...)
+	bad[len(bad)-5] ^= 0x01
+	if _, err := Decompress(bad); err == nil {
+		return errors.New("accepted corrupted CRC-32")
+	}
+	if _, err := CompressLevel([]byte("x"), 10); err == nil {
+		return errors.New("accepted invalid level 10")
+	}
+	return nil
+}

@@ -1,0 +1,165 @@
+// Copyright 2026 The S-Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+// Package gzip implements RFC 1952 gzip compression and decompression over
+// RFC 1951 DEFLATE in pure S-Go (SGO-STD-052, D242).
+package gzip
+
+import (
+	"std/encoding/binary"
+	"std/errors"
+	"std/hash/crc32"
+)
+
+const (
+	NoCompression      = 0
+	BestSpeed          = 1
+	DefaultCompression = -1
+	BestCompression    = 9
+
+	gzipID1     = 0x1f
+	gzipID2     = 0x8b
+	gzipDeflate = 0x08
+
+	flagText     = 1 << 0
+	flagHCRC     = 1 << 1
+	flagExtra    = 1 << 2
+	flagName     = 1 << 3
+	flagComment  = 1 << 4
+	flagReserved = 0xe0
+)
+
+// Compress compresses src into an RFC 1952 gzip stream at DefaultCompression.
+func Compress(src []byte) ([]byte, error) {
+	return CompressLevel(src, DefaultCompression)
+}
+
+// CompressLevel compresses src into an RFC 1952 gzip stream using level
+// (DefaultCompression (-1), NoCompression (0), or 1..9; BestSpeed=1, BestCompression=9).
+func CompressLevel(src []byte, level int) ([]byte, error) {
+	if level == DefaultCompression {
+		level = 6
+	}
+	if level < NoCompression || level > BestCompression {
+		return nil, errors.New("gzip: invalid compression level")
+	}
+	body := deflateBytes(src, level)
+	out := make([]byte, 10+len(body)+8)
+	// RFC 1952 header: ID1, ID2, CM=8, FLG=0, MTIME=0, XFL, OS=255.
+	out[0] = gzipID1
+	out[1] = gzipID2
+	out[2] = gzipDeflate
+	out[3] = 0
+	var xfl byte = 0
+	if level >= BestCompression {
+		xfl = 2
+	} else if level == BestSpeed {
+		xfl = 4
+	}
+	out[8] = xfl
+	out[9] = 0xff
+	copy(out[10:], body)
+
+	trailer := out[10+len(body):]
+	binary.LittleEndian.PutUint32(trailer[0:4], crc32.ChecksumIEEE(src))
+	binary.LittleEndian.PutUint32(trailer[4:8], uint32(len(src)&0xffffffff))
+	return out, nil
+}
+
+// Decompress decompresses an RFC 1952 gzip stream (including concatenated members),
+// verifying the header, CRC-32 checksum, and uncompressed size of every member.
+func Decompress(src []byte) ([]byte, error) {
+	return decompressWithLimit(src, -1)
+}
+
+// DecompressLimit decompresses an RFC 1952 gzip stream and fails if the total decompressed
+// size would exceed maxBytes (or if maxBytes < 0).
+func DecompressLimit(src []byte, maxBytes int) ([]byte, error) {
+	if maxBytes < 0 {
+		return nil, errors.New("gzip: negative decompression limit")
+	}
+	return decompressWithLimit(src, maxBytes)
+}
+
+func skipZeroTerminated(src []byte, off int) (int, error) {
+	for off < len(src) {
+		if src[off] == 0 {
+			return off + 1, nil
+		}
+		off++
+	}
+	return 0, errors.New("gzip: unterminated header string")
+}
+
+func decompressWithLimit(src []byte, maxBytes int) ([]byte, error) {
+	if len(src) < 18 {
+		return nil, errors.New("gzip: invalid header")
+	}
+	out := []byte{}
+	off := 0
+	for off < len(src) {
+		if len(src)-off < 18 {
+			return nil, errors.New("gzip: truncated member")
+		}
+		if src[off] != gzipID1 || src[off+1] != gzipID2 || src[off+2] != gzipDeflate {
+			return nil, errors.New("gzip: invalid header")
+		}
+		flg := src[off+3]
+		if (flg & flagReserved) != 0 {
+			return nil, errors.New("gzip: reserved header flags set")
+		}
+		hdrStart := off
+		off += 10
+
+		if (flg & flagExtra) != 0 {
+			if off+2 > len(src) {
+				return nil, errors.New("gzip: truncated extra header")
+			}
+			xlen := int(src[off]) | (int(src[off+1]) << 8)
+			off += 2
+			if off+xlen > len(src) {
+				return nil, errors.New("gzip: truncated extra header")
+			}
+			off += xlen
+		}
+		if (flg & flagName) != 0 {
+			off = check skipZeroTerminated(src, off)
+		}
+		if (flg & flagComment) != 0 {
+			off = check skipZeroTerminated(src, off)
+		}
+		if (flg & flagHCRC) != 0 {
+			if off+2 > len(src) {
+				return nil, errors.New("gzip: truncated header CRC")
+			}
+			wantHCRC := uint32(src[off]) | (uint32(src[off+1]) << 8)
+			gotHCRC := crc32.ChecksumIEEE(src[hdrStart:off]) & 0xffff
+			if gotHCRC != wantHCRC {
+				return nil, errors.New("gzip: invalid header CRC")
+			}
+			off += 2
+		}
+
+		memberStart := len(out)
+		nextOut, used := check inflateMember(src[off:], out, maxBytes)
+		out = nextOut
+		off += used
+
+		if off+8 > len(src) {
+			return nil, errors.New("gzip: truncated trailer")
+		}
+		wantCRC := binary.LittleEndian.Uint32(src[off : off+4])
+		wantSize := binary.LittleEndian.Uint32(src[off+4 : off+8])
+		off += 8
+
+		memberData := out[memberStart:]
+		if crc32.ChecksumIEEE(memberData) != wantCRC {
+			return nil, errors.New("gzip: invalid checksum")
+		}
+		if uint32(len(memberData)&0xffffffff) != wantSize {
+			return nil, errors.New("gzip: invalid uncompressed size")
+		}
+	}
+	return out, nil
+}

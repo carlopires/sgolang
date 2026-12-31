@@ -21,12 +21,13 @@ type Call struct {
 }
 
 type value struct {
-	name   string
-	kind   Kind
-	set    bool
-	text   string
-	list   []string
-	argIdx int
+	name    string
+	kind    Kind
+	set     bool
+	text    string
+	list    []string
+	argIdx  int
+	argIdxs []int
 }
 
 func (c *Call) get(name string, kind Kind) value {
@@ -60,6 +61,20 @@ func (c *Call) ArgIndex(name string) int {
 	for _, v := range c.values {
 		if v.name == name {
 			return v.argIdx
+		}
+	}
+	panic("cli: " + c.Command.Path() + " declares no flag or argument " + strconv.QuoteToASCII(name))
+}
+
+// ArgIndices returns the 0-based indices in the args slice passed to Execute for every value of
+// flag or positional argument name, in order. Each entry is the standalone word index (usable with
+// root.ArgDir, root.OpenArg, or root.CreateArg), or -1 if that value was supplied inline via
+// --flag=value or split from a comma-separated list. Returns an empty slice if name was unset.
+func (c *Call) ArgIndices(name string) []int {
+	for _, v := range c.values {
+		if v.name == name {
+			out := make([]int, 0, len(v.argIdxs))
+			return append(out, v.argIdxs...)
 		}
 	}
 	panic("cli: " + c.Command.Path() + " declares no flag or argument " + strconv.QuoteToASCII(name))

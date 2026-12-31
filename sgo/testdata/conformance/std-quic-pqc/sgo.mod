@@ -1,6 +1,6 @@
 module example.com/std-quic-pqc
 
-sgo 0.38.0
+sgo 0.39.0
 grant listen udp:127.0.0.1:*
 grant connect udp:127.0.0.1:*
 grant entropy

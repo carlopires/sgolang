@@ -1,0 +1,87 @@
+package main
+
+import (
+	"sgo"
+	"std/fmt"
+	"std/io"
+	"std/net/http"
+)
+
+type okHandler struct{}
+
+func (okHandler) ServeHTTP(task *sgo.Context, req *http.Request) (*http.Response, error) {
+	return http.TextResponse(http.StatusOK, "ok:"+req.Target), nil
+}
+
+type okStreamHandler struct{}
+
+func (okStreamHandler) ServeHTTPStream(task *sgo.Context, w *http.ResponseWriter, req *http.StreamRequest) error {
+	body := "ok:" + req.Target
+	w.Header().Set("Content-Type", "text/plain")
+	w.Header().Set("Content-Length", fmt.Sprintf("%d", []any{len(body)}))
+	check w.WriteHeader(http.StatusOK)
+	return io.WriteString(w, body)
+}
+
+func checkMaxReq(root *sgo.Context, addr string, stream bool) (bool, error) {
+	ok := false
+	nursery (n) {
+		ln := check n.Listen(addr)
+		lim := http.DefaultLimits()
+		lim.MaxRequests = 2
+		srvLim := lim
+		n.Spawn(func(t *sgo.Context) error {
+			if stream {
+				_ = http.ServeStream(t, ln, okStreamHandler{}, srvLim)
+			} else {
+				_ = http.Serve(t, ln, okHandler{}, srvLim)
+			}
+			return nil
+		})
+		conn := check n.Dial(addr)
+		cc := http.NewClientConn(conn, http.DefaultLimits())
+		r1 := check cc.Do(root, &http.Request{Method: "GET", Target: "/1", Host: addr})
+		r2 := check cc.Do(root, &http.Request{Method: "GET", Target: "/2", Host: addr})
+		_, err3 := cc.Do(root, &http.Request{Method: "GET", Target: "/3", Host: addr})
+		ok = r1.StatusCode == 200 && !r1.Close && r2.StatusCode == 200 && r2.Close && err3 != nil
+		n.Cancel()
+	}
+	return ok, nil
+}
+
+func checkIdle(root *sgo.Context, addr string, stream bool) (bool, error) {
+	ok := false
+	nursery (n) {
+		ln := check n.Listen(addr)
+		lim := http.DefaultLimits()
+		lim.ReadTimeoutMs = 5000
+		lim.IdleTimeoutMs = 100
+		srvLim := lim
+		n.Spawn(func(t *sgo.Context) error {
+			if stream {
+				_ = http.ServeStream(t, ln, okStreamHandler{}, srvLim)
+			} else {
+				_ = http.Serve(t, ln, okHandler{}, srvLim)
+			}
+			return nil
+		})
+		conn := check n.Dial(addr)
+		cc := http.NewClientConn(conn, http.DefaultLimits())
+		r1 := check cc.Do(root, &http.Request{Method: "GET", Target: "/first", Host: addr})
+		check root.Sleep(250)
+		_, err2 := cc.Do(root, &http.Request{Method: "GET", Target: "/after-idle", Host: addr})
+		ok = r1.StatusCode == 200 && !r1.Close && err2 != nil
+		n.Cancel()
+	}
+	return ok, nil
+}
+
+func main(root *sgo.Context) error {
+	maxReqOK := check checkMaxReq(root, "127.0.0.1:47948", false)
+	idleOK := check checkIdle(root, "127.0.0.1:47949", false)
+	streamMaxReqOK := check checkMaxReq(root, "127.0.0.1:47950", true)
+	streamIdleOK := check checkIdle(root, "127.0.0.1:47951", true)
+	return fmt.Fprintf(root.Stdout(), "maxreq_ok=%t idle_ok=%t stream_maxreq_ok=%t stream_idle_ok=%t\n", []any{
+		maxReqOK, idleOK, streamMaxReqOK, streamIdleOK,
+	})
+}

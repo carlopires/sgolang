@@ -1,6 +1,6 @@
 module example.com/stdslogbasic
 
-sgo 0.38.0
+sgo 0.39.0
 
 grant wallclock
 grant dir state rw

@@ -1,0 +1,9 @@
+{
+ "kind": "run",
+ "clauses": [
+  "SGO-STD-008"
+ ],
+ "exit": 0,
+ "stdout": "copy_ok=true copyn_ok=true readall_ok=true tee_ok=true err_ok=true\n",
+ "note": "D240: std/io Copy, CopyN, ReadAll, LimitReader, and TeeReader streaming combinators and boundary error handling."
+}

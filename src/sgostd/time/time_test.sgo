@@ -56,3 +56,37 @@ func TestRFC3339AndUTC(t *sgo.T) error {
 	}
 	return nil
 }
+
+func TestHTTPDate(t *sgo.T) error {
+	if FormatHTTP(0) != "Thu, 01 Jan 1970 00:00:00 GMT" {
+		return sgo.NewError("epoch FormatHTTP: " + FormatHTTP(0))
+	}
+	u := check ParseHTTP("Sun, 06 Nov 1994 08:49:37 GMT")
+	if u != 784111777 || FormatHTTP(u) != "Sun, 06 Nov 1994 08:49:37 GMT" {
+		return sgo.NewError("IMF-fixdate mismatch")
+	}
+	u850 := check ParseHTTP("Sunday, 06-Nov-94 08:49:37 GMT")
+	if u850 != u {
+		return sgo.NewError("RFC 850 mismatch")
+	}
+	uAsc := check ParseHTTP("Sun Nov  6 08:49:37 1994")
+	if uAsc != u {
+		return sgo.NewError("asctime mismatch")
+	}
+	u2026 := check ParseHTTP("Thu, 31 Dec 2026 10:17:01 GMT")
+	if FormatHTTP(u2026) != "Thu, 31 Dec 2026 10:17:01 GMT" {
+		return sgo.NewError("2026 HTTP-date round-trip failed")
+	}
+	for _, bad := range []string{
+		"",
+		"Mon, 06 Nov 1994 08:49:37 GMT", // wrong weekday
+		"Sun, 06 Nov 1994 08:49:37 UTC", // not GMT
+		"Thu, 29 Feb 2026 00:00:00 GMT", // non-leap year
+		"Sun, 06 Nov 1994 24:00:00 GMT", // hour 24
+	} {
+		if _, err := ParseHTTP(bad); err == nil {
+			return sgo.NewError("accepted invalid HTTP-date: " + bad)
+		}
+	}
+	return nil
+}

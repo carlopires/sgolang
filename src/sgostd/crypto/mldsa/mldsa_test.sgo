@@ -1,0 +1,165 @@
+// Copyright 2026 The S-Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package mldsa
+
+import (
+	"sgo"
+	"std/crypto/sha256"
+	"std/crypto/sha3"
+	"std/encoding/hex"
+	"std/errors"
+)
+
+func TestFIPS204CAST(t *sgo.T) error {
+	// NIST ACVP FIPS 204 ML-DSA-44 CAST vector (covers all 4 rejection sampling paths).
+	seed := []byte{
+		0x5c, 0x62, 0x4f, 0xcc, 0x18, 0x62, 0x45, 0x24,
+		0x52, 0xd0, 0xc6, 0x65, 0x84, 0x0d, 0x82, 0x37,
+		0xf4, 0x31, 0x08, 0xe5, 0x49, 0x9e, 0xdc, 0xdc,
+		0x10, 0x8f, 0xbc, 0x49, 0xd5, 0x96, 0xe4, 0xb7,
+	}
+	mu := []byte{
+		0x2a, 0xd1, 0xc7, 0x2b, 0xb0, 0xfc, 0xbe, 0x28,
+		0x09, 0x9c, 0xe8, 0xbd, 0x2e, 0xd8, 0x36, 0xdf,
+		0xeb, 0xe5, 0x20, 0xaa, 0xd3, 0x8f, 0xba, 0xc6,
+		0x6e, 0xf7, 0x85, 0xa3, 0xcf, 0xb1, 0x0f, 0xb4,
+		0x19, 0x32, 0x7f, 0xa5, 0x78, 0x18, 0xee, 0x4e,
+		0x37, 0x18, 0xda, 0x4b, 0xe4, 0x8d, 0x24, 0xb5,
+		0x9a, 0x20, 0x8f, 0x88, 0x07, 0x27, 0x1f, 0xdb,
+		0x7e, 0xda, 0x6e, 0x60, 0x14, 0x1b, 0xd2, 0x63,
+	}
+	wantSigHash := "dcc71a421bc6ffafb7df0c7f6d018a19ada154d1e2ee360ed533cecd5dc980ad"
+
+	priv := check NewPrivateKey44(seed)
+	sig := check priv.SignExternalMuDeterministic(mu)
+	if len(sig) != SignatureSize44 {
+		return errors.New("unexpected ML-DSA-44 CAST signature length")
+	}
+	gotHash := sha256.Sum256(sig)
+	if hex.EncodeToString(gotHash[:]) != wantSigHash {
+		return errors.New("ML-DSA-44 CAST signature hash mismatch: " + hex.EncodeToString(gotHash[:]))
+	}
+	return VerifyExternalMu(priv.PublicKey(), mu, sig)
+}
+
+func runAccumulated100(kind int, wantHex string) error {
+	s := sha3.NewSHAKE128()
+	o := sha3.NewSHAKE128()
+	seed := make([]byte, SeedSize)
+	msg := []byte{}
+	for i := 0; i < 100; i++ {
+		_, _ = s.Read(seed)
+		var priv *PrivateKey = nil
+		var pubParsed *PublicKey = nil
+		if kind == 44 {
+			priv = check NewPrivateKey44(seed)
+			pubParsed = check NewPublicKey44(priv.PublicKey().Bytes())
+		} else if kind == 65 {
+			priv = check NewPrivateKey65(seed)
+			pubParsed = check NewPublicKey65(priv.PublicKey().Bytes())
+		} else {
+			priv = check NewPrivateKey87(seed)
+			pubParsed = check NewPublicKey87(priv.PublicKey().Bytes())
+		}
+		pk := priv.PublicKey().Bytes()
+		_, _ = o.Write(pk)
+		sig := check priv.SignDeterministic(msg, "")
+		_, _ = o.Write(sig)
+		if !pubParsed.Equal(priv.PublicKey()) {
+			return errors.New("re-parsed public key mismatch")
+		}
+		check Verify(pubParsed, msg, sig, "")
+	}
+	sum := make([]byte, 32)
+	_, _ = o.Read(sum)
+	got := hex.EncodeToString(sum)
+	if got != wantHex {
+		return errors.New("accumulated SHAKE128 mismatch: got " + got + " want " + wantHex)
+	}
+	return nil
+}
+
+func TestAccumulatedFIPS204(t *sgo.T) error {
+	// Exact 100-iteration accumulated FIPS 204 SHAKE128 hashes (matching Go crypto/mldsa TestAccumulated).
+	check runAccumulated100(44, "d51148e1f9f4fa1a723a6cf42e25f2a99eb5c1b378b3d2dbbd561b1203beeae4")
+	check runAccumulated100(65, "8358a1843220194417cadbc2651295cd8fc65125b5a5c1a239a16dc8b57ca199")
+	check runAccumulated100(87, "8c3ad714777622b8f21ce31bb35f71394f23bc0fcf3c78ace5d608990f3b061b")
+	return nil
+}
+
+func TestHedgedSignAndRejections(t *sgo.T) error {
+	msg := []byte("post-quantum CNSA 2.0 signature check")
+	ctxStr := "sgo-mldsa-test-context"
+
+	for _, kind := range []int{44, 65, 87} {
+		seed := make([]byte, SeedSize)
+		for i := 0; i < SeedSize; i++ {
+			seed[i] = byte((kind + i*19) & 0xff)
+		}
+		var priv *PrivateKey = nil
+		wantPubLen := 0
+		wantSigLen := 0
+		wantName := ""
+		if kind == 44 {
+			priv = check NewPrivateKey44(seed)
+			wantPubLen = PublicKeySize44
+			wantSigLen = SignatureSize44
+			wantName = "ML-DSA-44"
+		} else if kind == 65 {
+			priv = check NewPrivateKey65(seed)
+			wantPubLen = PublicKeySize65
+			wantSigLen = SignatureSize65
+			wantName = "ML-DSA-65"
+		} else {
+			priv = check NewPrivateKey87(seed)
+			wantPubLen = PublicKeySize87
+			wantSigLen = SignatureSize87
+			wantName = "ML-DSA-87"
+		}
+		pub := priv.PublicKey()
+		if priv.Parameters() != wantName || pub.Parameters() != wantName {
+			return errors.New("parameter name mismatch")
+		}
+		if len(pub.Bytes()) != wantPubLen || len(priv.Bytes()) != SeedSize {
+			return errors.New("key size mismatch")
+		}
+		sig := check priv.SignDeterministic(msg, ctxStr)
+		if len(sig) != wantSigLen {
+			return errors.New("signature size mismatch")
+		}
+		check Verify(pub, msg, sig, ctxStr)
+
+		// Reject tampered message, wrong context, flipped sig byte, truncated sig, >255B context, nil entropy.
+		if err := Verify(pub, []byte("other"), sig, ctxStr); err == nil {
+			return errors.New("verified tampered message")
+		}
+		if err := Verify(pub, msg, sig, "wrong-ctx"); err == nil {
+			return errors.New("verified wrong context")
+		}
+		badSig := append([]byte{}, sig...)
+		badSig[len(badSig)/2] ^= 0x01
+		if err := Verify(pub, msg, badSig, ctxStr); err == nil {
+			return errors.New("verified flipped signature byte")
+		}
+		if err := Verify(pub, msg, sig[:len(sig)-1], ctxStr); err == nil {
+			return errors.New("verified truncated signature")
+		}
+		longCtx := string(make([]byte, 256))
+		if _, err := priv.SignDeterministic(msg, longCtx); err == nil {
+			return errors.New("accepted >255-byte context")
+		}
+		if _, err := priv.SignExternalMuDeterministic(make([]byte, 32)); err == nil {
+			return errors.New("accepted short mu")
+		}
+	}
+
+	if _, err := NewPrivateKey87([]byte("short")); err == nil {
+		return errors.New("accepted short seed")
+	}
+	if _, err := NewPublicKey87([]byte("short")); err == nil {
+		return errors.New("accepted short public key")
+	}
+	return nil
+}

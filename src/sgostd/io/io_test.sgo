@@ -59,3 +59,53 @@ func TestEOF(t *sgo.T) error {
 	}
 	return nil
 }
+
+type strReader struct {
+	s    string
+	step int
+}
+
+func (r *strReader) Read(limit int) (string, error) {
+	if len(r.s) == 0 {
+		return "", EOF()
+	}
+	n := limit
+	if r.step > 0 && n > r.step {
+		n = r.step
+	}
+	if n > len(r.s) {
+		n = len(r.s)
+	}
+	out := r.s[:n]
+	r.s = r.s[n:]
+	return out, nil
+}
+
+func TestCopyLimitTeeAndReadAll(t *sgo.T) error {
+	dst := &buffer{}
+	n := check Copy(dst, &strReader{s: "abcdefghij", step: 3})
+	if n != 10 || dst.data != "abcdefghij" {
+		return sgo.NewError("Copy mismatch: " + dst.data)
+	}
+
+	dst2 := &buffer{}
+	n2 := check CopyN(dst2, &strReader{s: "0123456789", step: 2}, 6)
+	if n2 != 6 || dst2.data != "012345" {
+		return sgo.NewError("CopyN mismatch: " + dst2.data)
+	}
+	nShort, errShort := CopyN(&buffer{}, &strReader{s: "abc"}, 5)
+	if nShort != 3 || !IsEOF(errShort) {
+		return sgo.NewError("CopyN short did not return EOF")
+	}
+
+	teeBuf := &buffer{}
+	tee := TeeReader(LimitReader(&strReader{s: "hello-world", step: 4}, 5), teeBuf)
+	got := check ReadAll(tee, 10)
+	if got != "hello" || teeBuf.data != "hello" {
+		return sgo.NewError("Tee/Limit/ReadAll mismatch: " + got + " / " + teeBuf.data)
+	}
+	if _, errMax := ReadAll(&strReader{s: "123456"}, 5); errMax == nil {
+		return sgo.NewError("ReadAll exceeded max without error")
+	}
+	return nil
+}

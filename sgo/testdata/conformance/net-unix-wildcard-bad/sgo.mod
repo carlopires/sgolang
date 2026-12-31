@@ -1,4 +1,4 @@
 module example.com/net-unix-wildcard-bad
 
-sgo 0.38.0
+sgo 0.39.0
 grant listen unix:/run/unweb/*.sock

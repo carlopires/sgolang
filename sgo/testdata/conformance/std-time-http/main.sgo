@@ -1,0 +1,44 @@
+package main
+
+import (
+	"sgo"
+	"std/errors"
+	"std/fmt"
+	"std/time"
+)
+
+func main(root *sgo.Context) error {
+	ts := time.DateUnix(2026, 12, 31, 10, 17, 1)
+	formatted := time.FormatHTTP(ts)
+
+	imf := check time.ParseHTTP("Sun, 06 Nov 1994 08:49:37 GMT")
+	rfc850 := check time.ParseHTTP("Sunday, 06-Nov-94 08:49:37 GMT")
+	ansi := check time.ParseHTTP("Sun Nov  6 08:49:37 1994")
+	if imf != rfc850 || imf != ansi || time.FormatHTTP(imf) != "Sun, 06 Nov 1994 08:49:37 GMT" {
+		return errors.New("HTTP-date three-format equivalence failed")
+	}
+
+	p69 := check time.ParseHTTP("Wednesday, 31-Dec-69 23:59:59 GMT")
+	p68 := check time.ParseHTTP("Monday, 31-Dec-68 23:59:59 GMT")
+	if p69 != -1 || p68 != time.DateUnix(2068, 12, 31, 23, 59, 59) {
+		return errors.New("RFC 850 2-digit year pivot failed")
+	}
+
+	errOK := true
+	for _, bad := range []string{
+		"Mon, 06 Nov 1994 08:49:37 GMT", // weekday mismatch
+		"Sun, 06 Nov 1994 08:49:37 UTC", // non-GMT
+		"Mon, 29 Feb 2026 00:00:00 GMT", // non-leap Feb 29
+		"Sun, 06 Nov 1994 24:00:00 GMT", // hour out of range
+		"not a date",
+	} {
+		if _, err := time.ParseHTTP(bad); err == nil {
+			errOK = false
+		}
+	}
+	if !errOK {
+		return errors.New("expected ParseHTTP error failed")
+	}
+
+	return fmt.Fprintf(root.Stdout(), "fmt=%s\nformats_ok=true pivot_ok=true err_ok=true\n", []any{formatted})
+}
